@@ -308,3 +308,10 @@ tasks.register<JavaExec>("c100aShots") {
     args((findProperty("shotsOut") ?: "build/c100a-shots").toString())
     jvmArgs("-Dsun.java2d.uiScale=" + (findProperty("shotsScale") ?: "1"), "-Dfile.encoding=UTF-8", "-Xmx1g", "-Dconsolu.uiprobe=1")
 }
+
+// 1.0.1: Alt+Arrow between two terminals must not lose the next typed key (Windows only; CI runs it after the unit tests).
+tasks.register<JavaExec>("altPaneCheck") {
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass.set("com.lulabs.consolu.desktop.shots.AltPaneCheckKt")
+    jvmArgs("-Dfile.encoding=UTF-8")
+}

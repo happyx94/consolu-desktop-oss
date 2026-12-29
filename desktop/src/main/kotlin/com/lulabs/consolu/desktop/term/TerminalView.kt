@@ -145,6 +145,15 @@ object TerminalShortcuts {
     fun isWindowClose(keyCode: Int, ctrl: Boolean, shift: Boolean, alt: Boolean, meta: Boolean): Boolean =
         keyCode == KeyEvent.VK_F4 && alt && !ctrl && !shift && !meta
 
+    /**
+     * The KEY_RELEASED of a key whose press was claimed as a shortcut: consumed (kept from the terminal), except while
+     * Alt is held. Windows decides from the key messages it sees whether Alt was part of a chord; with the arrow's press
+     * and release both taken, it saw only Alt go down and up, took that for a lone Alt tap and put the window's menu in
+     * keyboard mode, so the next key typed was lost (Alt+Right, then "echo" reached the shell as "cho"). 1.0.1: the
+     * release goes on; the terminal ignores key releases, so nothing is typed (pure, unit-tested; altPaneCheck on CI).
+     */
+    fun consumeClaimedRelease(altDown: Boolean): Boolean = !altDown
+
     /** Asks [w] to close the way the title bar's × / Windows' Alt+F4 does (WINDOW_CLOSING → the window's close request). */
     fun requestWindowClose(w: java.awt.Window?) {
         if (w == null) return
@@ -192,7 +201,7 @@ object TerminalShortcuts {
                 // Ctrl+digit's KEY_TYPED (a digit, or NUL / ESC / FS… on some layouts) after a claimed tab jump
                 if (e.id == KeyEvent.KEY_TYPED && e.isControlDown && swallow.any { it in KeyEvent.VK_1..KeyEvent.VK_9 || it in KeyEvent.VK_NUMPAD1..KeyEvent.VK_NUMPAD9 } &&
                     (e.keyChar in '1'..'9' || e.keyChar.code < 0x20 || e.keyChar.code == 0x7F)) return@addKeyEventDispatcher true
-                if (e.id == KeyEvent.KEY_RELEASED && swallow.remove(e.keyCode)) { typedGuard = false; return@addKeyEventDispatcher true }
+                if (e.id == KeyEvent.KEY_RELEASED && swallow.remove(e.keyCode)) { typedGuard = false; return@addKeyEventDispatcher consumeClaimedRelease(e.isAltDown) }
                 return@addKeyEventDispatcher false
             }
             if (isWindowClose(e.keyCode, e.isControlDown, e.isShiftDown, e.isAltDown, e.isMetaDown)) {

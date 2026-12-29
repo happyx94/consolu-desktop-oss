@@ -96,4 +96,11 @@ class TerminalShortcutsTest {
         assertFalse(TerminalShortcuts.isWindowClose(KeyEvent.VK_F4, ctrl = false, shift = true, alt = true, meta = false))
         assertFalse(TerminalShortcuts.isWindowClose(KeyEvent.VK_F3, ctrl = false, shift = false, alt = true, meta = false))
     }
+
+    @Test fun aClaimedKeysReleaseGoesOnWhileAltIsHeld() {
+        // Alt+Arrow (pane keys): Windows must see the arrow come up, or the Alt release opens the menu and eats a key
+        assertFalse(TerminalShortcuts.consumeClaimedRelease(altDown = true))
+        // Ctrl / Ctrl+Shift shortcuts: their release stays away from the terminal as before
+        assertTrue(TerminalShortcuts.consumeClaimedRelease(altDown = false))
+    }
 }
