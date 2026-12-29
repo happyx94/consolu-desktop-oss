@@ -147,12 +147,12 @@ object TerminalShortcuts {
 
     /**
      * The KEY_RELEASED of a key whose press was claimed as a shortcut: consumed (kept from the terminal), except while
-     * Alt is held. Windows decides from the key messages it sees whether Alt was part of a chord; with the arrow's press
+     * Alt is held, or was when the key went down (Alt can come up first). Windows decides from the key messages it sees whether Alt was part of a chord; with the arrow's press
      * and release both taken, it saw only Alt go down and up, took that for a lone Alt tap and put the window's menu in
      * keyboard mode, so the next key typed was lost (Alt+Right, then "echo" reached the shell as "cho"). 1.0.1: the
      * release goes on; the terminal ignores key releases, so nothing is typed (pure, unit-tested; altPaneCheck on CI).
      */
-    fun consumeClaimedRelease(altDown: Boolean): Boolean = !altDown
+    fun consumeClaimedRelease(altDown: Boolean, altAtPress: Boolean = false): Boolean = !altDown && !altAtPress
 
     /** Asks [w] to close the way the title bar's × / Windows' Alt+F4 does (WINDOW_CLOSING → the window's close request). */
     fun requestWindowClose(w: java.awt.Window?) {
@@ -188,8 +188,10 @@ object TerminalShortcuts {
         if (installed) return
         installed = true
         val swallow = HashSet<Int>() // key codes whose KEY_TYPED / KEY_RELEASED must not reach the terminal either
+        val altAtPress = HashSet<Int>() // of those, the ones claimed with Alt held (Alt may come up before the key does)
+        fun claim(e: KeyEvent): Boolean { if (e.isAltDown) altAtPress.add(e.keyCode); return swallow.add(e.keyCode) }
         // a card that takes the focus before the key comes up: its KEY_RELEASED never reaches us, so forget it here
-        KeyboardFocusManager.getCurrentKeyboardFocusManager().addPropertyChangeListener("focusOwner") { ev -> if (ev.newValue !is TerminalPanel) { swallow.clear(); typedGuard = false } }
+        KeyboardFocusManager.getCurrentKeyboardFocusManager().addPropertyChangeListener("focusOwner") { ev -> if (ev.newValue !is TerminalPanel) { swallow.clear(); altAtPress.clear(); typedGuard = false } }
         KeyboardFocusManager.getCurrentKeyboardFocusManager().addKeyEventDispatcher { e ->
             val owner = e.component
             if (owner !is TerminalPanel) return@addKeyEventDispatcher false
@@ -201,25 +203,25 @@ object TerminalShortcuts {
                 // Ctrl+digit's KEY_TYPED (a digit, or NUL / ESC / FS… on some layouts) after a claimed tab jump
                 if (e.id == KeyEvent.KEY_TYPED && e.isControlDown && swallow.any { it in KeyEvent.VK_1..KeyEvent.VK_9 || it in KeyEvent.VK_NUMPAD1..KeyEvent.VK_NUMPAD9 } &&
                     (e.keyChar in '1'..'9' || e.keyChar.code < 0x20 || e.keyChar.code == 0x7F)) return@addKeyEventDispatcher true
-                if (e.id == KeyEvent.KEY_RELEASED && swallow.remove(e.keyCode)) { typedGuard = false; return@addKeyEventDispatcher consumeClaimedRelease(e.isAltDown) }
+                if (e.id == KeyEvent.KEY_RELEASED && swallow.remove(e.keyCode)) { typedGuard = false; return@addKeyEventDispatcher consumeClaimedRelease(e.isAltDown, altAtPress.remove(e.keyCode)) }
                 return@addKeyEventDispatcher false
             }
             if (isWindowClose(e.keyCode, e.isControlDown, e.isShiftDown, e.isAltDown, e.isMetaDown)) {
                 // held key: KEY_PRESSED repeats; one close request per press
-                val first = swallow.add(e.keyCode); e.consume()
+                val first = claim(e); e.consume()
                 if (first) requestWindowClose(SwingUtilities.getWindowAncestor(owner))
                 return@addKeyEventDispatcher true
             }
             // plain Enter in a terminal: a shell command probably ran (Files panels re-list quietly, see ShellActivity)
             if (e.keyCode == KeyEvent.VK_ENTER && !e.isControlDown && !e.isAltDown && !e.isMetaDown) ShellActivity.bump()
-            extra?.let { x -> if (try { x(e) } catch (_: Throwable) { false }) { swallow.add(e.keyCode); e.consume(); return@addKeyEventDispatcher true } }
+            extra?.let { x -> if (try { x(e) } catch (_: Throwable) { false }) { claim(e); e.consume(); return@addKeyEventDispatcher true } }
             if (owner is CheckedPaste) {
                 val mods = e.isAltDown || e.isMetaDown || e.isAltGraphDown
                 val clip = TerminalKeymap.clipAction(e.keyCode, e.isControlDown, e.isShiftDown, mods, owner.hasSelection(), TerminalPrefs.get().values.ctrlVSendsLiteral)
                 val zoom = if (clip == null) TerminalKeymap.zoomStep(e.keyCode, e.isControlDown, e.isShiftDown, mods) else null
                 if (clip != null || zoom != null) {
                     // its KEY_TYPED (^V, ^C, '=', ^_ …) must not reach the shell either; auto-repeat while held = one action
-                    val first = swallow.add(e.keyCode); typedGuard = true; e.consume()
+                    val first = claim(e); typedGuard = true; e.consume()
                     if (first || zoom != null) when (clip) {
                         ClipAction.PASTE -> owner.pasteChecked()
                         ClipAction.COPY -> owner.copySelection()
@@ -229,7 +231,7 @@ object TerminalShortcuts {
                 }
             }
             tabDigit(e.keyCode, e.isControlDown, e.isShiftDown, e.isAltDown || e.isMetaDown || e.isAltGraphDown, TerminalPrefs.get().values.ctrlDigitTabs)?.let { n ->
-                if (try { jumpHandler?.invoke(n) == true } catch (_: Throwable) { false }) { swallow.add(e.keyCode); e.consume(); return@addKeyEventDispatcher true }
+                if (try { jumpHandler?.invoke(n) == true } catch (_: Throwable) { false }) { claim(e); e.consume(); return@addKeyEventDispatcher true }
             }
             if (Keymap.capturing) return@addKeyEventDispatcher false
             val s = Keymap.lookup(e) ?: return@addKeyEventDispatcher false
@@ -237,10 +239,10 @@ object TerminalShortcuts {
             if (Keymap.META[s]?.paneOnly == true) {
                 val handled = try { handler?.invoke(s) == true } catch (_: Throwable) { false }
                 if (!handled) return@addKeyEventDispatcher false
-                swallow.add(e.keyCode); e.consume()
+                claim(e); e.consume()
                 return@addKeyEventDispatcher true
             }
-            swallow.add(e.keyCode)
+            claim(e)
             e.consume()
             val handled = try { handler?.invoke(s) == true } catch (_: Throwable) { false }
             if (!handled) fallback?.invoke(s)

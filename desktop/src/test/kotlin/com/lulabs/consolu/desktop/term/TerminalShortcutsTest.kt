@@ -102,5 +102,7 @@ class TerminalShortcutsTest {
         assertFalse(TerminalShortcuts.consumeClaimedRelease(altDown = true))
         // Ctrl / Ctrl+Shift shortcuts: their release stays away from the terminal as before
         assertTrue(TerminalShortcuts.consumeClaimedRelease(altDown = false))
+        // Alt let go before the arrow (Alt down, Right down, Alt up, Right up): still a chord for Windows
+        assertFalse(TerminalShortcuts.consumeClaimedRelease(altDown = false, altAtPress = true))
     }
 }

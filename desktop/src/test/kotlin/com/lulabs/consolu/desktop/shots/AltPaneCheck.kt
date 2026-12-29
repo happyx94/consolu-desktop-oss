@@ -155,6 +155,7 @@ private fun drive() {
     sendVk(listOf(0x12 to 0, 0x27 to 1, 0x27 to 3, 0x12 to 2)); Thread.sleep(700); type("echo right"); check("Alt+Right injected, typed", apRight, "echo right")
     alt(KeyEvent.VK_RIGHT); Thread.sleep(700); type("echo edge"); check("Alt+Right with no pane that way, typed", apRight, "echo edge")
     sendVk(listOf(0x12 to 0, 0x27 to 1, 0x27 to 3, 0x12 to 2)); Thread.sleep(700); sendUnicode("echo edge"); check("Alt+Right injected with no pane that way", apRight, "echo edge")
+    sendVk(listOf(0x12 to 0, 0x25 to 1, 0x12 to 2, 0x25 to 3)); Thread.sleep(700); sendUnicode("echo left"); check("Alt+Left injected, Alt let go first", apLeft, "echo left")
     println(if (fails == 0) "CHECK PASS all" else "CHECK FAIL $fails step(s)")
     exitProcess(if (fails == 0) 0 else 2)
 }
