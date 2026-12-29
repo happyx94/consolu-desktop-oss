@@ -22,16 +22,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with: { distribution: temurin, java-version: '17' }
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
       - name: OpenSSH tools used by the SFTP tests
         run: sudo apt-get install -y --no-install-recommends openssh-sftp-server openssh-client
       - name: Unit tests (shared)
         run: ./gradlew --no-daemon :shared:test
       - if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: shared-test-reports
           retention-days: 7
@@ -42,10 +42,10 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with: { distribution: temurin, java-version: '17' }
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
       - name: Unit tests (desktop)
         run: ./gradlew --no-daemon :desktop:test
       - name: List failed tests
@@ -74,7 +74,7 @@ jobs:
           }
           if ($chunk) { $k++; Write-Output ("::error title=failed tests part $k of $($lines.Count) failures::" + $chunk.Replace('%','%25').Replace("`r",'').Replace("`n",'%0A')) }
       - if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: test-reports
           retention-days: 7
@@ -87,14 +87,14 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with: { distribution: temurin, java-version: '17' }
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with: { python-version: '3.12' }
       - name: Python tools for the launcher text repair
         run: python -m pip install pefile==2024.8.26
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
       - name: Build the MSI (jpackage + WiX)
         env:
           CONSOLU_EXE_FIX: required
@@ -139,7 +139,7 @@ jobs:
           Copy-Item $msi.FullName "out/Consolu-$v.msi"
           Compress-Archive -Path desktop/build/compose/binaries/main/app/Consolu -DestinationPath "out/Consolu-$v-portable.zip"
           Get-ChildItem out | ForEach-Object { "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name } | Tee-Object out/SHA256SUMS.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: consolu-windows
           retention-days: 7
