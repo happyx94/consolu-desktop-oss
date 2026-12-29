@@ -105,4 +105,24 @@ class TerminalShortcutsTest {
         // Alt let go before the arrow (Alt down, Right down, Alt up, Right up): still a chord for Windows
         assertFalse(TerminalShortcuts.consumeClaimedRelease(altDown = false, altAtPress = true))
     }
+
+    @Test fun altChordEndsOnceAndNotAfterTheWindowLostFocus() {
+        val a = TerminalShortcuts.AltChord()
+        a.claimed(KeyEvent.VK_RIGHT, altDown = true)
+        assertTrue(a.altReleased())                       // Alt up before the arrow: kept from Windows
+        assertFalse(a.altReleased())                      // the next lone Alt tap goes through
+        a.claimed(KeyEvent.VK_RIGHT, altDown = true)
+        a.focusOwnerChanged(newOwnerIsTerminal = false, newOwnerIsNull = true)  // pane to pane: kept
+        a.focusOwnerChanged(newOwnerIsTerminal = true, newOwnerIsNull = false)
+        assertFalse(a.isEmpty)
+        a.windowFocusLost()                               // Alt+Tab away mid chord
+        assertFalse(a.altReleased())                      // back in the window: a lone Alt tap isn't eaten
+        a.claimed(KeyEvent.VK_LEFT, altDown = true); a.released(KeyEvent.VK_LEFT)
+        assertFalse(a.altReleased())                      // arrow came up first: nothing to keep
+        a.claimed(KeyEvent.VK_LEFT, altDown = true)
+        a.focusOwnerChanged(newOwnerIsTerminal = false, newOwnerIsNull = false) // a card took the focus
+        assertFalse(a.altReleased())
+        a.claimed(KeyEvent.VK_T, altDown = false)
+        assertFalse(a.altReleased())                      // not an Alt chord
+    }
 }

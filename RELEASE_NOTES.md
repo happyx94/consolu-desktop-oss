@@ -1,3 +1,31 @@
+# Consolu for Windows 1.0.1
+
+A small bug-fix update to 1.0.0.
+
+## Fixes
+
+- Fixed a dropped first keystroke after switching panes with Alt+Arrow. Moving between split panes and then typing right away no longer loses the first letter.
+- After switching to another window in the middle of an Alt shortcut, a single Alt press is no longer ignored once you come back.
+
+## Known issues
+
+- The installer is not code-signed yet, so Windows SmartScreen may warn on first install. Choose **More info → Run anyway** to continue.
+
+# Consolu for Windows 1.0.1（繁體中文）
+
+針對 1.0.0 的小幅修正。
+
+## 修正
+
+- 修正用 Alt+方向鍵切換窗格後，第一個按鍵會漏掉的問題。在分割窗格間切換後立刻打字，不會再少掉第一個字。
+- 使用 Alt 快速鍵時切換到其他視窗，回來後單按一次 Alt 不會再被忽略。
+
+## 已知問題
+
+- 安裝程式尚未進行程式碼簽署，第一次安裝時 Windows SmartScreen 可能會顯示警告。請選擇「其他資訊 → 仍要執行」繼續。
+
+---
+
 # Consolu for Windows 1.0.0
 
 The first full release. Everything below is new since 0.1.17.

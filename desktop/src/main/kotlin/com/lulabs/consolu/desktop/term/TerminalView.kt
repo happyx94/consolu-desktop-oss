@@ -155,6 +155,24 @@ object TerminalShortcuts {
      */
     fun consumeClaimedRelease(altDown: Boolean, altAtPress: Boolean = false): Boolean = !altDown && !altAtPress
 
+    /**
+     * The claimed Alt chord keys still down (Alt+Arrow …), so that an Alt let go before the arrow is kept from Windows
+     * (see [consumeClaimedRelease]). Kept across a pane-to-pane focus move, which passes through no focus owner; dropped
+     * when the focus goes to something that isn't a terminal, or when the window itself loses the focus: the keys'
+     * releases then go elsewhere, and the next lone Alt tap must not be taken for the end of the old chord (pure,
+     * TerminalShortcutsTest).
+     */
+    class AltChord {
+        private val held = HashSet<Int>()
+        val isEmpty get() = held.isEmpty()
+        fun claimed(keyCode: Int, altDown: Boolean) { if (altDown) held.add(keyCode) }
+        fun released(keyCode: Int) { held.remove(keyCode) }
+        /** An Alt release: true = it ends a claimed chord and is kept from Windows (once). */
+        fun altReleased(): Boolean { if (held.isEmpty()) return false; held.clear(); return true }
+        fun focusOwnerChanged(newOwnerIsTerminal: Boolean, newOwnerIsNull: Boolean) { if (!newOwnerIsNull && !newOwnerIsTerminal) held.clear() }
+        fun windowFocusLost() = held.clear()
+    }
+
     /** Asks [w] to close the way the title bar's × / Windows' Alt+F4 does (WINDOW_CLOSING → the window's close request). */
     fun requestWindowClose(w: java.awt.Window?) {
         if (w == null) return
@@ -190,18 +208,19 @@ object TerminalShortcuts {
         installed = true
         val swallow = HashSet<Int>() // key codes whose KEY_TYPED / KEY_RELEASED must not reach the terminal either
         val altAtPress = HashSet<Int>() // of those, the ones claimed with Alt held (Alt may come up before the key does)
-        // claimed Alt chord keys still down. Kept across a pane-to-pane focus move (the swallow set isn't): Alt let go
-        // before the arrow would otherwise look like a lone Alt tap to Windows (menu keyboard mode, next key lost)
-        val altHeld = HashSet<Int>()
-        fun claim(e: KeyEvent): Boolean { if (e.isAltDown) { altAtPress.add(e.keyCode); altHeld.add(e.keyCode) }; return swallow.add(e.keyCode) }
+        // claimed Alt chord keys still down, kept across a pane-to-pane focus move (the swallow set isn't): see AltChord
+        val altHeld = AltChord()
+        fun claim(e: KeyEvent): Boolean { if (e.isAltDown) altAtPress.add(e.keyCode); altHeld.claimed(e.keyCode, e.isAltDown); return swallow.add(e.keyCode) }
         // a card that takes the focus before the key comes up: its KEY_RELEASED never reaches us, so forget it here
-        KeyboardFocusManager.getCurrentKeyboardFocusManager().addPropertyChangeListener("focusOwner") { ev -> if (ev.newValue != null && ev.newValue !is TerminalPanel) altHeld.clear(); if (ev.newValue !is TerminalPanel) { swallow.clear(); altAtPress.clear(); typedGuard = false } }
+        KeyboardFocusManager.getCurrentKeyboardFocusManager().addPropertyChangeListener("focusOwner") { ev -> altHeld.focusOwnerChanged(ev.newValue is TerminalPanel, ev.newValue == null); if (ev.newValue !is TerminalPanel) { swallow.clear(); altAtPress.clear(); typedGuard = false } }
+        // the window lost the focus mid chord (Alt+Tab, a click elsewhere): its releases won't come back to us
+        KeyboardFocusManager.getCurrentKeyboardFocusManager().addPropertyChangeListener("focusedWindow") { ev -> if (ev.newValue == null) altHeld.windowFocusLost() }
         KeyboardFocusManager.getCurrentKeyboardFocusManager().addKeyEventDispatcher { e ->
             val owner = e.component
             if (owner !is TerminalPanel) return@addKeyEventDispatcher false
             if (e.id != KeyEvent.KEY_PRESSED) {
-                if (e.id == KeyEvent.KEY_RELEASED && e.keyCode == KeyEvent.VK_ALT && altHeld.isNotEmpty()) { altHeld.clear(); e.consume(); return@addKeyEventDispatcher true }
-                if (e.id == KeyEvent.KEY_RELEASED) altHeld.remove(e.keyCode)
+                if (e.id == KeyEvent.KEY_RELEASED && e.keyCode == KeyEvent.VK_ALT && altHeld.altReleased()) { e.consume(); return@addKeyEventDispatcher true }
+                if (e.id == KeyEvent.KEY_RELEASED) altHeld.released(e.keyCode)
                 // the KEY_TYPED of a copy / paste / zoom key claimed below (one per press)
                 if (e.id == KeyEvent.KEY_TYPED && typedGuard) { typedGuard = false; return@addKeyEventDispatcher true }
                 // the KEY_TYPED of a claimed shortcut (^T, ',', '+' from Alt+Shift+= …) while its key is still down
