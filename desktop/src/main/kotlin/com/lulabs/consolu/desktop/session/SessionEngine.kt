@@ -1,0 +1,1046 @@
+package com.lulabs.consolu.desktop.session
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import com.lulabs.consolu.core.fwd.ConnectionBudget
+import com.lulabs.consolu.core.fwd.ForwardAddress
+import com.lulabs.consolu.core.model.Host
+import com.lulabs.consolu.core.model.QuickConnect
+import com.lulabs.consolu.data.AppStores
+import com.lulabs.consolu.data.Notifier
+import com.lulabs.consolu.desktop.api.SessionTab
+import com.lulabs.consolu.desktop.api.Sessions
+import com.lulabs.consolu.desktop.api.SessionsFactory
+import com.lulabs.consolu.desktop.api.ShellCallbacks
+import com.lulabs.consolu.desktop.api.TabState
+import com.lulabs.consolu.desktop.i18n.I18n
+import com.lulabs.consolu.desktop.i18n.tr
+import com.lulabs.consolu.desktop.edit.EditorWindows
+import com.lulabs.consolu.desktop.net.DesktopRoutes
+import com.lulabs.consolu.desktop.sftp.SftpSession
+import com.lulabs.consolu.desktop.platform.DesktopNotify
+import com.lulabs.consolu.desktop.net.NetReader
+import com.lulabs.consolu.desktop.term.AppShortcut
+import com.lulabs.consolu.desktop.term.SshTtyConnector
+import com.lulabs.consolu.desktop.term.TerminalPrefs
+import com.lulabs.consolu.desktop.term.TerminalShortcuts
+import com.lulabs.consolu.desktop.term.TerminalView
+import com.lulabs.consolu.service.Cancellable
+import com.lulabs.consolu.service.ForwardManager
+import com.lulabs.consolu.service.HostGoneGuard
+import com.lulabs.consolu.service.NetSshConnector
+import com.lulabs.consolu.service.NetworkMonitor
+import com.lulabs.consolu.service.Prompt
+import com.lulabs.consolu.service.PromptHandler
+import com.lulabs.consolu.service.Scheduler
+import com.lulabs.consolu.service.SessionInfo
+import com.lulabs.consolu.service.SessionListener
+import com.lulabs.consolu.service.SessionRegistry
+import com.lulabs.consolu.service.SessionState
+import com.lulabs.consolu.term.TerminalExit
+import com.lulabs.consolu.term.TerminalTransport
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import javax.swing.SwingUtilities
+
+/**
+ * Registers the desktop session engine with the shell. Call once at startup, before `SessionsFactory.create(...)`.
+ * Also sets up [TerminalPrefs] (persisted next to the other stores when the shell passes its data dir to
+ * [SessionEngine]'s stores).
+ */
+fun installSessionEngine() {
+    SessionsFactory.create = { stores, shell -> SessionEngine(stores, shell) }
+}
+
+/** Which side panel a tab shows next to its terminal. */
+enum class SidePanel { NONE, FILES, FORWARDS }
+
+/**
+ * One tab: a saved (or quick-connect) host and, while connected, its registry session. Disconnect keeps the tab
+ * (sessionId = null) so Reconnect can open a fresh session for the same host.
+ */
+class Tab internal constructor(override val id: String, host: Host, routeId: String?) : SessionTab {
+    var host by mutableStateOf(host); internal set
+    var routeId by mutableStateOf(routeId); internal set
+    var sessionId by mutableStateOf<String?>(null); internal set
+    var info by mutableStateOf<SessionInfo?>(null); internal set
+    /** Set when the user pressed Disconnect (or the session ended for good and was dropped from the registry). */
+    var lastExit by mutableStateOf<TerminalExit?>(null); internal set
+    var shellAttached by mutableStateOf(false); internal set
+    var panel by mutableStateOf(SidePanel.NONE)
+    /**
+     * Compose state: the session pane swaps its connect card for the terminal when this is set. A plain field here left
+     * the pane on an empty card when the shell opened after the tab already read CONNECTED (a 4K PC, 0.1.5): nothing the
+     * pane read changed until something else (opening Files) recomposed it.
+     */
+    internal var terminal by mutableStateOf<TerminalView?>(null)
+    /** SFTP for the current session (opened on first use of the Files panel / editor). */
+    internal var sftp: SftpSession? = null
+    @Volatile var connector: SshTtyConnector? = null; internal set
+    /** 0.1.15: a bell / notify sequence arrived while you weren't looking at this tab (dot on the tab until viewed). */
+    var bellBadge by mutableStateOf(false)
+    /** 0.1.15: files dropped on the terminal, waiting for the Files panel to upload them into its folder. */
+    var pendingUpload by mutableStateOf<List<java.io.File>?>(null)
+    /** 0.1.18: the folder the shell last reported (OSC 7 / title; may start with ~), for "Follow terminal folder". */
+    var shellCwd by mutableStateOf<String?>(null); internal set
+
+    /** An exact report (OSC 7 …) was seen: title guesses are ignored from then on (a nested ssh's title must not move Files). */
+    internal var exactCwd = false
+    /** The host the tab's first OSC 7 report named (the login shell's own machine); reports naming another are ignored. */
+    internal var cwdHost: String? = null
+
+    /** The user's own tab name (Rename); null = the host's name. */
+    var customTitle by mutableStateOf<String?>(null); internal set
+    /** A duplicated tab dials a private copy of the host; this is the saved host it came from (edit / last result). */
+    var originHostId: String? = null; internal set
+    /** "(2)" etc. for a duplicate that wasn't renamed. */
+    internal var dupNo = 0
+    /** Reopened at start (TabRestore) and not dialled yet: connects when the tab is first shown. */
+    var pending by mutableStateOf(false); internal set
+    /** A quick-connect tab's address ("user@host:port") — its strip offers "Save host" once connected. */
+    var quickSpec: String? = null; internal set
+    /**
+     * 0.1.19: the tab (one chip in the strip) this pane belongs to. A tab that was never split is a group of one whose
+     * id is its own; a split adds panes (each its own session) to the group ([SessionEngine.layoutOf]).
+     */
+    var group: String = id; internal set
+    /** 0.1.20: the session dropped and is reconnecting / back on its own: the next shell gets the "reconnected" divider. */
+    internal var dropped = false
+
+    override val title: String get() = customTitle ?: if (dupNo > 0) "${host.displayName} ($dupNo)" else host.displayName
+    override val hostId: String? get() = originHostId ?: host.id.takeUnless { it.startsWith(HostGoneGuard.QUICK_PREFIX) }
+    override val state: TabState get() {
+        val i = info ?: return if (sessionId == null) TabState.DISCONNECTED else TabState.CONNECTING
+        return when (i.state) {
+            SessionState.CONNECTING, SessionState.RECONNECTING -> TabState.CONNECTING
+            SessionState.CONNECTED -> if (i.shellEnded) TabState.DISCONNECTED else TabState.CONNECTED
+            SessionState.DISCONNECTED -> TabState.DISCONNECTED
+            SessionState.FAILED -> TabState.FAILED
+        }
+    }
+}
+
+/** A command that ran this long (OSC 133 marks) notifies when it ends while you're elsewhere. */
+internal const val LONG_COMMAND_MS = 10_000L
+
+class SessionEngine(
+    val stores: AppStores,
+    val shell: ShellCallbacks,
+    /** false = headless (tests): no JediTerm views; [onShell] gets each new shell connector instead. */
+    private val withUi: Boolean = true,
+) : Sessions {
+    private val threadNo = AtomicInteger()
+    private val threads = ThreadFactory { r -> Thread(r, "consolu-session-" + threadNo.incrementAndGet()).apply { isDaemon = true } }
+    val worker = Executors.newCachedThreadPool(threads)
+    private val timers: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor(threads)
+    /** The adapter watch has its own thread: a slow netsh / adapter read must never delay the registry's timers. */
+    private val netWatch: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "consolu-netwatch").apply { isDaemon = true } }
+    val notifier = Notifier { r -> if (SwingUtilities.isEventDispatchThread()) r.run() else SwingUtilities.invokeLater(r) }
+
+    /** Connection event lines (ids, reasons, numbers only: never a hostname / user / secret). Tests may hook it. */
+    @Volatile var eventLog: (String) -> Unit = {}
+    private val routes = DesktopRoutes(stores) { eventLog(it) }
+
+    val registry: SessionRegistry = SessionRegistry(
+        connector = { NetSshConnector },
+        hosts = stores.hosts, keys = stores.keys, knownHosts = stores.knownHosts, settings = stores.settings,
+        cf = stores.cfIdentities, vault = stores.vault, notifier = notifier, worker = worker,
+        scheduler = object : Scheduler {
+            override fun schedule(delayMs: Long, r: Runnable): Cancellable {
+                val f = timers.schedule(r, delayMs, TimeUnit.MILLISECONDS)
+                return Cancellable { f.cancel(false) }
+            }
+        },
+        network = object : NetworkMonitor {
+            override fun isOnline() = NetReader.isOnline()
+            override fun describe(): String? = NetReader.describe()
+        },
+        eventLog = { eventLog(it) },
+        // 0.1.20: the reconnect window, drop ages and quiet windows run on the monotonic clock (an NTP step or a long
+        // sleep can't stretch or shrink them)
+        elapsed = { System.nanoTime() / 1_000_000 },
+    ).also {
+        it.routeResolver = routes.resolver; it.reconnectWindowMs = Reconnect.WINDOW_MS
+        it.reconnectJitter = Reconnect.JITTER; it.wakeStaggerMs = Reconnect.WAKE_STAGGER_MS
+    }
+
+    /** 0.1.20: sleep / resume seen as a wall-clock jump ([SleepDetector], ticked on the adapter-watch thread). */
+    private val sleepDetector = SleepDetector()
+
+    val forwards = ForwardManager(
+        registry = registry,
+        hostById = { id -> try { stores.hosts.get(id) } catch (_: Exception) { null } },
+        worker = worker, notifier = notifier, log = { eventLog(it) },
+        bindAddress = ForwardAddress.LOOPBACK_V4,
+        budget = ConnectionBudget(ConnectionBudget.DEFAULT_MAX),
+    )
+
+    val prompts = PromptCenter(this)
+    /** Headless hook: a new shell for a tab (first connect + every reconnect). */
+    @Volatile var onShell: ((Tab, SshTtyConnector) -> Unit)? = null
+
+    private val tabList = mutableStateListOf<Tab>()
+    override val tabs: List<SessionTab> get() = tabList
+    val tabObjects: List<Tab> get() = tabList
+    override var activeId by mutableStateOf<String?>(null); private set
+    /** Theme of the shell (Area sets it from the shell's ConsoluTheme tokens). */
+    internal var dark by mutableStateOf(true)
+    val editors = EditorWindows(this)
+    private val tabNo = AtomicInteger()
+    private var netKey: String? = null
+
+    init {
+        TerminalPrefs.init(stores.dir)
+        com.lulabs.consolu.desktop.term.Keymap.init(stores.dir)
+        com.lulabs.consolu.desktop.sftp.FilesPrefs.init(stores.dir)
+        DisconnectConfirm.init(stores.dir)
+        registry.promptHandler = PromptHandler { p -> prompts.offer(p) }
+        registry.addListener(object : SessionListener {
+            override fun onSessionsChanged(sessions: List<SessionInfo>) = sync(sessions)
+            override fun onShellReady(sessionId: String, transport: TerminalTransport) = shellReady(sessionId, transport)
+            override fun onShellReopenFailed(sessionId: String) { shell.notify(tr("session.reopenFailed")) }
+        })
+        registry.addListener(forwards)
+        TerminalShortcuts.fallback = { s ->
+            when (s) {
+                AppShortcut.NEXT_TAB -> next()
+                AppShortcut.PREV_TAB -> previous()
+                AppShortcut.CLOSE_TAB -> activeId?.let { requestClose(listOf(it)) }
+                AppShortcut.FILES -> toggleFiles()
+                AppShortcut.FORWARDS -> toggleForwards()
+                AppShortcut.DISCONNECT -> activeId?.let { requestDisconnect(it) }
+                AppShortcut.FIND -> showFind()
+                AppShortcut.DUPLICATE -> activeId?.let { duplicate(it) }
+                else -> paneAction(s)
+            }
+        }
+        // Windows has no network callback here: watch the adapters every 4 s (cheap: NetworkInterface only; netsh is
+        // read only when a Wi-Fi adapter is up and at most every 15 s).
+        netWatch.scheduleWithFixedDelay({ watchNetwork() }, 4, 4, TimeUnit.SECONDS)
+        netWatch.scheduleWithFixedDelay({ watchSleep() }, sleepDetector.tickMs, sleepDetector.tickMs, TimeUnit.MILLISECONDS)
+    }
+
+    private fun watchSleep() {
+        try { sleepDetector.tick()?.let { away -> onSystemResumed(away) } } catch (_: Throwable) { }
+    }
+
+    /**
+     * 0.1.20: the PC was asleep (or the app frozen) for [awayMs]: every connected session gets one keepalive probe now
+     * (a dead link is found in one round trip, not after the keepalive timeout), reconnecting ones try at once.
+     */
+    fun onSystemResumed(awayMs: Long) {
+        eventLog("- resume away=${awayMs}ms")
+        registry.onResumed("sleep", awayMs)
+    }
+
+    private fun watchNetwork() {
+        try {
+            val s = NetReader.read()
+            val key = s.networkHandle.toString() + s.transports + s.ipv4 + s.wifi.keyWord
+            val old = netKey
+            netKey = key
+            if (old == null || old == key) return
+            routes.onNetworkChanged()
+            if (s.transports.isEmpty()) registry.onNetworkLost() else registry.onNetworkAvailable()
+        } catch (_: Throwable) { }
+    }
+
+    // ---------------------------------------------------------------------------------------------- registry → tabs
+    private fun sync(sessions: List<SessionInfo>) {
+        val byId = sessions.associateBy { it.id }
+        for (t in tabList) {
+            val sid = t.sessionId ?: continue
+            val i = byId[sid]
+            // a snapshot posted before this session opened is stale, not a close: ask the registry
+            if (i == null && registry.session(sid) != null) continue
+            if (i == null) { // closed by the registry (shell ended with no lease, host deleted…)
+                t.sessionId = null
+                t.info = t.info?.copy(state = SessionState.DISCONNECTED)
+                dropFiles(t)
+            } else {
+                if (i.state == SessionState.RECONNECTING) t.dropped = true
+                t.info = i
+            }
+        }
+    }
+
+    private val delayedShells = HashSet<String>()
+    private fun shellReady(sessionId: String, transport: TerminalTransport) {
+        // test hook (first-draw harness): open the shell late, after the tab already shows CONNECTED, the order a slow
+        // PC / Access route produces
+        val delay = Integer.getInteger("consolu.test.shellDelayMs", 0)
+        if (delay > 0 && !delayedShells.remove(sessionId)) {
+            delayedShells.add(sessionId)
+            javax.swing.Timer(delay) { shellReady(sessionId, transport) }.apply { isRepeats = false; start() }
+            return
+        }
+        delayedShells.remove(sessionId)
+        val tab = tabList.firstOrNull { it.sessionId == sessionId } ?: run { transport.close(); return }
+        val c = SshTtyConnector(transport, tab.title) { exit -> notifier.post(Runnable {
+            if (tab.connector?.exit !== exit) return@Runnable
+            tab.lastExit = exit
+            // 0.1.19: the shell of one pane of a split tab ended (exit, Ctrl+D): the pane closes, the others stay
+            if (exit.kind == TerminalExit.Kind.EXITED && isSplit(tab)) closeTabs(listOf(tab.id))
+        }) }
+        tab.connector = c
+        tab.lastExit = null
+        tab.shellAttached = true
+        // 0.1.20 (c20b review B1/B2): a session back on its own leaves Type into all tabs; a new one joins "all", said aloud
+        if (tab.dropped) Broadcast.leaveOutReconnected(this, tab) else Broadcast.announceJoined(this, tab)
+        if (withUi) {
+            val view = tab.terminal ?: TerminalView { shell.openBrowser(it) }.also { v ->
+                tab.terminal = v; v.setDark(dark)
+                // right-click paste of several lines with no bracketed paste: ask first (each line would run as it lands)
+                v.confirmPaste = { req, go -> shell.present { close -> PasteCard(req, go, close) { v.focus() } } }
+                v.onBell = { attention(tab, null) }
+                // 0.1.20: Type into all tabs
+                v.onUserInput = { text -> Broadcast.onInput(this, tab, text) }
+                v.onPasteText = { text -> Broadcast.onPaste(this, tab, text) }
+                v.pasteAlsoElsewhere = { Broadcast.pasteAlsoElsewhere(this, tab) }
+                v.onShellEvent = { ev -> notifier.post(Runnable { shellEvent(tab, ev) }) }
+                v.onDropFiles = { files -> dropUpload(tab, files) }
+                v.onLogFailed = { f -> shell.notify(tr("log.write_failed", f.name)) }
+                v.dropFolder = { tab.sftp?.cwd?.takeIf { it.isNotEmpty() } ?: "~" }
+                // a click into another pane's terminal of the same tab makes that pane the focused one
+                v.onFocus = { if (activeId != tab.id && tabById(activeId)?.group == tab.group && tabList.any { it === tab }) focusPane(tab.id) }
+                v.paneZoom = layouts[tab.group] != null
+            }
+            if (tab.dropped) view.reconnectNote = Reconnect.divider(java.time.LocalTime.now())
+            tab.dropped = false
+            view.attach(c)
+            if (tab.id == activeId) view.focus()
+        }
+        onShell?.invoke(tab, c)
+    }
+
+    // --------------------------------------------------------------------------------------------------- Sessions
+    override fun open(host: Host, routeId: String?) {
+        val existing = tabList.firstOrNull { it.host.id == host.id && it.originHostId == null }
+        if (existing != null) {
+            existing.host = host
+            existing.routeId = routeId
+            if (existing.sessionId == null || existing.state == TabState.FAILED || existing.state == TabState.DISCONNECTED) reconnect(existing.id)
+            activate(existing.id)
+            return
+        }
+        val tab = Tab("tab-" + tabNo.incrementAndGet(), host, routeId)
+        tabList.add(tab)
+        connect(tab)
+        activate(tab.id)
+    }
+
+    /** Opens [host] and returns its tab (tests / panels). */
+    fun openTab(host: Host, routeId: String? = null): Tab { open(host, routeId); return tabList.first { it.host.id == host.id } }
+
+    override fun openQuick(spec: String) {
+        when (val r = QuickConnect.parse(spec)) {
+            is QuickConnect.Result.Err -> shell.notify(r.error.message(I18n.lang == I18n.Lang.ZH_TW))
+            is QuickConnect.Result.Ok -> {
+                val t = r.target
+                val saved = stores.hosts.findSame(t.username, t.hostname, t.port)
+                if (saved != null) { open(saved); return }
+                // 0.1.15: no user typed = this PC's user (like ssh); sign-in = id_ed25519 if saved, else Ask (agent first)
+                val user = t.username?.takeIf { it.isNotBlank() } ?: com.lulabs.consolu.desktop.ssh.QuickDefaults.osUser()
+                if (user.isBlank()) { shell.notify(tr("quick.needUser")); return }
+                val sameUser = if (t.username.isNullOrBlank()) stores.hosts.findSame(user, t.hostname, t.port) else null
+                if (sameUser != null) { open(sameUser); return }
+                val tu = t.copy(username = user)
+                val host = com.lulabs.consolu.desktop.ssh.QuickDefaults.host(tu, HostGoneGuard.QUICK_PREFIX + tu.toString(), System.currentTimeMillis(), stores.keys)
+                HostGoneGuard.markQuick(host.id)
+                open(host)
+                tabList.firstOrNull { it.host.id == host.id }?.quickSpec = tu.toString()
+            }
+        }
+    }
+
+    private fun connect(tab: Tab) {
+        tab.lastExit = null
+        tab.shellAttached = false
+        val info = if (tab.routeId != null) registry.openVia(tab.host, tab.routeId) else registry.open(tab.host)
+        tab.sessionId = info.id
+        tab.info = info
+    }
+
+    override fun activate(id: String) {
+        if (tabList.none { it.id == id }) return
+        movePanel(activeId, id)
+        activeId = id
+        tabById(id)?.let { lastPane[it.group] = id }
+        dialPending(id)
+        if (notifyTab == id) { notifyTab = null; DesktopNotify.clear() }
+        if (shell.sessionsOnScreen() && windowFocused()) tabList.firstOrNull { it.id == id }?.let { seen(it) }
+        tabList.firstOrNull { it.id == id }?.terminal?.focus()
+    }
+
+    /** Makes [id] the active tab without moving the keyboard to its terminal (the tab's rename field takes it). */
+    fun select(id: String) {
+        if (tabList.none { it.id == id }) return
+        movePanel(activeId, id)
+        activeId = id
+        tabById(id)?.let { lastPane[it.group] = id }
+        dialPending(id)
+    }
+
+    /** A pane of the shown tab got the keyboard (a click into its terminal): it becomes the focused pane, focus stays. */
+    internal fun focusPane(id: String) {
+        val tab = tabById(id) ?: return
+        movePanel(activeId, id)
+        activeId = id
+        lastPane[tab.group] = id
+        dialPending(id)
+        if (shell.sessionsOnScreen() && windowFocused()) seen(tab)
+    }
+
+    /** Every pane of the tab [id] belongs to is on screen: reopened panes that haven't dialled yet dial now. */
+    private fun dialPending(id: String) {
+        val tab = tabList.firstOrNull { it.id == id } ?: return
+        for (p in tabList.filter { it.group == tab.group }) {
+            if (!p.pending) continue
+            p.pending = false
+            connect(p)
+        }
+    }
+
+    /**
+     * 0.1.20: Files / Port forwards stay with the pane whose session they show (its SFTP connection, its forwards); moving
+     * the focus to another pane no longer carries them along (0.1.19 did, so a panel seemed to switch servers or "lose"
+     * forwards). Opening Files / Port forwards from another pane moves the tab's one side panel to that pane.
+     */
+    @Suppress("UNUSED_PARAMETER") private fun movePanel(fromId: String?, toId: String) = Unit
+
+    /** The pane of tab [group] whose side panel is open (one per tab), or null. */
+    fun panelOwner(group: String): Tab? = tabList.firstOrNull { it.group == group && it.panel != SidePanel.NONE }
+
+    /** "Pane 2 · lab-box" for a pane of a split tab; the tab's title otherwise. */
+    fun paneLabel(tab: Tab): String {
+        val tree = layouts[tab.group] ?: return tab.title
+        val i = Panes.leaves(tree).indexOf(tab.id)
+        return if (i < 0) tab.title else tr("pane.label", i + 1, tab.host.displayName)
+    }
+
+    /**
+     * Reopens the tabs of the last run (Settings → Reopen tabs on start): hosts deleted meanwhile are skipped, only the
+     * active tab dials now, the others when they're first shown. Returns how many tabs came back.
+     */
+    fun restore(state: TabRestore.State): Int {
+        if (!state.enabled || state.tabs.isEmpty() || tabList.isNotEmpty()) return 0
+        var activeTab: Tab? = null
+        // 0.1.19: split tabs come back split; [groupStart] = the entry index that opened the current group
+        var groupStart = -1
+        var groupId: String? = null
+        val members = LinkedHashMap<Int, Tab>() // entry index → its pane
+        val layoutsByStart = HashMap<Int, String>()
+        state.tabs.forEachIndexed { i, e ->
+            if (!e.joinPrev) { groupStart = i; groupId = null; e.split?.let { layoutsByStart[i] = it } }
+            val host = try { stores.hosts.get(e.hostId) } catch (_: Exception) { null } ?: return@forEachIndexed
+            val route = e.routeId?.takeIf { r -> host.routes.any { it.id == r } }
+            val first = tabList.none { (it.originHostId ?: it.host.id) == host.id }
+            val tab = if (first) Tab("tab-" + tabNo.incrementAndGet(), host, route) else {
+                val copyId = HostGoneGuard.duplicateId(tabNo.get().toLong(), host.id)
+                HostGoneGuard.markQuick(copyId)
+                Tab("tab-" + tabNo.incrementAndGet(), host.copy(id = copyId, keyIdentity = com.lulabs.consolu.core.model.KnownHost.idFor(host)), route).also {
+                    it.originHostId = host.id
+                    it.dupNo = tabList.count { t -> (t.originHostId ?: t.host.id) == host.id } + 1
+                }
+            }
+            tab.customTitle = e.title?.trim()?.take(60)?.ifEmpty { null }
+            tab.pending = true
+            if (e.joinPrev && groupId != null) { tab.group = groupId!!; tab.dupNo = 0 } else groupId = tab.id
+            members[i] = tab
+            tabList.add(tab)
+            if (i == state.active) activeTab = tab
+        }
+        if (tabList.isEmpty()) return 0
+        for ((start, text) in layoutsByStart) {
+            val first = members[start] ?: members.entries.firstOrNull { it.key > start && state.tabs.getOrNull(it.key)?.joinPrev == true }?.value ?: continue
+            val tree = Panes.decode(text) ?: continue
+            val ids = tabList.filter { it.group == first.group }
+            val byIndex = members.filter { it.value.group == first.group }.mapKeys { (it.key - start).toString() }.mapValues { it.value.id }
+            // a repeated pane id or more than MAX_PANES (damaged / hand-edited file): first ones kept
+            val mapped = Panes.retain(Panes.mapIds(tree) { byIndex[it] ?: "" }, ids.map { it.id }.toSet())?.let { Panes.dedupe(it) } ?: continue
+            if (mapped is PaneNode.Split) {
+                // panes the file didn't place: split off the last one, so nobody is lost; past the cap they become tabs
+                var t: PaneNode = mapped
+                for (p in ids) if (!Panes.contains(t, p.id)) {
+                    if (Panes.leaves(t).size < Panes.MAX_PANES) t = Panes.split(t, Panes.leaves(t).last(), p.id, SplitDir.RIGHT)
+                    else p.group = p.id
+                }
+                layouts[first.group] = t
+            }
+        }
+        // a group whose layout didn't come back: its panes become tabs of their own
+        for (t in tabList) if (t.group != t.id && layouts[t.group] == null) t.group = t.id
+        activate((activeTab ?: tabList.first()).id)
+        return tabList.size
+    }
+
+    /** Tab waiting for the "Disconnect?" answer (SessionArea shows the dialog). */
+    var disconnectAsk by mutableStateOf<String?>(null)
+
+    /** User-initiated disconnect (shortcut, chrome icon, palette): asks first when the session is connected. */
+    fun requestDisconnect(id: String) {
+        val tab = tabList.firstOrNull { it.id == id } ?: return
+        if (!DisconnectConfirm.shouldAsk(tab.state)) { disconnect(id); return }
+        if (disconnectAsk != null) return
+        disconnectAsk = id
+        shell.present { close -> DisconnectCard(this, id, close) }
+    }
+
+    /** Tabs waiting for the "Close?" answer. */
+    var closeAsk by mutableStateOf<List<String>?>(null)
+
+    /**
+     * Tab ×, middle-click, Ctrl+Shift+W, tab menu Close / Close others: closing a tab whose session is connected drops
+     * the shell, so it asks first, the same way Disconnect does (and the same "Don't ask again"). Anything not
+     * connected closes at once.
+     */
+    fun requestClose(ids: List<String>) {
+        val all = ids.mapNotNull { id -> tabList.firstOrNull { it.id == id } }
+        if (all.isEmpty()) return
+        // Tabs with unsaved editor changes stay open anyway (closeTabs keeps them): settle those first (editors raised, one
+        // notice), so the "Close?" card only names tabs that will really close, and never shows for a tab that stays.
+        val plan = CloseSplit.of(all, dirty = { editors.dirty(it).isNotEmpty() }, ask = { DisconnectConfirm.shouldAsk(it.state) })
+        if (plan.ask && (closeAsk != null || disconnectAsk != null)) return // a card is already up: nothing happens, as before
+        val tabs = plan.closing
+        // a Close card is coming: raise the held tabs' editors once it's answered, so an editor window doesn't cover it
+        if (plan.held.isNotEmpty() && (tabs.isEmpty() || !plan.ask)) closeTabs(plan.held.map { it.id })
+        if (tabs.isEmpty()) return
+        if (!plan.ask) { closeTabs(tabs.map { it.id }); return }
+        if (closeAsk != null || disconnectAsk != null) return
+        val list = tabs.map { it.id }
+        closeAsk = list
+        val held = plan.held.map { it.id }
+        var settled = false
+        shell.present { done -> CloseTabsCard(this, list) { done(); if (!settled) { settled = true; raiseHeld(held) } } }
+    }
+
+    override fun disconnect(id: String) {
+        val tab = tabList.firstOrNull { it.id == id } ?: return
+        val sid = tab.sessionId ?: return
+        tab.sessionId = null
+        tab.info = tab.info?.copy(state = SessionState.DISCONNECTED, failure = null, failureMessage = null)
+        tab.lastExit = TerminalExit.closedByUser()
+        prompts.cancelFor(sid)
+        dropFiles(tab)
+        registry.close(sid)
+    }
+
+    override fun reconnect(id: String) {
+        val tab = tabList.firstOrNull { it.id == id } ?: return
+        tab.pending = false
+        if (originGone(tab)) return // a duplicated tab whose saved host was deleted: nothing to dial (its card says so)
+        val sid = tab.sessionId
+        val info = sid?.let { registry.session(it) }
+        if (sid != null && info != null) registry.retry(sid) else connect(tab)
+    }
+
+    override fun close(id: String) { closeTabs(listOf(id)) }
+
+    /**
+     * Closes [ids] together (Close others, the Close card, Erase all data …). A tab with unsaved editor changes stays
+     * open and its editors come to the front; ONE notice names how many tabs stayed (one notice per tab replaced each
+     * other, so only the last showed). Returns the ids of the tabs that stayed.
+     */
+    fun closeTabs(ids: List<String>, discardUnsaved: Boolean = false): List<String> {
+        val kept = ArrayList<String>()
+        for (id in ids) {
+            val tab = tabList.firstOrNull { it.id == id } ?: continue
+            // never throw away unsaved editor changes with the tab: show those editors and keep the tab. Only Erase all
+            // data passes [discardUnsaved] (its card says so and counts them): then the editors close with the tab.
+            val unsaved = editors.dirty(tab)
+            if (unsaved.isNotEmpty() && !discardUnsaved) { editors.raise(unsaved); kept += id; continue }
+            closeNow(id)
+        }
+        if (kept.isNotEmpty()) shell.notify(unsavedNotice(kept.size))
+        return kept
+    }
+
+    /** Tabs kept for unsaved editors once the Close card is answered: raise those editors, one notice; never closes them. */
+    private fun raiseHeld(ids: List<String>) {
+        val dirty = ids.mapNotNull { tabById(it) }.flatMap { editors.dirty(it) }
+        if (dirty.isEmpty()) return
+        editors.raise(dirty)
+        shell.notify(unsavedNotice(dirty.map { it.tab }.distinct().size))
+    }
+
+    private fun closeNow(id: String) {
+        val idx = tabList.indexOfFirst { it.id == id }
+        if (idx < 0) return
+        val tab = tabList[idx]
+        val group = tab.group
+        val groupIndex = groupIds().indexOf(group)
+        // 0.1.19: a pane of a split tab: its neighbour takes the space (and the focus, and Files / Port forwards)
+        var heir: String? = null
+        layouts[group]?.let { tree ->
+            heir = Panes.heir(tree, id)
+            when (val rest = Panes.remove(tree, id)) {
+                is PaneNode.Split -> layouts[group] = rest
+                else -> layouts.remove(group)
+            }
+            if (zoomed[group] == id) zoomed.remove(group)
+            heir?.let { h -> tabById(h)?.let { if (tab.panel != SidePanel.NONE && it.panel == SidePanel.NONE) it.panel = tab.panel } }
+        }
+        if (lastPane[group] == id) { if (heir != null) lastPane[group] = heir!! else lastPane.remove(group) }
+        tab.sessionId?.let { prompts.cancelFor(it); registry.close(it) }
+        tab.sessionId = null
+        editors.closeFor(tab)
+        dropFiles(tab)
+        tab.terminal?.dispose()
+        tab.terminal = null
+        tabList.removeAt(idx)
+        // the group's first pane closed: the group keeps its id (its other panes still carry it)
+        syncPaneZoom(group)
+        if (activeId == id) activeId = heir ?: groupIds().let { gs -> gs.getOrNull(groupIndex.coerceAtMost(gs.size - 1))?.let { shownPane(it)?.id } }
+        activeId?.let { a -> tabList.firstOrNull { it.id == a }?.terminal?.focus() }
+        // the Close card (or the closed pane's own terminal) going away can take the keyboard back a moment later:
+        // hand it to the focused pane again once that settles, unless something else really has it by then
+        if (heir != null) focusSoon(heir!!)
+    }
+
+    private fun focusSoon(id: String) {
+        val t = javax.swing.Timer(200) {
+            val owner = java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().focusOwner
+            val typing = owner is javax.swing.text.JTextComponent || owner is com.jediterm.terminal.ui.TerminalPanel
+            if (activeId == id && !typing) {
+                val v = tabById(id)?.terminal
+                v?.focus()
+                // the closed pane's terminal held the keyboard and took the window's focus owner with it (owner = none):
+                // a plain requestFocus also brings the focus back to the window
+                if (owner == null) try { v?.widget?.terminalPanel?.requestFocus() } catch (_: Throwable) { }
+            }
+        }
+        t.isRepeats = false; t.start()
+    }
+
+    // ------------------------------------------------------------------------------------------------ tab strip actions
+
+    /** Set by the tab menu's Rename: that tab's chip opens its rename field (then clears it). */
+    var renameRequest by mutableStateOf<String?>(null)
+
+    /** The window's Compose surface (where the right-click / double-click landed): the rename field takes the AWT focus here first. */
+    @Volatile var renameFocusHost: java.awt.Component? = null
+
+    /** Moves tab [id] to position [to] (drag to reorder). */
+    fun moveTab(id: String, to: Int) {
+        val g = tabById(id)?.group ?: return
+        val gs = groupIds()
+        val from = gs.indexOf(g)
+        val dest = to.coerceIn(0, gs.size - 1)
+        if (from < 0 || dest == from) return
+        if (gs.size == tabList.size) { tabList.add(dest, tabList.removeAt(from)); return }
+        // tabs with panes move with all their panes (a pane's tabs stay next to each other in the list)
+        val order = gs.toMutableList().apply { add(dest, removeAt(from)) }
+        val next = order.flatMap { gg -> tabList.filter { it.group == gg } }
+        tabList.clear(); tabList.addAll(next)
+    }
+
+    /** Renames tab [id]; blank = back to the host's name. */
+    fun renameTab(id: String, name: String) {
+        val tab = tabById(id) ?: return
+        val n = name.trim().take(60).ifEmpty { null }
+        // a split tab has one name: every pane carries it (the chip shows the focused pane's)
+        for (p in tabList) if (p.group == tab.group) p.customTitle = n
+    }
+
+    /**
+     * Opens a second tab on the same host: its own SSH session (the registry keeps one session per host id, so the
+     * copy dials a private, never-stored copy of the host whose host key stays bound to the original: Host.keyIdentity,
+     * as for multi-route dials). Edit / last result still point at the saved host.
+     */
+    fun duplicate(id: String): Tab? {
+        val src = tabById(id) ?: return null
+        val origin = src.originHostId ?: src.host.id
+        val n = tabList.count { (it.originHostId ?: it.host.id) == origin } + 1
+        val copyId = HostGoneGuard.duplicateId(tabNo.get().toLong(), origin)
+        val copy = src.host.copy(id = copyId, keyIdentity = com.lulabs.consolu.core.model.KnownHost.idFor(src.host))
+        HostGoneGuard.markQuick(copyId)
+        val tab = Tab("tab-" + tabNo.incrementAndGet(), copy, src.routeId)
+        tab.originHostId = src.hostId
+        tab.dupNo = n
+        // after the whole tab (all its panes)
+        tabList.add(tabList.indexOfLast { it.group == src.group } + 1, tab)
+        connect(tab)
+        activate(tab.id)
+        return tab
+    }
+
+    // ------------------------------------------------------------------------------------------- 0.1.19 split panes
+    /** Layout of each split tab (group id → tree). A group of one pane has none. */
+    private val layouts = mutableStateMapOf<String, PaneNode>()
+    /** The pane shown full size in a split tab (Ctrl+Shift+Z). */
+    private val zoomed = mutableStateMapOf<String, String>()
+    /** The pane of each tab that last had the focus (the one the tab shows when you come back). */
+    private val lastPane = mutableStateMapOf<String, String>()
+
+    fun layoutOf(group: String): PaneNode? = layouts[group]
+    fun isSplit(tab: Tab): Boolean = layouts[tab.group] != null
+    fun zoomedPane(group: String): String? = zoomed[group]
+    fun panesOf(group: String): List<Tab> = tabList.filter { it.group == group }
+    /** The tabs of the strip, in order (each a group of one or more panes). */
+    fun groupIds(): List<String> = tabList.map { it.group }.distinct()
+    /** The pane a tab shows in the strip and gets the keyboard when the tab is picked: the focused one, else the last. */
+    fun shownPane(group: String): Tab? {
+        val a = tabById(activeId)
+        if (a != null && a.group == group) return a
+        return tabById(lastPane[group])?.takeIf { it.group == group } ?: tabList.firstOrNull { it.group == group }
+    }
+
+    /**
+     * Splits the pane [id]: a new pane next to it ([SplitDir.RIGHT]) or below it ([SplitDir.DOWN]) with its own session to
+     * the same host (route and sign-in of the pane, like Duplicate: a private copy of the host whose host key stays the
+     * saved host's). The new pane gets the focus. Null when the tab already has [Panes.MAX_PANES] panes.
+     */
+    fun split(id: String?, dir: SplitDir): Tab? {
+        val src = tabById(id) ?: return null
+        val group = src.group
+        val tree = layouts[group] ?: PaneNode.Leaf(src.id)
+        if (Panes.leaves(tree).size >= Panes.MAX_PANES) { shell.notify(tr("pane.max", Panes.MAX_PANES)); return null }
+        if (originGone(src)) { shell.notify(tr("session.dup_gone", src.title)); return null }
+        val origin = src.originHostId ?: src.host.id
+        val copyId = HostGoneGuard.duplicateId(tabNo.get().toLong(), origin)
+        val copy = src.host.copy(id = copyId, keyIdentity = src.host.keyIdentity ?: com.lulabs.consolu.core.model.KnownHost.idFor(src.host))
+        HostGoneGuard.markQuick(copyId)
+        val tab = Tab("tab-" + tabNo.incrementAndGet(), copy, src.routeId)
+        tab.originHostId = src.hostId
+        tab.quickSpec = src.quickSpec
+        tab.group = group
+        tab.customTitle = src.customTitle
+        tabList.add(tabList.indexOfLast { it.group == group } + 1, tab)
+        zoomed.remove(group)
+        layouts[group] = Panes.split(tree, src.id, tab.id, dir)
+        syncPaneZoom(group)
+        connect(tab)
+        activate(tab.id)
+        return tab
+    }
+
+    /** Moves the keyboard to the pane next to the focused one ([d]); false when the tab isn't split or none is there. */
+    fun moveFocus(d: PaneDir): Boolean {
+        val tab = tabById(activeId) ?: return false
+        val tree = layouts[tab.group] ?: return false
+        if (zoomed[tab.group] != null) return true // a zoomed pane fills the tab: nothing to move to, but the key is ours
+        val n = Panes.neighbor(tree, tab.id, d) ?: return true
+        activate(n)
+        return true
+    }
+
+    /** Alt+Shift+Arrow: the focused pane's divider moves [Panes.RESIZE_STEP] that way. */
+    fun resizePane(d: PaneDir): Boolean {
+        val tab = tabById(activeId) ?: return false
+        val tree = layouts[tab.group] ?: return false
+        if (zoomed[tab.group] == null) layouts[tab.group] = Panes.resize(tree, tab.id, d)
+        return true
+    }
+
+    /** A divider dragged to [ratio] of its split ([path] from the root). */
+    fun setPaneRatio(group: String, path: List<Boolean>, ratio: Float) {
+        val tree = layouts[group] ?: return
+        layouts[group] = Panes.setRatio(tree, path, ratio)
+    }
+
+    /** The focused pane fills the tab, or the tab's panes come back. False when the tab isn't split. */
+    fun toggleZoom(): Boolean {
+        val tab = tabById(activeId) ?: return false
+        if (layouts[tab.group] == null) return false
+        if (zoomed[tab.group] != null) zoomed.remove(tab.group) else zoomed[tab.group] = tab.id
+        tab.terminal?.focus()
+        return true
+    }
+
+    /** Pane keys from the terminal / window: true = done (the key is used up), false = not for us now. */
+    fun paneAction(s: AppShortcut): Boolean = when (s) {
+        AppShortcut.SPLIT_RIGHT -> split(activeId, SplitDir.RIGHT) != null || activeId != null
+        AppShortcut.SPLIT_DOWN -> split(activeId, SplitDir.DOWN) != null || activeId != null
+        AppShortcut.FOCUS_LEFT -> moveFocus(PaneDir.LEFT)
+        AppShortcut.FOCUS_RIGHT -> moveFocus(PaneDir.RIGHT)
+        AppShortcut.FOCUS_UP -> moveFocus(PaneDir.UP)
+        AppShortcut.FOCUS_DOWN -> moveFocus(PaneDir.DOWN)
+        AppShortcut.RESIZE_LEFT -> resizePane(PaneDir.LEFT)
+        AppShortcut.RESIZE_RIGHT -> resizePane(PaneDir.RIGHT)
+        AppShortcut.RESIZE_UP -> resizePane(PaneDir.UP)
+        AppShortcut.RESIZE_DOWN -> resizePane(PaneDir.DOWN)
+        AppShortcut.ZOOM_PANE -> toggleZoom()
+        AppShortcut.BROADCAST -> Broadcast.toggle(this)
+        else -> false
+    }
+
+    /** The panes of [group] zoom their font on their own while the tab is split. */
+    private fun syncPaneZoom(group: String) {
+        val split = layouts[group] != null
+        for (p in tabList) if (p.group == group) p.terminal?.paneZoom = split
+    }
+
+    /**
+     * 0.1.19 tab menu → Log to file…: the native Save dialog (start: last folder / Downloads), then everything the pane
+     * prints is written to that file as plain text (a file picked again is replaced: the dialog asked) until Stop logging or the pane closes.
+     */
+    fun startLog(id: String) {
+        val tab = tabById(id) ?: return
+        if (tab.terminal == null) return
+        val f = com.lulabs.consolu.desktop.platform.NativeFileDialog.save(com.lulabs.consolu.desktop.sftp.ownerFrame(), tr("log.dialog"),
+            com.lulabs.consolu.desktop.term.SessionLogs.fileName(tab.title, java.time.LocalDateTime.now())) ?: return
+        startLogTo(id, f)
+    }
+
+    /**
+     * [startLog] without the dialog (tests). 0.1.20: the file opens off the UI thread; true = asked (the notice and the
+     * recording mark follow once it's open, or a "couldn't" notice), false = no such pane.
+     */
+    fun startLogTo(id: String, f: java.io.File): Boolean {
+        val view = tabById(id)?.terminal ?: return false
+        view.startLog(f) { ok -> shell.notify(if (ok) tr("log.started", f.name) else tr("log.failed", f.name)) }
+        return true
+    }
+
+    fun stopLog(id: String) {
+        val view = tabById(id)?.terminal ?: return
+        val f = view.logFile ?: return
+        view.stopLog()
+        shell.notify(tr("log.stopped", f.name))
+    }
+
+    /** Tab ×, middle-click, tab menu Close: the whole tab with all its panes. */
+    fun requestCloseTab(id: String) {
+        val tab = tabById(id) ?: return
+        requestClose(panesOf(tab.group).map { it.id })
+    }
+
+    /**
+     * Saves a change to [tab]'s saved host (port forwards kept on the host…): the stored entry, re-read, so other edits stay.
+     * A duplicated tab's change goes to the host it was duplicated from (never a new "quick-dup:…" entry in the hosts list);
+     * the tab keeps its own private copy with the change. A quick connect saves its own host (as before). Null = not saved
+     * (the duplicated tab's saved host is gone).
+     */
+    fun saveHostChange(tab: Tab, change: (Host) -> Host): Host? {
+        val origin = tab.originHostId
+        val base = stores.hosts.get(origin ?: tab.host.id) ?: if (origin != null) return null else tab.host
+        val saved = stores.hosts.save(change(base))
+        tab.host = if (origin != null) saved.copy(id = tab.host.id, keyIdentity = tab.host.keyIdentity) else saved
+        return saved
+    }
+
+    /**
+     * A duplicated tab whose saved host was deleted (and its Undo is over): it no longer reconnects (the registry refuses
+     * it too) and its card says why, with Close tab.
+     */
+    fun originGone(tab: Tab): Boolean {
+        val origin = tab.originHostId ?: return false
+        if (HostGoneGuard.isHeld(origin)) return false
+        return try { stores.hosts.get(origin) == null } catch (_: Exception) { false }
+    }
+
+    /** Closes every tab but [id] (each close keeps its own unsaved-editor guard). */
+    fun closeOthers(id: String) { val g = tabById(id)?.group ?: return; closeTabs(tabList.filter { it.group != g }.map { it.id }) }
+
+    /** Ctrl+1…8 = that tab, Ctrl+9 = the last one (browser convention). False when there is no such tab. */
+    override fun jumpTo(n: Int): Boolean {
+        if (tabList.isEmpty()) return false
+        // no tab n: not ours, the key goes on to the remote program (Ctrl+5 with three tabs)
+        val gs = groupIds()
+        val g = if (n >= 9) gs.last() else gs.getOrNull(n - 1) ?: return false
+        activate((shownPane(g) ?: return false).id)
+        return true
+    }
+
+    /**
+     * Error card "Sign in again" (Cloudflare Access, browser sign-in): the cached sign-in for the Access hostname was
+     * refused, so drop it first, then reconnect: the next attempt asks for a fresh sign-in instead of resending it.
+     */
+    fun signInAgain(id: String) {
+        val tab = tabById(id) ?: return
+        val access = targetOf(this, tab).access
+        if (access != null) try { stores.cfIdentities.browserFor(access)?.let { stores.cfIdentities.delete(it.id) } } catch (_: Exception) { }
+        reconnect(id)
+    }
+
+    /** Error card "Copy details": the raw error on the clipboard for a support message. */
+    fun copyDetails(text: String) {
+        try { java.awt.Toolkit.getDefaultToolkit().systemClipboard.setContents(java.awt.datatransfer.StringSelection(text), null) } catch (_: Exception) { }
+        shell.notify(tr("uic.copied"))
+    }
+
+    /** Error card "Try password": this tab asks for a password on the next attempt (the saved host is unchanged). */
+    fun retryWithPassword(id: String) {
+        val tab = tabList.firstOrNull { it.id == id } ?: return
+        tab.sessionId?.let { sid -> prompts.cancelFor(sid); dropFiles(tab); registry.close(sid) }
+        tab.sessionId = null
+        tab.host = tab.host.copy(auth = com.lulabs.consolu.core.model.HostAuth.AskEveryTime)
+        connect(tab)
+    }
+
+    override fun toggleFiles() { togglePanel(SidePanel.FILES) }
+    override fun showFind() { activeId?.let { a -> tabList.firstOrNull { it.id == a }?.terminal?.showFind() } }
+    override fun toggleForwards() { togglePanel(SidePanel.FORWARDS) }
+    private fun togglePanel(p: SidePanel) {
+        val tab = tabById(activeId) ?: return
+        val owner = panelOwner(tab.group)
+        if (owner != null && owner !== tab) {
+            // another pane of this tab shows a panel: it moves to the focused pane (one side panel per tab)
+            if (tab.state != TabState.CONNECTED) return
+            owner.panel = SidePanel.NONE
+            tab.panel = p
+            return
+        }
+        if (tab.state != TabState.CONNECTED && tab.panel != p) return
+        tab.panel = if (tab.panel == p) SidePanel.NONE else p
+    }
+
+    override fun next() = step(1)
+    override fun previous() = step(-1)
+    private fun step(d: Int) {
+        if (tabList.isEmpty()) return
+        val gs = groupIds()
+        val i = gs.indexOf(tabById(activeId)?.group).coerceAtLeast(0)
+        shownPane(gs[(i + d + gs.size) % gs.size])?.let { activate(it.id) }
+    }
+
+    override fun sendToActive(text: String, enter: Boolean) {
+        val tab = tabList.firstOrNull { it.id == activeId } ?: return
+        val c = tab.connector
+        if (c == null || !c.isConnected) { shell.notify(tr("session.notConnected")); return }
+        val payload = if (enter) text + "\r" else text
+        val view = tab.terminal
+        if (view != null) { view.type(payload); view.focus() } else try { c.write(payload) } catch (_: Exception) { }
+    }
+
+    override fun shutdown() {
+        editors.closeAll()
+        for (t in tabList) dropFiles(t)
+        prompts.cancelAll()
+        registry.closeAll()
+        for (t in tabList) t.terminal?.dispose()
+        netWatch.shutdownNow()
+        timers.shutdownNow()
+        worker.shutdown()
+    }
+
+    @Composable override fun Area(modifier: Modifier) = SessionArea(this, modifier)
+
+    /** The tab's SFTP session for its current registry session (opens it on first use); null when not connected. */
+    fun files(tab: Tab): SftpSession? {
+        val sid = tab.sessionId ?: return null
+        val cur = tab.sftp
+        if (cur != null && cur.sessionId == sid && cur.phase != SftpSession.Phase.CLOSED) return cur
+        cur?.close()
+        return SftpSession(registry, sid, worker, notifier).also { tab.sftp = it; it.open() }
+    }
+
+    // ------------------------------------------------------------------------------- 0.1.15 bell / notify / drop
+    private val notices = BellNotices()
+    /** Tab of the pending Windows notification (its tray icon goes away once that tab is viewed). */
+    private var notifyTab: String? = null
+    /** Test hook: overrides "a Consolu window has the keyboard" (null = ask AWT). */
+    @Volatile var windowFocusedForTest: Boolean? = null
+    /** Notices shown, by channel (tests / harness). */
+    val noticeLog = java.util.Collections.synchronizedList(ArrayList<Pair<BellNotices.Channel, String>>())
+
+    internal fun windowFocused(): Boolean = windowFocusedForTest ?: !DesktopNotify.appInBackground()
+
+    /** [tab] is in front of the user: its dot goes, and its next bell notifies at once. */
+    fun seen(tab: Tab) {
+        tab.bellBadge = false
+        notices.forget(tab.id)
+    }
+
+    /** Any tab with an unseen bell / notice (the Sessions rail item's dot). */
+    val anyBellBadge: Boolean get() = tabList.any { it.bellBadge }
+
+    /**
+     * A bell (or a notify sequence / finished command) in [tab]. Unless the tab is in front of the user (window
+     * focused + Sessions screen + active tab) it gets a dot until viewed and, with Settings → "Notify on bell" on (at
+     * most once per tab per 10 s), an in-app banner when the window is focused, else the Windows notification plus a
+     * taskbar flash. Clicking either brings the window and the tab forward. UI thread. See [BellNotices].
+     */
+    internal fun attention(tab: Tab, message: String?, title: String? = null) {
+        if (tabList.none { it === tab }) return
+        val focused = windowFocused()
+        // a pane of the shown split tab is on screen too
+        val d = notices.decide(tab.id, focused, shell.sessionsOnScreen(), tab.id == activeId || (isSplit(tab) && zoomed[tab.group] == null && tabById(activeId)?.group == tab.group),
+            com.lulabs.consolu.desktop.term.TerminalPrefs.get().values.notifyBell)
+        if (d.badge) tab.bellBadge = true
+        val head = if (title.isNullOrBlank()) tab.title else "${tab.title}: $title"
+        fun goToTab() {
+            if (tabList.none { it === tab }) return
+            shell.showSessions()
+            activate(tab.id)
+        }
+        when (d.channel) {
+            BellNotices.Channel.NONE -> {}
+            BellNotices.Channel.BANNER -> {
+                val text = "$head: " + (message?.ifBlank { null } ?: tr("termx.banner.bell"))
+                noticeLog.add(d.channel to text)
+                shell.notice(text) { goToTab() }
+            }
+            BellNotices.Channel.TOAST -> {
+                val body = message?.ifBlank { null } ?: tr("termx.notify.bell")
+                noticeLog.add(d.channel to "$head: $body")
+                notifyTab = tab.id
+                DesktopNotify.show(head, body) {
+                    if (tabList.none { it === tab }) return@show
+                    mainWindow(tab)?.let { com.lulabs.consolu.desktop.platform.Foreground.bring(it) }
+                    goToTab()
+                }
+                // Focus Assist can hide the toast; the taskbar button still flashes until the window is used
+                mainWindow(tab)?.let { com.lulabs.consolu.desktop.platform.Attention.flashTaskbar(it) }
+            }
+        }
+    }
+
+    /** The main window (the tab's terminal is detached from it while another screen shows). */
+    private fun mainWindow(tab: Tab): java.awt.Frame? =
+        (tab.terminal?.widget?.let { javax.swing.SwingUtilities.getWindowAncestor(it) } as? java.awt.Frame)
+            ?: com.lulabs.consolu.desktop.platform.FilePicker.owner
+
+    private fun shellEvent(tab: Tab, ev: com.lulabs.consolu.desktop.term.OscScanner.Event) {
+        when (ev) {
+            is com.lulabs.consolu.desktop.term.OscScanner.Event.Notify -> attention(tab, ev.body, ev.title)
+            is com.lulabs.consolu.desktop.term.OscScanner.Event.CommandDone -> if (ev.durationMs >= LONG_COMMAND_MS)
+                attention(tab, if (ev.exitCode != null && ev.exitCode != 0) tr("termx.notify.doneFail", ev.exitCode) else tr("termx.notify.done"))
+            // once the shell sent an exact report (OSC 7 …), title guesses no longer apply for this tab; an OSC 7 report
+            // that names another machine (a nested ssh) is ignored
+            is com.lulabs.consolu.desktop.term.OscScanner.Event.Cwd -> when {
+                !ev.fromTitle && !com.lulabs.consolu.desktop.term.OscScanner.cwdHostOk(ev.host, tab.cwdHost, tab.host.hostname) -> Unit
+                !ev.fromTitle -> {
+                    if (ev.host != null && tab.cwdHost == null) tab.cwdHost = ev.host
+                    tab.exactCwd = true
+                    tab.shellCwd = ev.path
+                }
+                !tab.exactCwd -> tab.shellCwd = ev.path
+            }
+        }
+    }
+
+    /**
+     * Files dropped on [tab]'s terminal: upload them to its Files panel's folder (home when Files wasn't open yet). The
+     * panel opens so the transfer rows and the Replace-or-skip card show; the panel does the upload ([Tab.pendingUpload]).
+     */
+    fun dropUpload(tab: Tab, dropped: List<java.io.File>): Boolean {
+        if (dropped.isEmpty()) return false
+        if (tab.state != TabState.CONNECTED || files(tab) == null) { shell.notify(tr("sftp.notConnected")); return false }
+        tab.pendingUpload = dropped
+        tab.panel = SidePanel.FILES
+        return true
+    }
+
+    /** Opens a remote file of [tab]'s host in an editor window. */
+    fun openEditor(tab: Tab, path: String) = editors.open(tab, path)
+
+    private fun dropFiles(tab: Tab) { tab.sftp?.close(); tab.sftp = null }
+
+    /** Closes [tab]'s Files panel and its SFTP channel (the soak check opens / closes Files this way). */
+    fun closeFiles(tab: Tab) { if (tab.panel == SidePanel.FILES) tab.panel = SidePanel.NONE; dropFiles(tab) }
+
+    /** Ad-hoc commands for panels (SFTP root probe, editor checks). */
+    fun tabById(id: String?): Tab? = tabList.firstOrNull { it.id == id }
+}
+
+/** The notice when closing kept [n] tabs because of unsaved editor changes (pure; tested). */
+internal fun unsavedNotice(n: Int): String = if (n <= 1) tr("session.unsavedEditor") else com.lulabs.consolu.desktop.i18n.trn("session.unsavedEditor_n", n)

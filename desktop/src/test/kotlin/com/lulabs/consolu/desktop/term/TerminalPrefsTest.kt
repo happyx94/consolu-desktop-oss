@@ -1,0 +1,70 @@
+package com.lulabs.consolu.desktop.term
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+import java.nio.file.Files
+
+/** TerminalPrefs is the one source of terminal settings: one instance per data dir, persisted, clamped, listeners told. */
+class TerminalPrefsTest {
+    @Test fun oneInstancePerDirAndPersisted() {
+        val dir = Files.createTempDirectory("consolu-tp").toFile()
+        try {
+            val a = TerminalPrefs.init(dir)
+            assertSame(a, TerminalPrefs.init(dir))
+            assertSame(a, TerminalPrefs.get())
+            var heard: TerminalPrefs.Values? = null
+            a.addListener { heard = it }
+            a.update { it.copy(fontFamily = "Consolas", fontSize = 99, scrollback = 50_000, copyOnSelect = true) }
+            assertEquals(TerminalPrefs.MAX_SIZE, a.values.fontSize)
+            assertEquals(a.values, heard)
+            assertTrue(File(dir, "terminal_prefs.properties").isFile)
+            val other = Files.createTempDirectory("consolu-tp2").toFile()
+            try {
+                TerminalPrefs.init(other)          // a different dir is a different instance …
+                val back = TerminalPrefs.init(dir) // … and re-reading the first dir gets its saved values
+                assertEquals(TerminalPrefs.Values("Consolas", TerminalPrefs.MAX_SIZE, 50_000, true), back.values)
+            } finally { other.deleteRecursively() }
+        } finally { dir.deleteRecursively() }
+    }
+
+    /** 0.1.15: the Ctrl+V and bell-notification switches persist; defaults are Ctrl+V = paste, notify = on. */
+    @Test fun ctrlVAndNotifyPersist() {
+        assertEquals(false, TerminalPrefs.Values().ctrlVSendsLiteral)
+        assertEquals(true, TerminalPrefs.Values().notifyBell)
+        val dir = Files.createTempDirectory("consolu-tp3").toFile()
+        val other = Files.createTempDirectory("consolu-tp4").toFile()
+        try {
+            TerminalPrefs.init(dir).update { it.copy(ctrlVSendsLiteral = true, notifyBell = false, fontSize = 3) }
+            assertEquals(TerminalPrefs.MIN_SIZE, TerminalPrefs.get().values.fontSize)
+            TerminalPrefs.init(other)
+            val back = TerminalPrefs.init(dir).values
+            assertEquals(true, back.ctrlVSendsLiteral)
+            assertEquals(false, back.notifyBell)
+        } finally { dir.deleteRecursively(); other.deleteRecursively() }
+    }
+
+    /** 0.1.1: the glyph fallback walks a chain instead of stopping at Monospaced (Hangul boxes on the Windows test PC, 0.1.0). */
+    @Test fun pickFallbackWalksTheChain() {
+        val draws = mapOf("Monospaced" to 0, "Malgun Gothic" to -1, "Microsoft JhengHei" to -1)
+        assertEquals("Malgun Gothic", TerminalPrefs.pickFallback(listOf("Monospaced", "Malgun Gothic", "Microsoft JhengHei")) { draws.getValue(it) })
+        // none draws the whole run: the longest prefix wins; none draws anything: null (keep the terminal font)
+        assertEquals("B", TerminalPrefs.pickFallback(listOf("A", "B", "C")) { mapOf("A" to 1, "B" to 3, "C" to 0).getValue(it) })
+        assertEquals(null, TerminalPrefs.pickFallback(listOf("A", "B")) { 0 })
+        assertEquals("Monospaced", TerminalPrefs.glyphFallbacks().first())
+        assertTrue(TerminalPrefs.GLYPH_FALLBACKS.contains("Malgun Gothic"))
+    }
+
+    /** On a real Windows box every sample script of utf8-test.txt has a fallback that draws it whole. */
+    @Test fun windowsDrawsHangulAndCjk() {
+        org.junit.Assume.assumeTrue(System.getProperty("os.name").startsWith("Windows"))
+        for (sample in listOf("안녕하세요 한국어", "繁體中文：你好，世界！", "こんにちは", "┌─┬─┐ ░▒▓█")) {
+            val run = sample.toCharArray()
+            val fam = TerminalPrefs.pickFallback(TerminalPrefs.glyphFallbacks()) { f -> java.awt.Font(f, java.awt.Font.PLAIN, 13).canDisplayUpTo(run, 0, run.size) }
+            assertTrue("no fallback for $sample in ${TerminalPrefs.glyphFallbacks()}", fam != null && java.awt.Font(fam, java.awt.Font.PLAIN, 13).canDisplayUpTo(run, 0, run.size) == -1)
+            println("glyph fallback for $sample -> $fam")
+        }
+    }
+}

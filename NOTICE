@@ -1,0 +1,23 @@
+Consolu for Windows
+Copyright 2026 Lu Labs
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The Windows installer and portable build bundle the following third-party
+software, each under its own license:
+
+- JSch (com.github.mwiede:jsch) - BSD 3-Clause; includes JZlib (BSD 3-Clause)
+  and jBCrypt (ISC-style)
+- Bouncy Castle (org.bouncycastle:bcprov-jdk18on) - Bouncy Castle Licence (MIT)
+- JNA and JNA Platform (net.java.dev.jna) - Apache License 2.0
+  (dual-licensed with LGPL 2.1 or later; used here under Apache 2.0)
+- JediTerm (org.jetbrains.jediterm:jediterm-core, jediterm-ui) - dual-licensed
+  LGPL 3.0 / Apache License 2.0; the published Maven metadata lists LGPL 3.0
+- Compose Multiplatform for Desktop, Skiko, Kotlin standard library and
+  kotlinx libraries (JetBrains) - Apache License 2.0; Skia - BSD 3-Clause
+- SLF4J (org.slf4j:slf4j-api, slf4j-nop) - MIT License
+- A Java runtime image built from Eclipse Temurin / OpenJDK 17 - GNU GPL v2
+  with the Classpath Exception
+
+Test-only dependencies (not shipped): JUnit 4 (Eclipse Public License 1.0),
+Hamcrest (BSD 3-Clause).
