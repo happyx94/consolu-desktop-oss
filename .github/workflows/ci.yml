@@ -31,21 +31,27 @@ jobs:
         if: failure()
         shell: pwsh
         run: |
-          $n = 0
+          $lines = @()
           foreach ($f in Get-ChildItem -Recurse -Path shared/build/test-results, desktop/build/test-results -Filter *.xml -ErrorAction SilentlyContinue) {
             [xml]$x = Get-Content -Raw -Encoding utf8 $f.FullName
             foreach ($tc in $x.testsuite.testcase) {
               $fail = $tc.failure; if (-not $fail) { $fail = $tc.error }
               if ($fail) {
-                $n++
-                $msg = ("" + $fail.message + "`n" + $fail.InnerText)
-                if ($msg.Length -gt 1500) { $msg = $msg.Substring(0, 1500) }
-                $msg = $msg.Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A')
-                if ($n -le 40) { Write-Output "::error title=$($tc.classname).$($tc.name)::$msg" }
+                $first = (("" + $fail.message) -split "`n")[0]
+                if (-not $first) { $first = (("" + $fail.InnerText) -split "`n")[0] }
+                $where = (("" + $fail.InnerText) -split "`n" | Where-Object { $_ -match "com\.lulabs" } | Select-Object -First 1)
+                $lines += "$($tc.classname).$($tc.name): $($first.Trim()) @ $("$where".Trim())"
               }
             }
           }
-          Write-Output "::error title=failed tests::$n"
+          "## Failed tests ($($lines.Count))" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          $lines | ForEach-Object { "- $_" } | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          $chunk = ""; $k = 0
+          foreach ($l in $lines) {
+            if (($chunk.Length + $l.Length) -gt 3500) { $k++; Write-Output ("::error title=failed tests part $k::" + $chunk.Replace('%','%25').Replace("`r",'').Replace("`n",'%0A')); $chunk = "" }
+            $chunk += $l + "`n"
+          }
+          if ($chunk) { $k++; Write-Output ("::error title=failed tests part $k of $($lines.Count) failures::" + $chunk.Replace('%','%25').Replace("`r",'').Replace("`n",'%0A')) }
       - if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -76,6 +82,8 @@ jobs:
           ./gradlew --no-daemon :desktop:packageMsi 2>&1 | Tee-Object -FilePath $env:RUNNER_TEMP/package.log
           if ($LASTEXITCODE -ne 0) {
             $log = Get-Content -Raw $env:RUNNER_TEMP/package.log
+            $py = ($log -split "`n" | Where-Object { $_ -match 'exe:|fix_exe_text|Traceback|SystemExit|Error|line \d+' } | Select-Object -First 30) -join "`n"
+            if ($py) { Write-Output ("::error title=fix_exe_text output::" + $py.Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A')) }
             $i = $log.IndexOf('What went wrong')
             $tail = if ($i -ge 0) { $log.Substring($i) } else { $log.Substring([Math]::Max(0, $log.Length - 4000)) }
             if ($tail.Length -gt 4000) { $tail = $tail.Substring(0, 4000) }

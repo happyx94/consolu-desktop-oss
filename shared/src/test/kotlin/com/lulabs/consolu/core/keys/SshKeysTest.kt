@@ -51,7 +51,8 @@ object KeygenTool {
     fun writePrivate(name: String, bytes: ByteArray): File {
         val f = File(dir, name)
         f.writeBytes(bytes)
-        Files.setPosixFilePermissions(f.toPath(), PosixFilePermissions.fromString("rw-------"))
+        // ssh-keygen refuses a private key others can read; Windows file systems have no POSIX modes (the temp dir is private there)
+        try { Files.setPosixFilePermissions(f.toPath(), PosixFilePermissions.fromString("rw-------")) } catch (_: UnsupportedOperationException) { }
         return f
     }
 }
