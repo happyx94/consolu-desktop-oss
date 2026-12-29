@@ -252,13 +252,19 @@ tasks.matching { it.name == "createDistributable" }.configureEach {
     doLast {
         if (!System.getProperty("os.name").startsWith("Windows")) return@doLast
         val python = System.getenv("CONSOLU_PYTHON") ?: "python"
+        var out = ""
         val code = try {
-            ProcessBuilder(python, script.absolutePath, exe.get().asFile.absolutePath, version).inheritIO().start().waitFor()
+            val proc = ProcessBuilder(python, script.absolutePath, exe.get().asFile.absolutePath, version)
+                .redirectErrorStream(true).start()
+            out = proc.inputStream.bufferedReader().readText().trim()
+            proc.waitFor()
         } catch (e: java.io.IOException) {
+            out = e.toString()
             -1
         }
+        if (out.isNotEmpty()) logger.lifecycle(out)
         if (code != 0) {
-            val msg = "tools/winpkg/fix_exe_text.py failed (exit $code): the launcher's copyright may read \"Â©\" (pip install pefile)"
+            val msg = "tools/winpkg/fix_exe_text.py failed (exit $code): the launcher's copyright may read \"Â©\" (pip install pefile)\n$out"
             if (System.getenv("CONSOLU_EXE_FIX") == "required") throw GradleException(msg) else logger.warn(msg)
         }
     }

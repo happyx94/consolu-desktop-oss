@@ -17,6 +17,27 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # The shared core's tests drive a local OpenSSH sftp-server and POSIX shell tools, so they run on Linux.
+  shared-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v4
+      - name: OpenSSH tools used by the SFTP tests
+        run: sudo apt-get install -y --no-install-recommends openssh-sftp-server openssh-client
+      - name: Unit tests (shared)
+        run: ./gradlew --no-daemon :shared:test
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shared-test-reports
+          retention-days: 7
+          path: shared/build/reports/tests/
+          if-no-files-found: ignore
+
   test:
     runs-on: windows-latest
     timeout-minutes: 45
@@ -25,8 +46,8 @@ jobs:
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: '17' }
       - uses: gradle/actions/setup-gradle@v4
-      - name: Unit tests (shared + desktop)
-        run: ./gradlew --no-daemon :shared:test :desktop:test
+      - name: Unit tests (desktop)
+        run: ./gradlew --no-daemon :desktop:test
       - name: List failed tests
         if: failure()
         shell: pwsh
