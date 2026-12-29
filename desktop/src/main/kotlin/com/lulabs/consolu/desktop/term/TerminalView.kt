@@ -147,10 +147,11 @@ object TerminalShortcuts {
 
     /**
      * The KEY_RELEASED of a key whose press was claimed as a shortcut: consumed (kept from the terminal), except while
-     * Alt is held, or was when the key went down (Alt can come up first). Windows decides from the key messages it sees whether Alt was part of a chord; with the arrow's press
+     * Alt is held, or was when the key went down. Windows decides from the key messages it sees whether Alt was part of a chord; with the arrow's press
      * and release both taken, it saw only Alt go down and up, took that for a lone Alt tap and put the window's menu in
      * keyboard mode, so the next key typed was lost (Alt+Right, then "echo" reached the shell as "cho"). 1.0.1: the
-     * release goes on; the terminal ignores key releases, so nothing is typed (pure, unit-tested; altPaneCheck on CI).
+     * release goes on; the terminal ignores key releases, so nothing is typed. When Alt comes up first, the dispatcher
+     * keeps that Alt release from Windows instead (pure, unit-tested; altPaneCheck on CI covers both orders).
      */
     fun consumeClaimedRelease(altDown: Boolean, altAtPress: Boolean = false): Boolean = !altDown && !altAtPress
 
@@ -189,13 +190,18 @@ object TerminalShortcuts {
         installed = true
         val swallow = HashSet<Int>() // key codes whose KEY_TYPED / KEY_RELEASED must not reach the terminal either
         val altAtPress = HashSet<Int>() // of those, the ones claimed with Alt held (Alt may come up before the key does)
-        fun claim(e: KeyEvent): Boolean { if (e.isAltDown) altAtPress.add(e.keyCode); return swallow.add(e.keyCode) }
+        // claimed Alt chord keys still down. Kept across a pane-to-pane focus move (the swallow set isn't): Alt let go
+        // before the arrow would otherwise look like a lone Alt tap to Windows (menu keyboard mode, next key lost)
+        val altHeld = HashSet<Int>()
+        fun claim(e: KeyEvent): Boolean { if (e.isAltDown) { altAtPress.add(e.keyCode); altHeld.add(e.keyCode) }; return swallow.add(e.keyCode) }
         // a card that takes the focus before the key comes up: its KEY_RELEASED never reaches us, so forget it here
-        KeyboardFocusManager.getCurrentKeyboardFocusManager().addPropertyChangeListener("focusOwner") { ev -> if (ev.newValue !is TerminalPanel) { swallow.clear(); altAtPress.clear(); typedGuard = false } }
+        KeyboardFocusManager.getCurrentKeyboardFocusManager().addPropertyChangeListener("focusOwner") { ev -> if (ev.newValue != null && ev.newValue !is TerminalPanel) altHeld.clear(); if (ev.newValue !is TerminalPanel) { swallow.clear(); altAtPress.clear(); typedGuard = false } }
         KeyboardFocusManager.getCurrentKeyboardFocusManager().addKeyEventDispatcher { e ->
             val owner = e.component
             if (owner !is TerminalPanel) return@addKeyEventDispatcher false
             if (e.id != KeyEvent.KEY_PRESSED) {
+                if (e.id == KeyEvent.KEY_RELEASED && e.keyCode == KeyEvent.VK_ALT && altHeld.isNotEmpty()) { altHeld.clear(); e.consume(); return@addKeyEventDispatcher true }
+                if (e.id == KeyEvent.KEY_RELEASED) altHeld.remove(e.keyCode)
                 // the KEY_TYPED of a copy / paste / zoom key claimed below (one per press)
                 if (e.id == KeyEvent.KEY_TYPED && typedGuard) { typedGuard = false; return@addKeyEventDispatcher true }
                 // the KEY_TYPED of a claimed shortcut (^T, ',', '+' from Alt+Shift+= …) while its key is still down
