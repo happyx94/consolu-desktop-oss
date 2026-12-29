@@ -12,6 +12,7 @@ Needs: Python 3 and pefile (pip install pefile).
 Usage: fix_exe_text.py Consolu.exe APP_VERSION
 """
 import os
+import stat
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -24,7 +25,11 @@ def main():
     exe, version = sys.argv[1], sys.argv[2]
     tmp = exe + ".fixing"
     patch_exe(exe, tmp, version, version)  # same version in and out: only the text repair applies
+    # jpackage leaves the launcher read-only on Windows: lift that for the swap, then put it back
+    mode = os.stat(exe).st_mode
+    os.chmod(exe, mode | stat.S_IWRITE)
     os.replace(tmp, exe)
+    os.chmod(exe, mode)
     print(f"fix_exe_text: {exe} ok")
 
 
