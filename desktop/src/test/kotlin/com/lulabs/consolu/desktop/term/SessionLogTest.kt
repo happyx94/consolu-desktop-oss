@@ -1,6 +1,7 @@
 package com.lulabs.consolu.desktop.term
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.file.Files
@@ -82,5 +83,41 @@ class SessionLogTest {
             SessionLog(f, append = true).apply { write(s.toCharArray(), 0, s.length); close() }
             assertEquals("new" + System.lineSeparator() + "new" + System.lineSeparator(), f.readText())
         } finally { f.delete() }
+    }
+
+    @Test fun closingALogStuckOnASlowDriveNeverHoldsTheCaller() {
+        // a drive that hangs mid-write: the reader thread's write sits inside the stream until released
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val slow = object : java.io.OutputStream() {
+            override fun write(b: Int) { write(byteArrayOf(b.toByte()), 0, 1) }
+            override fun write(b: ByteArray, off: Int, len: Int) { entered.countDown(); release.await(10, java.util.concurrent.TimeUnit.SECONDS) }
+        }
+        val l = SessionLog(java.io.File("unused.log"), slow, null)
+        val s = "stuck\r\n"
+        val reader = Thread { l.write(s.toCharArray(), 0, s.length) }.apply { isDaemon = true; start() }
+        try {
+            assertTrue(entered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            // what stopLog does: the close is handed to the log thread, so the caller (the UI thread) goes on at once
+            val t0 = System.nanoTime()
+            LogIo.run { l.close() }
+            assertTrue("close held the caller", (System.nanoTime() - t0) / 1_000_000 < 500)
+            assertFalse(l.closed)
+        } finally {
+            // never leave the shared log thread parked on the fake drive
+            release.countDown()
+        }
+        reader.join(5_000)
+        assertTrue(LogIo.drain())
+        assertTrue(l.closed)
+    }
+
+    @Test fun logThreadRunsOpensAndClosesInOrder() {
+        val seen = java.util.Collections.synchronizedList(ArrayList<Int>())
+        for (i in 1..20) LogIo.run { seen += i }
+        LogIo.run { throw IllegalStateException("a failed close doesn't stop the thread") }
+        LogIo.run { seen += 21 }
+        assertTrue(LogIo.drain())
+        assertEquals((1..21).toList(), seen.toList())
     }
 }
