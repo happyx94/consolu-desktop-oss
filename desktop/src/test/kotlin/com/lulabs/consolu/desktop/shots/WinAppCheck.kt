@@ -227,14 +227,25 @@ private fun shot(w: java.awt.Window, f: File, settle: Long = 800) {
     val img = grab(w); ImageIO.write(img, "png", f); println("shot ${f.name} ${img.width}x${img.height}")
 }
 private val robot by lazy { Robot().apply { autoDelay = 30 } }
-private fun at(w: java.awt.Window, name: String): java.awt.Point? {
+/**
+ * The window the probes are laid out in: over a live session a dialog is its own undecorated window laid over the whole
+ * main window, title bar included (so its origin is not the main window's content origin on a decorated Windows frame).
+ */
+private fun probeWin(w: java.awt.Window): java.awt.Window {
+    var d: java.awt.Window? = null
+    sw { d = java.awt.Window.getWindows().lastOrNull { it is java.awt.Dialog && it.isShowing && it.isUndecorated } }
+    return d ?: w
+}
+private fun at(w0: java.awt.Window, name: String): java.awt.Point? {
     val r = UiProbe.rects[name] ?: return null
+    val w = probeWin(w0)
     val c = content(w); val s = scale(w)
     return java.awt.Point(c.x + ((r.x + r.width / 2.0) / s).toInt(), c.y + ((r.y + r.height / 2.0) / s).toInt())
 }
 /** The probe sits fully inside the window's content (window pixels). */
-private fun inside(w: java.awt.Window, name: String): Boolean {
+private fun inside(w0: java.awt.Window, name: String): Boolean {
     val r = UiProbe.rects[name] ?: return false
+    val w = probeWin(w0)
     val c = content(w); val s = scale(w)
     return r.x >= 0 && r.y >= 0 && r.x + r.width <= c.width * s + 1 && r.y + r.height <= c.height * s + 1
 }
