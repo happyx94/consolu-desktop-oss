@@ -4,16 +4,16 @@ Polish for split panes, plus a much bigger automated check on every Windows buil
 
 ## Fixes
 
-- **The new pane gets the keyboard.** After **Split right** or **Split down** from the tab menu, typing used to keep going to the pane you split from. The new pane now takes the keyboard as soon as it connects, the same as with the Alt+Shift+= and Alt+Shift+- shortcuts. Clicking another pane while the new one is still connecting still moves you there.
-- Alt+Shift+= (split right) is now tested with the main keyboard's = key and with the keypad + key, both from real key presses.
+- **The new pane gets the keyboard.** After **Split right** or **Split down** from the tab menu, typing used to keep going to the pane you split from. The new pane now takes the keyboard as soon as it connects, the same as with the Alt+Shift+= and Alt+Shift+- shortcuts. If you click another pane while the new one is still connecting, the keyboard stays where you clicked.
 
 ## Tested on every build
 
-Each Windows build now opens the app at 150 % scaling against two local SSH servers and goes through, with real mouse and keyboard input:
+Each Windows build now opens the app at 150% scaling against two local SSH servers and goes through, with real mouse and keyboard input:
 
-- splitting from the tab menu and from the keyboard, then Alt+Arrow between panes
-- Type into all tabs, and stopping it with Esc three times
-- the multi-line paste card, in light and dark
+- splitting from the tab menu and with Alt+Shift+=, then Alt+Arrow between panes
+- Alt+Shift+= from the main keyboard and Alt+Shift with the keypad +
+- typing into all tabs, and stopping it with Esc three times
+- the multi-line paste card, in light and dark themes
 - Log to file
 - adding your own shortcut in Settings → Keyboard, using it, and resetting it
 - importing `~/.ssh/config` (Windows line endings, with ProxyJump)
@@ -32,21 +32,21 @@ Each Windows build now opens the app at 150 % scaling against two local SSH serv
 
 ## 修正
 
-- **新窗格會取得鍵盤輸入。** 以前從分頁選單選「向右分割」或「向下分割」後，打的字還是跑到原本的窗格。現在新窗格一連上就會取得鍵盤輸入，和 Alt+Shift+=、Alt+Shift+- 快速鍵一樣。新窗格還在連線時點選其他窗格，仍會切換過去。
-- Alt+Shift+=（向右分割）現在會用主鍵盤的 = 鍵和數字鍵台的 + 鍵，以實際按鍵測試。
+- **新窗格會取得鍵盤輸入。** 以前從分頁選單選「向右分割」或「向下分割」後，打的字還是跑到原本的窗格。現在新窗格一連上就會取得鍵盤輸入，和 Alt+Shift+=、Alt+Shift+- 快速鍵一樣。如果新窗格還在連線時你點了其他窗格，鍵盤輸入會留在你點的窗格。
 
 ## 每次建置都會測試
 
 每次 Windows 建置都會以 150% 縮放開啟程式，連到兩台本機 SSH 伺服器，用實際的滑鼠和鍵盤操作檢查：
 
-- 從分頁選單和用快速鍵分割，再用 Alt+方向鍵切換窗格
+- 從分頁選單和用 Alt+Shift+= 分割，再用 Alt+方向鍵切換窗格
+- 主鍵盤的 Alt+Shift+=，以及 Alt+Shift 加數字鍵盤的 +
 - 輸入到所有分頁，以及連按三次 Esc 停止
 - 多行貼上確認卡片（淺色和深色主題）
 - 記錄到檔案
 - 在「設定 → 鍵盤」新增自訂快速鍵、使用後再重設
-- 匯入 `~/.ssh/config`（Windows 換行，含 ProxyJump）
+- 匯入 `~/.ssh/config`（Windows 換行格式 CRLF，含 ProxyJump）
 - 經由跳板主機連線
-- 本機連接埠轉送：資料能通過、關閉開關後連接埠確實關閉，而且關閉狀態的開關在兩種主題下都清楚可見
+- 本機連接埠轉送：資料能正常傳送、關閉開關後連接埠確實關閉，而且關閉狀態的開關在兩種主題下都清楚可見
 - 選擇主機顏色
 - 「新功能」卡片
 

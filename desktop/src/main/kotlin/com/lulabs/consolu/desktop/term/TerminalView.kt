@@ -1138,13 +1138,16 @@ class TerminalView(openUrlRaw: (String) -> Unit) {
             override fun focusGained(e: java.awt.event.FocusEvent) { try { onFocus?.invoke() } catch (_: Throwable) { } }
         })
         widget.terminalPanel.addMouseListener(object : java.awt.event.MouseAdapter() {
-            override fun mousePressed(e: java.awt.event.MouseEvent) { pressedAt = System.currentTimeMillis() }
+            override fun mousePressed(e: java.awt.event.MouseEvent) { pressedAt = System.nanoTime(); onPress?.invoke() }
         })
     }
 
-    @Volatile private var pressedAt = 0L
+    @Volatile private var pressedAt = System.nanoTime() - 60_000_000_000L
     /** The mouse went down in this terminal within the last [ms] (a click gave it the keyboard, not the app). */
-    fun pressedWithin(ms: Long): Boolean = System.currentTimeMillis() - pressedAt < ms
+    fun pressedWithin(ms: Long): Boolean = System.nanoTime() - pressedAt < ms * 1_000_000L
+
+    /** Set by the session: the mouse went down in this terminal (UI thread), even when it already had the keyboard. */
+    @Volatile var onPress: (() -> Unit)? = null
 
     /** Set by the session: this terminal got the keyboard (UI thread). */
     @Volatile var onFocus: (() -> Unit)? = null

@@ -31,7 +31,6 @@ import com.lulabs.consolu.service.Prompt
 import org.apache.sshd.server.Environment
 import org.apache.sshd.server.ExitCallback
 import org.apache.sshd.server.SshServer
-import org.apache.sshd.server.auth.pubkey.AcceptAllPublickeyAuthenticator
 import org.apache.sshd.server.channel.ChannelSession
 import org.apache.sshd.server.command.Command
 import org.apache.sshd.server.forward.AcceptAllForwardingFilter
@@ -53,7 +52,6 @@ import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicInteger
 import javax.imageio.ImageIO
 import javax.swing.SwingUtilities
-import kotlin.system.exitProcess
 
 /**
  * Windows check (`:desktop:winAppCheck`, run by CI at 150 % scaling): the whole app on a real Windows desktop against two
@@ -64,6 +62,7 @@ import kotlin.system.exitProcess
  *  - Type into all tabs reaches every pane; Esc twice keeps it on, a third Esc stops it;
  *  - the multi-line paste card (dark and light): Esc pastes nothing, Paste runs each line once;
  *  - Log to file writes what the pane prints, and stops;
+ *  - a click into the old pane while the new one is still connecting keeps the keyboard there;
  *  - Settings → Keyboard: a new key for Duplicate tab is captured, works in a terminal, and Reset takes it away again;
  *  - SSH config import from a CRLF config with a ProxyJump: the preview shows the chain, Import saves it in order;
  *  - a jump chain connects through the jump host;
@@ -78,6 +77,8 @@ private val wr = ArrayList<String>()
 @Volatile private var wWin: java.awt.Window? = null
 private val sessionsOpened = AtomicInteger()
 private val shellsStarted = AtomicInteger()
+/** While set, the servers take a few seconds to accept a key, so a new pane stays "connecting" long enough to click away. */
+@Volatile private var slowAuth = false
 
 /** A tiny line shell: echoes what is typed, runs `echo …`, `clear` and `exit`. No bracketed paste (so the paste card shows). */
 private class LineShell : Command, Runnable {
@@ -125,7 +126,7 @@ private class LineShell : Command, Runnable {
 private fun server(dir: File, name: String): SshServer = SshServer.setUpDefaultServer().apply {
     host = "127.0.0.1"; port = 0
     keyPairProvider = SimpleGeneratorHostKeyProvider(File(dir, "$name-hostkey").toPath())
-    publickeyAuthenticator = AcceptAllPublickeyAuthenticator.INSTANCE
+    publickeyAuthenticator = org.apache.sshd.server.auth.pubkey.PublickeyAuthenticator { _, _, _ -> if (slowAuth) Thread.sleep(4000); true }
     forwardingFilter = AcceptAllForwardingFilter.INSTANCE
     shellFactory = ShellFactory { LineShell() }
     addSessionListener(object : org.apache.sshd.common.session.SessionListener {
@@ -149,6 +150,14 @@ fun main(args: Array<String>) {
     // Windows CI; elsewhere only on request (-Pwinapp.anyOs=1, e.g. under Xvfb while working on it)
     if (!System.getProperty("os.name").lowercase().contains("win") && System.getProperty("consolu.winapp.anyOs") != "1") { println("CHECK SKIP not Windows"); return }
     val out = File(args.getOrElse(0) { "build/win-app-shots" }).apply { mkdirs() }
+    // never hang the build: whatever is stuck (a modal on the UI thread, a server that won't stop), give up after 15 minutes
+    Thread {
+        Thread.sleep(15 * 60_000L)
+        synchronized(wr) { wr.add("CHECK FAIL watchdog: still running after 15 minutes") }
+        println("CHECK FAIL watchdog: still running after 15 minutes"); println("::error title=winAppCheck::watchdog: still running after 15 minutes")
+        try { File(out, "checks.txt").writeText(synchronized(wr) { wr.joinToString("\n") } + "\n") } catch (_: Throwable) { }
+        Runtime.getRuntime().halt(3)
+    }.apply { isDaemon = true; name = "ci-watchdog" }.start()
     val dir = Files.createTempDirectory("consolu-winapp").toFile()
     val sshDir = File(dir, "dot-ssh").apply { mkdirs() }
     System.setProperty("consolu.sshDir", sshDir.path)
@@ -176,15 +185,19 @@ fun main(args: Array<String>) {
         ConsoluWindow(app, null, onExit = { exitApplication() }) { w ->
             wWin = w
             Thread {
-                var code = 0
                 try { drive(app, engine, lab, inner, jump.port, echo.localPort, out, dir) } catch (t: Throwable) { t.printStackTrace(); ck("no exception (${t.javaClass.simpleName}: ${t.message})", false) } finally {
-                    File(out, "checks.txt").writeText(wr.joinToString("\n") + "\n")
-                    try { engine.shutdown() } catch (_: Throwable) { }
-                    try { jump.stop(true); target.stop(true); echo.close() } catch (_: Throwable) { }
-                    dir.deleteRecursively()
                     val fails = wr.count { it.contains("CHECK FAIL") }
                     println(if (fails == 0) "CHECK PASS all (${wr.size})" else "CHECK FAIL $fails of ${wr.size}")
-                    exitProcess(if (fails > 0) 2 else code)
+                    File(out, "checks.txt").writeText(wr.joinToString("\n") + "\n")
+                    // tidy up, but never let shutdown hold the exit
+                    val tidy = Thread {
+                        try { engine.shutdown() } catch (_: Throwable) { }
+                        try { jump.stop(true); target.stop(true); echo.close() } catch (_: Throwable) { }
+                        dir.deleteRecursively()
+                    }.apply { isDaemon = true }
+                    tidy.start(); tidy.join(20_000)
+                    System.out.flush()
+                    Runtime.getRuntime().halt(if (fails > 0) 2 else 0)
                 }
             }.apply { isDaemon = true }.start()
         }
@@ -197,7 +210,7 @@ private fun waitUntil(ms: Long, cond: () -> Boolean): Boolean {
     while (System.currentTimeMillis() < end) { if (cond()) return true; Thread.sleep(100) }
     return cond()
 }
-private fun ck(name: String, ok: Boolean) {
+private fun ck(name: String, ok: Boolean) = synchronized(wr) {
     wr.add("CHECK ${if (ok) "PASS" else "FAIL"} $name"); println(wr.last())
     if (!ok) println("::error title=winAppCheck::$name")
 }
@@ -266,46 +279,31 @@ private fun lum(rgb: Int): Double {
     fun ch(c: Int): Double { val v = c / 255.0; return if (v <= 0.03928) v / 12.92 else Math.pow((v + 0.055) / 1.055, 2.4) }
     return 0.2126 * ch(rgb shr 16 and 255) + 0.7152 * ch(rgb shr 8 and 255) + 0.0722 * ch(rgb and 255)
 }
-/** Best contrast ratio between any pixel of probe [name] and the pixel just left of it (the panel behind it). */
+/**
+ * How well probe [name] stands out from the panel behind it: the background is the median of a strip just above and
+ * just below the box, and the result is the contrast that at least 4 % of the box's pixels reach (the thumb and the
+ * track's outline, not one anti-aliased edge pixel).
+ */
 private fun contrastOf(w: java.awt.Window, name: String): Double {
     val r = UiProbe.rects[name] ?: return 0.0
     val img = grab(w)
     val k = img.width.toDouble() / content(w).width / scale(w) // capture pixels per window pixel
     fun px(x: Int, y: Int) = img.getRGB(((x * k).toInt()).coerceIn(0, img.width - 1), ((y * k).toInt()).coerceIn(0, img.height - 1))
-    val bg = lum(px(r.x - 6, r.y + r.height / 2))
-    var best = 1.0
-    for (y in r.y until r.y + r.height step 2) for (x in r.x until r.x + r.width step 2) {
-        val l = lum(px(x, y)); val c = (maxOf(l, bg) + 0.05) / (minOf(l, bg) + 0.05)
-        if (c > best) best = c
+    val around = ArrayList<Double>()
+    for (x in r.x until r.x + r.width step 2) { around.add(lum(px(x, r.y - 4))); around.add(lum(px(x, r.y + r.height + 3))) }
+    around.sort()
+    val bg = around[around.size / 2]
+    val cs = ArrayList<Double>()
+    for (y in r.y until r.y + r.height) for (x in r.x until r.x + r.width) {
+        val l = lum(px(x, y)); cs.add((maxOf(l, bg) + 0.05) / (minOf(l, bg) + 0.05))
     }
-    return best
+    cs.sortDescending()
+    return cs[(cs.size * 0.04).toInt().coerceAtMost(cs.size - 1)]
 }
 
-private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, jumpPort: Int, echoPort: Int, out: File, dir: File) {
-    waitUntil(20_000) { wWin?.isShowing == true }
-    Thread.sleep(2500)
-    val w = wWin!!
-    // fit the window on the runner's screen (the scale makes the screen smaller in window units)
-    sw {
-        val b = w.graphicsConfiguration.bounds; val ins = java.awt.Toolkit.getDefaultToolkit().getScreenInsets(w.graphicsConfiguration)
-        w.setBounds(b.x + ins.left, b.y + ins.top, minOf(1280, b.width - ins.left - ins.right), minOf(800, b.height - ins.top - ins.bottom))
-    }
-    Thread.sleep(1200)
-    println("scale ${scale(w)} window ${w.bounds} screen ${w.graphicsConfiguration.bounds}")
-    val want = System.getProperty("sun.java2d.uiScale")?.toDoubleOrNull()
-    if (want != null && System.getProperty("os.name").lowercase().contains("win")) ck("window runs at ${(want * 100).toInt()} % (got ${(scale(w) * 100).toInt()} %)", Math.abs(scale(w) - want) < 0.01)
-    sw { app.setTheme(Theme.DARK); app.setLanguage("en") }
-
-    // ================================================================ 1. connect, type
-    sw { app.connect(lab) }
-    val t1 = engine.tabObjects.first { it.host.id == lab.id }
-    ck("lab connects to the in-process server", waitUntil(40_000) { live(t1) })
-    sw { t1.terminal!!.focus() }; Thread.sleep(500)
-    typeKeys("echo first\n")
-    ck("typed command runs", waitUntil(4_000) { lines(t1, "first") == 1 })
-
-    // ================================================================ 2. Split right from the tab menu: the new pane gets the keyboard
-    click(w, "tab:" + t1.id, InputEvent.BUTTON3_DOWN_MASK)
+/** Right-clicks the tab and returns the screen point of its "Split right" menu item, or null. */
+private fun splitRightItem(w: java.awt.Window, tab: Tab): java.awt.Point? {
+    click(w, "tab:" + tab.id, InputEvent.BUTTON3_DOWN_MASK)
     var item: java.awt.Point? = null
     waitUntil(3_000) {
         sw {
@@ -318,6 +316,38 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
         }
         item != null
     }
+    return item
+}
+
+private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, jumpPort: Int, echoPort: Int, out: File, dir: File) {
+    waitUntil(20_000) { wWin?.isShowing == true }
+    Thread.sleep(2500)
+    val w = wWin!!
+    // fit the window on the runner's screen (the scale makes the screen smaller in window units)
+    sw {
+        val b = w.graphicsConfiguration.bounds; val ins = java.awt.Toolkit.getDefaultToolkit().getScreenInsets(w.graphicsConfiguration)
+        w.setBounds(b.x + ins.left, b.y + ins.top, minOf(1280, b.width - ins.left - ins.right), minOf(800, b.height - ins.top - ins.bottom))
+        w.toFront()
+    }
+    Thread.sleep(1200)
+    println("scale ${scale(w)} window ${w.bounds} screen ${w.graphicsConfiguration.bounds}")
+    val want = System.getProperty("sun.java2d.uiScale")?.toDoubleOrNull()
+    if (want != null && System.getProperty("os.name").lowercase().contains("win")) ck("window runs at ${(want * 100).toInt()} % (got ${(scale(w) * 100).toInt()} %)", Math.abs(scale(w) - want) < 0.01)
+    sw { app.setTheme(Theme.DARK); app.setLanguage("en") }
+
+    // ================================================================ 1. connect, type
+    sw { app.connect(lab) }
+    val t1 = engine.tabObjects.first { it.host.id == lab.id }
+    ck("lab connects to the in-process server", waitUntil(40_000) { live(t1) })
+    // a real click on the terminal, so Windows treats this window as the one in front and Robot keys reach it
+    content(w).let { c -> move(java.awt.Point(c.x + c.width * 2 / 3, c.y + c.height / 2)) }
+    press(InputEvent.BUTTON1_DOWN_MASK)
+    sw { t1.terminal!!.focus() }; Thread.sleep(500)
+    typeKeys("echo first\n")
+    ck("typed command runs", waitUntil(4_000) { lines(t1, "first") == 1 })
+
+    // ================================================================ 2. Split right from the tab menu: the new pane gets the keyboard
+    val item = splitRightItem(w, t1)
     ck("tab menu shows Split right", item != null)
     shot(w, File(out, "01-tab-menu.png"), 300)
     item?.let { move(it); press(InputEvent.BUTTON1_DOWN_MASK) }
@@ -394,6 +424,29 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     val text = if (log.isFile) log.readText() else ""
     ck("log file has the output (${text.length} chars)", text.lines().any { it.trimEnd() == "logged" })
     ck("nothing after Stop logging", !text.contains("notlogged"))
+    sw { engine.closeTabs(engine.tabObjects.map { it.id }) }
+    waitUntil(5_000) { engine.tabObjects.isEmpty() }
+
+    // ================================================================ 6b. a click while the new pane is still connecting wins
+    sw { app.connect(lab) }
+    val c1 = engine.tabObjects.firstOrNull { it.host.id == lab.id }
+    ck("click-away: first pane connects", waitUntil(40_000) { live(c1) })
+    Thread.sleep(500)
+    slowAuth = true
+    val it2 = c1?.let { splitRightItem(w, it) }
+    it2?.let { move(it); press(InputEvent.BUTTON1_DOWN_MASK) }
+    ck("click-away: a second pane, still connecting", waitUntil(3_000) { engine.tabObjects.size == 2 } && engine.tabObjects.none { it !== c1 && it.shellAttached })
+    // click into the first pane's text area (left half of the split)
+    content(w).let { c -> move(java.awt.Point(c.x + c.width / 3, c.y + c.height / 2)) }
+    press(InputEvent.BUTTON1_DOWN_MASK)
+    val c2 = engine.tabObjects.firstOrNull { it !== c1 }
+    ck("click-away: the clicked pane is the active one", waitUntil(2_000) { engine.activeId == c1?.id })
+    ck("click-away: the new pane connects", waitUntil(40_000) { live(c2) })
+    slowAuth = false
+    Thread.sleep(1000)
+    ck("click-away: the keyboard stays in the clicked pane after the new one is up (owner: ${focusedTerminal(engine)?.id})", focusedTerminal(engine) === c1 && engine.activeId == c1?.id)
+    typeKeys("echo stayed\n")
+    ck("click-away: typing lands in the clicked pane", waitUntil(4_000) { lines(c1, "stayed") == 1 } && lines(c2, "stayed") == 0)
     sw { engine.closeTabs(engine.tabObjects.map { it.id }) }
     waitUntil(5_000) { engine.tabObjects.isEmpty() }
 

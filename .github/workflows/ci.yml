@@ -61,10 +61,11 @@ jobs:
           Add-Type -AssemblyName System.Windows.Forms
           $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
           Write-Output "screen $($b.Width)x$($b.Height)"
-          # 150 % needs a screen of at least 1440x900 to fit the window; on a smaller one run at 100 % and say so
-          if ($b.Width -ge 1440 -and $b.Height -ge 900) { "scale=1.5" >> $env:GITHUB_OUTPUT } else { "scale=1.0" >> $env:GITHUB_OUTPUT; Write-Output "::warning title=winAppCheck::screen $($b.Width)x$($b.Height) is too small for 150 %, running at 100 %" }
-      - name: Whole app at 150 % against local SSH servers (real window)
-        run: ./gradlew --no-daemon :desktop:winAppCheck -PshotsScale=${{ steps.screen.outputs.scale }}
+          # 150% needs a screen of at least 1440x900 to fit the window; on a smaller one run at 100 % and say so
+          if ($b.Width -ge 1440 -and $b.Height -ge 900) { "scale=1.5" >> $env:GITHUB_OUTPUT } else { "scale=1.0" >> $env:GITHUB_OUTPUT; Write-Output "::warning title=winAppCheck::screen $($b.Width)x$($b.Height) is too small for 150%, running at 100%" }
+      - name: Whole app at 150% against local SSH servers (real window)
+        timeout-minutes: 20
+        run: ./gradlew --no-daemon :desktop:winAppCheck "-PshotsScale=${{ steps.screen.outputs.scale }}"
       - if: always()
         uses: actions/upload-artifact@v7
         with:

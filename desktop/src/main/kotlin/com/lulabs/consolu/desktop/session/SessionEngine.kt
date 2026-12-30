@@ -314,6 +314,9 @@ class SessionEngine(
                     if (activeId != tab.id && tabById(activeId)?.group == tab.group && tabList.any { it === tab } &&
                         !PaneFocus.keepForNewPane(splitPending(), tab.id, v.pressedWithin(PaneFocus.CLICK_MS))) focusPane(tab.id)
                 }
+                // a click into a pane that already had the keyboard (the menu handed it back) while a split pane connects:
+                // the click wins, and the new pane doesn't take the keyboard when it is up
+                v.onPress = { val p = splitPending(); if (p != null && p != tab.id && tabList.any { it === tab }) focusPane(tab.id) }
                 v.paneZoom = layouts[tab.group] != null
             }
             if (tab.dropped) view.reconnectNote = Reconnect.divider(java.time.LocalTime.now())
@@ -395,6 +398,7 @@ class SessionEngine(
     /** A pane of the shown tab got the keyboard (a click into its terminal): it becomes the focused pane, focus stays. */
     internal fun focusPane(id: String) {
         val tab = tabById(id) ?: return
+        if (newPane != null && newPane != id) newPane = null // moved elsewhere on purpose (click, Alt+Arrow): the new pane no longer takes the keyboard
         movePanel(activeId, id)
         activeId = id
         lastPane[tab.group] = id
@@ -726,7 +730,7 @@ class SessionEngine(
         return tab
     }
 
-    /** The pane [split] just made while it is still connecting (it takes the keyboard once its shell is up), else null. */
+    /** The pane [split] just made while it is still connecting (it takes the keyboard once its shell is up), else null. UI thread. */
     @Volatile private var newPane: String? = null
     private fun splitPending(): String? {
         val t = tabById(newPane) ?: return null.also { newPane = null }

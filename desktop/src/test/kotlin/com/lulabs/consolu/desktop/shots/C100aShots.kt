@@ -181,7 +181,7 @@ private fun drive(app: AppState, dir: File, hadData: Boolean, out: File) {
     var patch = true
     sw { patch = WhatsNew.atStart(app, hadData, current = "1.1.1") }
     Thread.sleep(800)
-    ck("[$tag] negative control: a patch upgrade (1.0.0 → 1.0.1) shows nothing", !patch && !cardOpen(app) && "whats-new-card" !in UiProbe.shown)
+    ck("[$tag] negative control: a patch upgrade (1.1.0 → 1.1.1) shows nothing", !patch && !cardOpen(app) && "whats-new-card" !in UiProbe.shown)
     ck("[$tag] the patch version is recorded", DesktopPrefsStore(dir).get().lastSeenVersion == "1.1.1")
     sw { app.updatePrefs { it.copy(lastSeenVersion = APP_VERSION) } }
 

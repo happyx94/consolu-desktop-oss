@@ -43,7 +43,7 @@ object WhatsNew {
     const val TAG = "whats-new"
 
     /** Highlight keys: `wn.<k>` = title, `wn.<k>.d` = one line under it. */
-    val HIGHLIGHTS = listOf("splitfocus", "panekeys", "checked")
+    val HIGHLIGHTS = listOf("splitfocus", "checked")
 
     enum class Decision { SHOW, RECORD_ONLY, NOTHING }
 

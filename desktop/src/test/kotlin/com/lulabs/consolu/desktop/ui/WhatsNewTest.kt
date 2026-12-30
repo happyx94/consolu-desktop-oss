@@ -54,7 +54,7 @@ class WhatsNewTest {
                 val keys = WhatsNew.HIGHLIGHTS.flatMap { listOf("wn.$it", "wn.$it.d") } + listOf("wn.title", "wn.sub", "wn.ok", "wn.about", "wn.about_desc", "wn.about_show")
                 assertEquals("missing in $l", emptyList<String>(), keys.filterNot { I18n.has(it, l) })
             }
-            assertEquals(3, WhatsNew.HIGHLIGHTS.size)
+            assertEquals(2, WhatsNew.HIGHLIGHTS.size)
             assertEquals("1.0.0", WhatsNew.SINCE)
             I18n.lang = I18n.Lang.ZH_TW
             assertEquals("Consolu 1.0.0 新功能", com.lulabs.consolu.desktop.i18n.tr("wn.title", "1.0.0"))
