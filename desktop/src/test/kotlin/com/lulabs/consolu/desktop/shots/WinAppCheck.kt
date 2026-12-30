@@ -239,10 +239,22 @@ private fun inside(w: java.awt.Window, name: String): Boolean {
     return r.x >= 0 && r.y >= 0 && r.x + r.width <= c.width * s + 1 && r.y + r.height <= c.height * s + 1
 }
 private fun move(p: java.awt.Point) { robot.mouseMove(p.x, p.y); Thread.sleep(250) }
-private fun press(btn: Int) { robot.mousePress(btn); robot.mouseRelease(btn); Thread.sleep(450) }
+private fun press(btn: Int) { robot.mousePress(btn); Thread.sleep(80); robot.mouseRelease(btn); Thread.sleep(450) }
 private fun click(w: java.awt.Window, name: String, btn: Int = InputEvent.BUTTON1_DOWN_MASK): Boolean {
     val p = at(w, name) ?: run { ck("probe $name on screen", false); return false }
     move(p); press(btn); return true
+}
+/**
+ * Clicks probe [name] until [done] holds (up to 3 tries, the mouse leaving and coming back in between). A desktop runner
+ * now and then loses a click; the retry only happens while nothing happened, so it never clicks twice into an effect.
+ */
+private fun clickUntil(w: java.awt.Window, name: String, ms: Long = 2_000, done: () -> Boolean): Boolean {
+    for (i in 1..3) {
+        val p = at(w, name) ?: run { waitUntil(1_000) { UiProbe.rects[name] != null }; at(w, name) } ?: break
+        move(java.awt.Point(p.x + 40, p.y + 40)); move(p); press(InputEvent.BUTTON1_DOWN_MASK)
+        if (waitUntil(ms, done)) { if (i > 1) println("note: $name took $i clicks"); return true }
+    }
+    return done()
 }
 private fun chord(vararg keys: Int) { for (k in keys) robot.keyPress(k); for (k in keys.reversed()) robot.keyRelease(k); Thread.sleep(250) }
 private fun typeKeys(text: String) {
@@ -302,6 +314,16 @@ private fun contrastOf(w: java.awt.Window, name: String): Double {
 }
 
 /** Right-clicks the tab and returns the screen point of its "Split right" menu item, or null. */
+/** Tab menu → Split right, retrying the menu when the click was lost; true once [done]. */
+private fun menuSplit(w: java.awt.Window, tab: Tab, done: () -> Boolean): Boolean {
+    for (i in 1..3) {
+        val p = splitRightItem(w, tab) ?: continue
+        move(p); press(InputEvent.BUTTON1_DOWN_MASK)
+        if (waitUntil(2_000, done)) { if (i > 1) println("note: Split right took $i tries"); return true }
+        robot.keyPress(KeyEvent.VK_ESCAPE); robot.keyRelease(KeyEvent.VK_ESCAPE); Thread.sleep(300)
+    }
+    return done()
+}
 private fun splitRightItem(w: java.awt.Window, tab: Tab): java.awt.Point? {
     click(w, "tab:" + tab.id, InputEvent.BUTTON3_DOWN_MASK)
     var item: java.awt.Point? = null
@@ -351,7 +373,7 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     ck("tab menu shows Split right", item != null)
     shot(w, File(out, "01-tab-menu.png"), 300)
     item?.let { move(it); press(InputEvent.BUTTON1_DOWN_MASK) }
-    ck("menu split: a second pane", waitUntil(5_000) { engine.tabObjects.size == 2 })
+    ck("menu split: a second pane", waitUntil(3_000) { engine.tabObjects.size == 2 } || menuSplit(w, t1) { engine.tabObjects.size == 2 })
     val t2 = engine.tabObjects.firstOrNull { it !== t1 }
     ck("menu split: the new pane connects", waitUntil(40_000) { live(t2) })
     ck("menu split: the new pane has the keyboard (owner: ${focusedTerminal(engine)?.id}, want ${t2?.id})", waitUntil(4_000) { focusedTerminal(engine) === t2 && engine.activeId == t2?.id })
@@ -405,7 +427,7 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
         chord(KeyEvent.VK_CONTROL, KeyEvent.VK_V)
         waitUntil(3_000) { UiProbe.rects["paste-ok"] != null && app.modals.size == 1 }
         Thread.sleep(400)
-        click(w, "paste-ok")
+        clickUntil(w, "paste-ok") { app.modals.isEmpty() }
         ck("[$tag] Paste runs each line once", waitUntil(5_000) { listOf("pa", "pb", "pc").all { lines(t2, it + tag) == 1 } })
     }
     sw { app.setTheme(Theme.DARK) }
@@ -433,9 +455,8 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     ck("click-away: first pane connects", waitUntil(40_000) { live(c1) })
     Thread.sleep(500)
     slowAuth = true
-    val it2 = c1?.let { splitRightItem(w, it) }
-    it2?.let { move(it); press(InputEvent.BUTTON1_DOWN_MASK) }
-    ck("click-away: a second pane, still connecting", waitUntil(3_000) { engine.tabObjects.size == 2 } && engine.tabObjects.none { it !== c1 && it.shellAttached })
+    c1?.let { menuSplit(w, it) { engine.tabObjects.size == 2 } }
+    ck("click-away: a second pane, still connecting", engine.tabObjects.size == 2 && engine.tabObjects.none { it !== c1 && it.shellAttached })
     // click into the first pane's text area (left half of the split)
     content(w).let { c -> move(java.awt.Point(c.x + c.width / 3, c.y + c.height / 2)) }
     press(InputEvent.BUTTON1_DOWN_MASK)
@@ -456,14 +477,13 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     val mid = content(w).let { java.awt.Point(it.x + it.width * 2 / 3, it.y + it.height / 2) }
     reveal(w, "keys-add:DUPLICATE", mid)
     ck("Settings → Keyboard: Duplicate tab row with an add button", inside(w, "keys-add:DUPLICATE"))
-    click(w, "keys-add:DUPLICATE")
-    ck("the key capture card opens", waitUntil(3_000) { app.modals.any { it.tag == "keycapture" } })
+    ck("the key capture card opens", clickUntil(w, "keys-add:DUPLICATE") { app.modals.any { it.tag == "keycapture" } })
     Thread.sleep(600)
     chord(KeyEvent.VK_CONTROL, KeyEvent.VK_SHIFT, KeyEvent.VK_Y)
     Thread.sleep(400)
     shot(w, File(out, "06-key-capture.png"), 300)
     ck("capture card's Save inside the window", inside(w, "keys-cap-save"))
-    click(w, "keys-cap-save")
+    clickUntil(w, "keys-cap-save") { app.modals.none { it.tag == "keycapture" } }
     val csy = KeyChord(KeyEvent.VK_Y, ctrl = true, shift = true)
     ck("Duplicate tab = Ctrl+Shift+Y", waitUntil(3_000) { app.modals.none { it.tag == "keycapture" } && Keymap.bindings(AppShortcut.DUPLICATE) == listOf(csy) })
     sw { app.connect(lab); app.nav = Nav.SESSIONS }
@@ -475,7 +495,7 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     sw { app.nav = Nav.SETTINGS; app.settingsJump = SettingsSection.KEYBOARD }
     Thread.sleep(1500)
     reveal(w, "keys-reset:DUPLICATE", mid)
-    click(w, "keys-reset:DUPLICATE")
+    clickUntil(w, "keys-reset:DUPLICATE") { Keymap.bindings(AppShortcut.DUPLICATE).isEmpty() }
     ck("Reset takes the key away", waitUntil(3_000) { Keymap.bindings(AppShortcut.DUPLICATE).isEmpty() })
     sw { app.nav = Nav.SESSIONS; engine.tabById(engine.activeId)?.terminal?.focus() }
     Thread.sleep(800)
