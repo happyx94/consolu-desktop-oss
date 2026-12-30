@@ -243,3 +243,19 @@ object Panes {
         }
     }
 }
+
+/**
+ * 1.1.0: after Split right / down the new pane gets the keyboard. Its terminal only exists once the shell is up, and in the
+ * meantime the old pane can get the focus back without the user asking for it (the tab menu closing hands it back to
+ * whatever had it). That used to make the old pane the focused one again, so the new pane never got the keys.
+ */
+object PaneFocus {
+    /** A press in a terminal this recent means the user clicked it. */
+    const val CLICK_MS = 600L
+
+    /**
+     * A terminal of the split tab got the keyboard while [pending] (the new pane, still connecting) waits: true = leave the
+     * new pane as the focused one. A click into the old pane ([clicked]) still wins.
+     */
+    fun keepForNewPane(pending: String?, gotFocus: String, clicked: Boolean): Boolean = pending != null && pending != gotFocus && !clicked
+}

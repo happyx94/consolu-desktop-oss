@@ -8,7 +8,7 @@ plugins {
 
 kotlin { jvmToolchain(17) }
 
-val appVersion = "1.0.1"
+val appVersion = "1.1.0"
 
 dependencies {
     implementation(project(":shared"))
@@ -21,6 +21,8 @@ dependencies {
     implementation("org.jetbrains.jediterm:jediterm-ui:3.76")
     implementation("org.slf4j:slf4j-nop:2.0.17")
     testImplementation("junit:junit:4.13.2")
+    // winAppCheck only: two small SSH servers in the test process (a jump host and a target)
+    testImplementation("org.apache.sshd:sshd-core:2.15.0")
 }
 
 tasks.test {
@@ -307,6 +309,15 @@ tasks.register<JavaExec>("c100aShots") {
     mainClass.set("com.lulabs.consolu.desktop.shots.C100aShotsKt")
     args((findProperty("shotsOut") ?: "build/c100a-shots").toString())
     jvmArgs("-Dsun.java2d.uiScale=" + (findProperty("shotsScale") ?: "1"), "-Dfile.encoding=UTF-8", "-Xmx1g", "-Dconsolu.uiprobe=1")
+}
+
+// 1.1.0: the whole app on the Windows CI desktop at 150 % against in-process SSH servers: split focus, Type into all tabs,
+// paste card, Log to file, key rebinding, SSH config import, jump chain, port forward switch, host colour (dark + light).
+tasks.register<JavaExec>("winAppCheck") {
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass.set("com.lulabs.consolu.desktop.shots.WinAppCheckKt")
+    args((findProperty("shotsOut") ?: "build/win-app-shots").toString())
+    jvmArgs("-Dsun.java2d.uiScale=" + (findProperty("shotsScale") ?: "1.5"), "-Dfile.encoding=UTF-8", "-Xmx1g", "-Dconsolu.uiprobe=1", "-Dconsolu.winapp.anyOs=" + (findProperty("winapp.anyOs") ?: "0"))
 }
 
 // 1.0.1: Alt+Arrow between two terminals must not lose the next typed key (Windows only; CI runs it after the unit tests).

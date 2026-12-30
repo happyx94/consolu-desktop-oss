@@ -39,7 +39,9 @@ import kotlin.system.exitProcess
  * 1.0.1: when the whole Alt+Arrow chord was ours (press and release both consumed), Windows only saw Alt go down and
  * up, took it for a lone Alt tap and put the window's menu in keyboard mode: the next key typed was lost ("echo right"
  * reached the shell as "cho right"). It showed with keys injected in one burst (SendInput, as remote-control tools do)
- * and with Alt+Arrow when no pane is that way. Prints `CHECK PASS|FAIL …`; exit 2 on any FAIL.
+ * and with Alt+Arrow when no pane is that way.
+ * 1.1.0: Alt+Shift+= (Split right) from the main keyboard row, injected, and from the number pad's + reaches the app once
+ * per press, and the next key typed still lands. Prints `CHECK PASS|FAIL …`; exit 2 on any FAIL.
  */
 private class RecConnector(private val label: String) : TtyConnector {
     val sent = StringBuffer()
@@ -65,6 +67,7 @@ private val apLeft = RecConnector("left")
 private val apRight = RecConnector("right")
 private lateinit var apLv: TerminalView
 private lateinit var apRv: TerminalView
+private val apSplits = java.util.concurrent.atomic.AtomicInteger()
 
 fun main() {
     if (!System.getProperty("os.name").lowercase().contains("win")) { println("CHECK SKIP not Windows"); return }
@@ -76,6 +79,7 @@ fun main() {
         when (s) {
             AppShortcut.FOCUS_RIGHT -> { apRv.focus(); true }
             AppShortcut.FOCUS_LEFT -> { apLv.focus(); true }
+            AppShortcut.SPLIT_RIGHT -> { apSplits.incrementAndGet(); true }
             else -> false
         }
     }
@@ -156,6 +160,25 @@ private fun drive() {
     alt(KeyEvent.VK_RIGHT); Thread.sleep(700); type("echo edge"); check("Alt+Right with no pane that way, typed", apRight, "echo edge")
     sendVk(listOf(0x12 to 0, 0x27 to 1, 0x27 to 3, 0x12 to 2)); Thread.sleep(700); sendUnicode("echo edge"); check("Alt+Right injected with no pane that way", apRight, "echo edge")
     sendVk(listOf(0x12 to 0, 0x25 to 1, 0x12 to 2, 0x25 to 3)); Thread.sleep(700); sendUnicode("echo left"); check("Alt+Left injected, Alt let go first", apLeft, "echo left")
+    // 1.1.0: Split right = Alt+Shift+= (or the number pad's +); the app takes it once, the shell gets nothing, typing goes on
+    fun splitCheck(step: String, want: Int, conn: RecConnector, text: String, unicode: Boolean) {
+        Thread.sleep(700)
+        val n = apSplits.get()
+        val ok = n == want
+        if (!ok) fails++
+        println("CHECK ${if (ok) "PASS" else "FAIL"} $step: split requests $n (want $want)")
+        if (!ok) println("::error title=altPaneCheck::$step: split requests $n (want $want)")
+        if (unicode) sendUnicode(text) else type(text)
+        check("$step, then typed", conn, text)
+    }
+    r.keyPress(KeyEvent.VK_ALT); r.keyPress(KeyEvent.VK_SHIFT); r.keyPress(KeyEvent.VK_EQUALS); r.keyRelease(KeyEvent.VK_EQUALS); r.keyRelease(KeyEvent.VK_SHIFT); r.keyRelease(KeyEvent.VK_ALT)
+    splitCheck("Alt+Shift+= typed", 1, apLeft, "echo one", unicode = false)
+    sendVk(listOf(0x12 to 0, 0x10 to 0, 0xBB to 0, 0xBB to 2, 0x10 to 2, 0x12 to 2))
+    splitCheck("Alt+Shift+= injected", 2, apLeft, "echo two", unicode = true)
+    sendVk(listOf(0x12 to 0, 0x10 to 0, 0xBB to 0, 0x12 to 2, 0x10 to 2, 0xBB to 2))
+    splitCheck("Alt+Shift+= injected, Alt let go first", 3, apLeft, "echo three", unicode = true)
+    sendVk(listOf(0x12 to 0, 0x10 to 0, 0x6B to 0, 0x6B to 2, 0x10 to 2, 0x12 to 2))
+    splitCheck("Alt+Shift+number pad +", 4, apLeft, "echo four", unicode = true)
     println(if (fails == 0) "CHECK PASS all" else "CHECK FAIL $fails step(s)")
     exitProcess(if (fails == 0) 0 else 2)
 }

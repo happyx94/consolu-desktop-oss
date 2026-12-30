@@ -51,8 +51,27 @@ jobs:
       - uses: gradle/actions/setup-gradle@v6
       - name: Unit tests (desktop)
         run: ./gradlew --no-daemon :desktop:test
-      - name: Alt+Arrow pane keys keep the next typed key (real window)
+      - name: Alt+Arrow and Alt+Shift+= keep the next typed key (real window)
         run: ./gradlew --no-daemon :desktop:altPaneCheck
+      - name: Larger screen for the app check
+        id: screen
+        shell: pwsh
+        run: |
+          try { Set-DisplayResolution -Width 1920 -Height 1080 -Force -ErrorAction Stop } catch { Write-Output "resolution unchanged: $_" }
+          Add-Type -AssemblyName System.Windows.Forms
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          Write-Output "screen $($b.Width)x$($b.Height)"
+          # 150 % needs a screen of at least 1440x900 to fit the window; on a smaller one run at 100 % and say so
+          if ($b.Width -ge 1440 -and $b.Height -ge 900) { "scale=1.5" >> $env:GITHUB_OUTPUT } else { "scale=1.0" >> $env:GITHUB_OUTPUT; Write-Output "::warning title=winAppCheck::screen $($b.Width)x$($b.Height) is too small for 150 %, running at 100 %" }
+      - name: Whole app at 150 % against local SSH servers (real window)
+        run: ./gradlew --no-daemon :desktop:winAppCheck -PshotsScale=${{ steps.screen.outputs.scale }}
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: win-app-shots
+          retention-days: 7
+          path: desktop/build/win-app-shots/
+          if-no-files-found: ignore
       - name: List failed tests
         if: failure()
         shell: pwsh

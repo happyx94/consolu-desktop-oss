@@ -310,7 +310,10 @@ class SessionEngine(
                 v.onLogFailed = { f -> shell.notify(tr("log.write_failed", f.name)) }
                 v.dropFolder = { tab.sftp?.cwd?.takeIf { it.isNotEmpty() } ?: "~" }
                 // a click into another pane's terminal of the same tab makes that pane the focused one
-                v.onFocus = { if (activeId != tab.id && tabById(activeId)?.group == tab.group && tabList.any { it === tab }) focusPane(tab.id) }
+                v.onFocus = {
+                    if (activeId != tab.id && tabById(activeId)?.group == tab.group && tabList.any { it === tab } &&
+                        !PaneFocus.keepForNewPane(splitPending(), tab.id, v.pressedWithin(PaneFocus.CLICK_MS))) focusPane(tab.id)
+                }
                 v.paneZoom = layouts[tab.group] != null
             }
             if (tab.dropped) view.reconnectNote = Reconnect.divider(java.time.LocalTime.now())
@@ -717,9 +720,18 @@ class SessionEngine(
         zoomed.remove(group)
         layouts[group] = Panes.split(tree, src.id, tab.id, dir)
         syncPaneZoom(group)
+        newPane = tab.id
         connect(tab)
         activate(tab.id)
         return tab
+    }
+
+    /** The pane [split] just made while it is still connecting (it takes the keyboard once its shell is up), else null. */
+    @Volatile private var newPane: String? = null
+    private fun splitPending(): String? {
+        val t = tabById(newPane) ?: return null.also { newPane = null }
+        if (t.shellAttached || t.state == TabState.FAILED || t.state == TabState.DISCONNECTED) { newPane = null; return null }
+        return t.id
     }
 
     /** Moves the keyboard to the pane next to the focused one ([d]); false when the tab isn't split or none is there. */

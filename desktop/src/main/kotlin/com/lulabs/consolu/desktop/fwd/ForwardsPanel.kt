@@ -27,6 +27,7 @@ import com.lulabs.consolu.desktop.ui.common.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
+import com.lulabs.consolu.desktop.ui.common.probe
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import com.lulabs.consolu.desktop.ui.common.TextButton
@@ -149,7 +150,7 @@ private fun ForwardRow(engine: SessionEngine, tab: Tab, sid: String, st: Forward
             if (want) engine.forwards.start(sid, st.spec) { r -> changed(); if (r.state == ForwardState.FAILED) engine.shell.notify(forwardStateText(r)) }
             else engine.forwards.stop(sid, st.spec.id)
             changed()
-        }, colors = SwitchDefaults.colors(checkedTrackColor = tk.accent, checkedThumbColor = tk.onAccent, uncheckedThumbColor = tk.muted, uncheckedBorderColor = tk.muted)) // the app's switch colours (off: a visible thumb on dark)
+        }, modifier = Modifier.probe("fwd-switch:" + st.spec.id), colors = SwitchDefaults.colors(checkedTrackColor = tk.accent, checkedThumbColor = tk.onAccent, uncheckedThumbColor = tk.muted, uncheckedBorderColor = tk.muted)) // the app's switch colours (off: a visible thumb on dark)
         if (saved) IconButton(onClick = {
             engine.forwards.stop(sid, st.spec.id)
             engine.saveHostChange(tab) { h -> h.copy(forwards = h.forwards.filterNot { it.id == st.spec.id }) }

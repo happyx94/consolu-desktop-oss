@@ -1,0 +1,521 @@
+package com.lulabs.consolu.desktop.shots
+
+import androidx.compose.ui.window.application
+import com.lulabs.consolu.core.keys.SshKeys
+import com.lulabs.consolu.core.model.ForwardKind
+import com.lulabs.consolu.core.model.ForwardSpec
+import com.lulabs.consolu.core.fwd.ForwardState
+import com.lulabs.consolu.core.model.Host
+import com.lulabs.consolu.core.model.HostAuth
+import com.lulabs.consolu.core.model.HostColor
+import com.lulabs.consolu.core.model.KeyType
+import com.lulabs.consolu.core.model.Route
+import com.lulabs.consolu.core.model.Theme
+import com.lulabs.consolu.data.newId
+import com.lulabs.consolu.desktop.ConsoluWindow
+import com.lulabs.consolu.desktop.api.TabState
+import com.lulabs.consolu.desktop.app.AppState
+import com.lulabs.consolu.desktop.app.Nav
+import com.lulabs.consolu.desktop.installTerminalShortcuts
+import com.lulabs.consolu.desktop.session.Broadcast
+import com.lulabs.consolu.desktop.session.SessionEngine
+import com.lulabs.consolu.desktop.session.Tab
+import com.lulabs.consolu.desktop.session.installSessionEngine
+import com.lulabs.consolu.desktop.term.AppShortcut
+import com.lulabs.consolu.desktop.term.KeyChord
+import com.lulabs.consolu.desktop.term.Keymap
+import com.lulabs.consolu.desktop.ui.common.UiProbe
+import com.lulabs.consolu.desktop.ui.keys.DotSshUi
+import com.lulabs.consolu.desktop.ui.settings.SettingsSection
+import com.lulabs.consolu.service.Prompt
+import org.apache.sshd.server.Environment
+import org.apache.sshd.server.ExitCallback
+import org.apache.sshd.server.SshServer
+import org.apache.sshd.server.auth.pubkey.AcceptAllPublickeyAuthenticator
+import org.apache.sshd.server.channel.ChannelSession
+import org.apache.sshd.server.command.Command
+import org.apache.sshd.server.forward.AcceptAllForwardingFilter
+import org.apache.sshd.server.keyprovider.SimpleGeneratorHostKeyProvider
+import org.apache.sshd.server.shell.ShellFactory
+import java.awt.Rectangle
+import java.awt.Robot
+import java.awt.datatransfer.StringSelection
+import java.awt.event.InputEvent
+import java.awt.event.KeyEvent
+import java.awt.image.BufferedImage
+import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicInteger
+import javax.imageio.ImageIO
+import javax.swing.SwingUtilities
+import kotlin.system.exitProcess
+
+/**
+ * Windows check (`:desktop:winAppCheck`, run by CI at 150 % scaling): the whole app on a real Windows desktop against two
+ * small SSH servers started in this process (a jump host and a target, both on 127.0.0.1), with real mouse and keyboard
+ * input. Covers what the release tests on a PC used to need a person for:
+ *  - Split right from the tab menu and with Alt+Shift+=: the new pane gets the keyboard (typing lands there, not in the
+ *    old pane), Alt+Left goes back;
+ *  - Type into all tabs reaches every pane; Esc twice keeps it on, a third Esc stops it;
+ *  - the multi-line paste card (dark and light): Esc pastes nothing, Paste runs each line once;
+ *  - Log to file writes what the pane prints, and stops;
+ *  - Settings → Keyboard: a new key for Duplicate tab is captured, works in a terminal, and Reset takes it away again;
+ *  - SSH config import from a CRLF config with a ProxyJump: the preview shows the chain, Import saves it in order;
+ *  - a jump chain connects through the jump host;
+ *  - host colour picked in the editor is saved;
+ *  - a local port forward carries bytes, its switch turns it off (the port closes) and the off switch is still easy to
+ *    see in dark and light (contrast of the switch against the panel);
+ *  - What's new (dark and light);
+ *  - at this scale the cards' buttons and the switch sit inside the window.
+ * Screenshots go to the folder in args[0]. Prints `CHECK PASS|FAIL …`; exit 2 on any FAIL.
+ */
+private val wr = ArrayList<String>()
+@Volatile private var wWin: java.awt.Window? = null
+private val sessionsOpened = AtomicInteger()
+private val shellsStarted = AtomicInteger()
+
+/** A tiny line shell: echoes what is typed, runs `echo …`, `clear` and `exit`. No bracketed paste (so the paste card shows). */
+private class LineShell : Command, Runnable {
+    private lateinit var inp: InputStream
+    private lateinit var out: OutputStream
+    private var exit: ExitCallback? = null
+    @Volatile private var open = true
+    override fun setInputStream(i: InputStream) { inp = i }
+    override fun setOutputStream(o: OutputStream) { out = o }
+    override fun setErrorStream(e: OutputStream) {}
+    override fun setExitCallback(c: ExitCallback) { exit = c }
+    override fun start(channel: ChannelSession, env: Environment) { shellsStarted.incrementAndGet(); Thread(this, "ci-shell").apply { isDaemon = true }.start() }
+    override fun destroy(channel: ChannelSession) { open = false }
+    private fun w(s: String) { out.write(s.toByteArray(Charsets.UTF_8)); out.flush() }
+    override fun run() {
+        val line = java.io.ByteArrayOutputStream()
+        try {
+            w("ready\r\n$ ")
+            while (open) {
+                val b = inp.read(); if (b < 0) break
+                when (b) {
+                    13, 10 -> {
+                        if (b == 10 && line.size() == 0) continue
+                        w("\r\n")
+                        val cmd = line.toString(Charsets.UTF_8).trim(); line.reset()
+                        when {
+                            cmd == "exit" -> { exit?.onExit(0); return }
+                            cmd == "clear" -> w("\u001b[H\u001b[2J")
+                            cmd.startsWith("echo ") -> w(cmd.removePrefix("echo ") + "\r\n")
+                            cmd.isEmpty() -> {}
+                            else -> w("$cmd: done\r\n")
+                        }
+                        w("$ ")
+                    }
+                    127, 8 -> if (line.size() > 0) { val a = line.toByteArray(); line.reset(); line.write(a, 0, a.size - 1); w("\b \b") }
+                    27 -> {}
+                    else -> if (b >= 32 || b == 9) { line.write(b); out.write(b); out.flush() }
+                }
+            }
+        } catch (_: Exception) { }
+        exit?.onExit(0)
+    }
+}
+
+private fun server(dir: File, name: String): SshServer = SshServer.setUpDefaultServer().apply {
+    host = "127.0.0.1"; port = 0
+    keyPairProvider = SimpleGeneratorHostKeyProvider(File(dir, "$name-hostkey").toPath())
+    publickeyAuthenticator = AcceptAllPublickeyAuthenticator.INSTANCE
+    forwardingFilter = AcceptAllForwardingFilter.INSTANCE
+    shellFactory = ShellFactory { LineShell() }
+    addSessionListener(object : org.apache.sshd.common.session.SessionListener {
+        override fun sessionCreated(session: org.apache.sshd.common.session.Session) { sessionsOpened.incrementAndGet() }
+    })
+    start()
+}
+
+/** Echo server behind the port forward. */
+private fun echoServer(): ServerSocket = ServerSocket().apply {
+    bind(InetSocketAddress("127.0.0.1", 0))
+    Thread({
+        while (!isClosed) try {
+            val s = accept()
+            Thread({ s.use { c -> c.getInputStream().copyTo(c.getOutputStream()) } }, "ci-echo").apply { isDaemon = true }.start()
+        } catch (_: Exception) { }
+    }, "ci-echo-accept").apply { isDaemon = true }.start()
+}
+
+fun main(args: Array<String>) {
+    // Windows CI; elsewhere only on request (-Pwinapp.anyOs=1, e.g. under Xvfb while working on it)
+    if (!System.getProperty("os.name").lowercase().contains("win") && System.getProperty("consolu.winapp.anyOs") != "1") { println("CHECK SKIP not Windows"); return }
+    val out = File(args.getOrElse(0) { "build/win-app-shots" }).apply { mkdirs() }
+    val dir = Files.createTempDirectory("consolu-winapp").toFile()
+    val sshDir = File(dir, "dot-ssh").apply { mkdirs() }
+    System.setProperty("consolu.sshDir", sshDir.path)
+    System.setProperty("consolu.logDir", File(dir, "logs").path)
+    val jump = server(dir, "jump"); val target = server(dir, "target")
+    val echo = echoServer()
+    installSessionEngine()
+    val app = AppState.create(dir)
+    val keyId = app.stores.keys.add(SshKeys.generate(KeyType.RSA, "ci", 3072), "CI key", "generate", false).id
+    val now = System.currentTimeMillis()
+    fun save(h: Host) = app.stores.hosts.save(h.copy(group = "CI", createdAt = now, updatedAt = now))
+    val lab = save(Host(id = newId(), name = "lab", hostname = "127.0.0.1", port = target.port, username = "ci", auth = HostAuth.Key(keyId)))
+    val gate = save(Host(id = newId(), name = "gate", hostname = "127.0.0.1", port = jump.port, username = "ci", auth = HostAuth.Key(keyId)))
+    val inner = save(Host(id = newId(), name = "inner", hostname = "127.0.0.1", port = target.port, username = "ci", auth = HostAuth.Key(keyId),
+        route = Route.Jump(listOf(gate.id))))
+    // CRLF, as Notepad writes it
+    File(sshDir, "config").writeText(listOf(
+        "Host ci-gate", "  HostName 127.0.0.1", "  Port ${jump.port}", "  User ci",
+        "Host ci-db", "  HostName db.internal.example", "  User ops", "  ProxyJump ci-gate", "").joinToString("\r\n"))
+    app.startEngine()
+    installTerminalShortcuts(app)
+    val engine = app.sessions as SessionEngine
+    engine.prompts.auto = { p -> if (p is Prompt.HostKey) { p.accept(); true } else false }
+    application(exitProcessOnExit = false) {
+        ConsoluWindow(app, null, onExit = { exitApplication() }) { w ->
+            wWin = w
+            Thread {
+                var code = 0
+                try { drive(app, engine, lab, inner, jump.port, echo.localPort, out, dir) } catch (t: Throwable) { t.printStackTrace(); ck("no exception (${t.javaClass.simpleName}: ${t.message})", false) } finally {
+                    File(out, "checks.txt").writeText(wr.joinToString("\n") + "\n")
+                    try { engine.shutdown() } catch (_: Throwable) { }
+                    try { jump.stop(true); target.stop(true); echo.close() } catch (_: Throwable) { }
+                    dir.deleteRecursively()
+                    val fails = wr.count { it.contains("CHECK FAIL") }
+                    println(if (fails == 0) "CHECK PASS all (${wr.size})" else "CHECK FAIL $fails of ${wr.size}")
+                    exitProcess(if (fails > 0) 2 else code)
+                }
+            }.apply { isDaemon = true }.start()
+        }
+    }
+}
+
+private fun sw(block: () -> Unit) = SwingUtilities.invokeAndWait(block)
+private fun waitUntil(ms: Long, cond: () -> Boolean): Boolean {
+    val end = System.currentTimeMillis() + ms
+    while (System.currentTimeMillis() < end) { if (cond()) return true; Thread.sleep(100) }
+    return cond()
+}
+private fun ck(name: String, ok: Boolean) {
+    wr.add("CHECK ${if (ok) "PASS" else "FAIL"} $name"); println(wr.last())
+    if (!ok) println("::error title=winAppCheck::$name")
+}
+private fun content(w: java.awt.Window): Rectangle {
+    var r: Rectangle? = null
+    sw { val cp = (w as? javax.swing.RootPaneContainer)?.contentPane; r = if (cp != null && cp.isShowing) Rectangle(cp.locationOnScreen, cp.size) else w.bounds }
+    return r!!
+}
+private fun scale(w: java.awt.Window): Double = w.graphicsConfiguration.defaultTransform.scaleX
+private fun grab(w: java.awt.Window): BufferedImage =
+    Robot().createMultiResolutionScreenCapture(content(w)).resolutionVariants.maxByOrNull { it.getWidth(null) } as BufferedImage
+private fun shot(w: java.awt.Window, f: File, settle: Long = 800) {
+    Thread.sleep(settle)
+    val img = grab(w); ImageIO.write(img, "png", f); println("shot ${f.name} ${img.width}x${img.height}")
+}
+private val robot by lazy { Robot().apply { autoDelay = 30 } }
+private fun at(w: java.awt.Window, name: String): java.awt.Point? {
+    val r = UiProbe.rects[name] ?: return null
+    val c = content(w); val s = scale(w)
+    return java.awt.Point(c.x + ((r.x + r.width / 2.0) / s).toInt(), c.y + ((r.y + r.height / 2.0) / s).toInt())
+}
+/** The probe sits fully inside the window's content (window pixels). */
+private fun inside(w: java.awt.Window, name: String): Boolean {
+    val r = UiProbe.rects[name] ?: return false
+    val c = content(w); val s = scale(w)
+    return r.x >= 0 && r.y >= 0 && r.x + r.width <= c.width * s + 1 && r.y + r.height <= c.height * s + 1
+}
+private fun move(p: java.awt.Point) { robot.mouseMove(p.x, p.y); Thread.sleep(250) }
+private fun press(btn: Int) { robot.mousePress(btn); robot.mouseRelease(btn); Thread.sleep(450) }
+private fun click(w: java.awt.Window, name: String, btn: Int = InputEvent.BUTTON1_DOWN_MASK): Boolean {
+    val p = at(w, name) ?: run { ck("probe $name on screen", false); return false }
+    move(p); press(btn); return true
+}
+private fun chord(vararg keys: Int) { for (k in keys) robot.keyPress(k); for (k in keys.reversed()) robot.keyRelease(k); Thread.sleep(250) }
+private fun typeKeys(text: String) {
+    for (ch in text) {
+        fun tap(k: Int, shift: Boolean) { if (shift) robot.keyPress(KeyEvent.VK_SHIFT); robot.keyPress(k); robot.keyRelease(k); if (shift) robot.keyRelease(KeyEvent.VK_SHIFT) }
+        when (ch) {
+            '\n' -> tap(KeyEvent.VK_ENTER, false); ' ' -> tap(KeyEvent.VK_SPACE, false); '-' -> tap(KeyEvent.VK_MINUS, false)
+            else -> tap(KeyEvent.getExtendedKeyCodeForChar(ch.lowercaseChar().code), ch.isUpperCase())
+        }
+    }
+    Thread.sleep(300)
+}
+private fun setClip(s: String) { sw { java.awt.Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(s), null) }; Thread.sleep(200) }
+private fun screenOf(tab: Tab?): String { var s = ""; tab?.terminal?.let { v -> sw { s = v.screenText() } }; return s }
+private fun lines(tab: Tab?, exact: String) = screenOf(tab).lines().count { it.trimEnd() == exact }
+private fun live(t: Tab?) = t != null && t.state == TabState.CONNECTED && t.terminal != null && t.shellAttached
+private fun focusedTerminal(engine: SessionEngine): Tab? {
+    var r: Tab? = null
+    sw {
+        val f = java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().focusOwner
+        r = engine.tabObjects.firstOrNull { t -> t.terminal?.let { v -> f != null && SwingUtilities.isDescendingFrom(f, v.widget) } == true }
+    }
+    return r
+}
+/** Wheel-scrolls under the mouse at [anchor] until [name] is fully inside the window. */
+private fun reveal(w: java.awt.Window, name: String, anchor: java.awt.Point) {
+    for (i in 0 until 20) {
+        if (inside(w, name)) return
+        val r = UiProbe.rects[name]
+        move(anchor); robot.mouseWheel(if (r != null && r.y < 0) -2 else 2); Thread.sleep(350)
+    }
+}
+private fun lum(rgb: Int): Double {
+    fun ch(c: Int): Double { val v = c / 255.0; return if (v <= 0.03928) v / 12.92 else Math.pow((v + 0.055) / 1.055, 2.4) }
+    return 0.2126 * ch(rgb shr 16 and 255) + 0.7152 * ch(rgb shr 8 and 255) + 0.0722 * ch(rgb and 255)
+}
+/** Best contrast ratio between any pixel of probe [name] and the pixel just left of it (the panel behind it). */
+private fun contrastOf(w: java.awt.Window, name: String): Double {
+    val r = UiProbe.rects[name] ?: return 0.0
+    val img = grab(w)
+    val k = img.width.toDouble() / content(w).width / scale(w) // capture pixels per window pixel
+    fun px(x: Int, y: Int) = img.getRGB(((x * k).toInt()).coerceIn(0, img.width - 1), ((y * k).toInt()).coerceIn(0, img.height - 1))
+    val bg = lum(px(r.x - 6, r.y + r.height / 2))
+    var best = 1.0
+    for (y in r.y until r.y + r.height step 2) for (x in r.x until r.x + r.width step 2) {
+        val l = lum(px(x, y)); val c = (maxOf(l, bg) + 0.05) / (minOf(l, bg) + 0.05)
+        if (c > best) best = c
+    }
+    return best
+}
+
+private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, jumpPort: Int, echoPort: Int, out: File, dir: File) {
+    waitUntil(20_000) { wWin?.isShowing == true }
+    Thread.sleep(2500)
+    val w = wWin!!
+    // fit the window on the runner's screen (the scale makes the screen smaller in window units)
+    sw {
+        val b = w.graphicsConfiguration.bounds; val ins = java.awt.Toolkit.getDefaultToolkit().getScreenInsets(w.graphicsConfiguration)
+        w.setBounds(b.x + ins.left, b.y + ins.top, minOf(1280, b.width - ins.left - ins.right), minOf(800, b.height - ins.top - ins.bottom))
+    }
+    Thread.sleep(1200)
+    println("scale ${scale(w)} window ${w.bounds} screen ${w.graphicsConfiguration.bounds}")
+    val want = System.getProperty("sun.java2d.uiScale")?.toDoubleOrNull()
+    if (want != null && System.getProperty("os.name").lowercase().contains("win")) ck("window runs at ${(want * 100).toInt()} % (got ${(scale(w) * 100).toInt()} %)", Math.abs(scale(w) - want) < 0.01)
+    sw { app.setTheme(Theme.DARK); app.setLanguage("en") }
+
+    // ================================================================ 1. connect, type
+    sw { app.connect(lab) }
+    val t1 = engine.tabObjects.first { it.host.id == lab.id }
+    ck("lab connects to the in-process server", waitUntil(40_000) { live(t1) })
+    sw { t1.terminal!!.focus() }; Thread.sleep(500)
+    typeKeys("echo first\n")
+    ck("typed command runs", waitUntil(4_000) { lines(t1, "first") == 1 })
+
+    // ================================================================ 2. Split right from the tab menu: the new pane gets the keyboard
+    click(w, "tab:" + t1.id, InputEvent.BUTTON3_DOWN_MASK)
+    var item: java.awt.Point? = null
+    waitUntil(3_000) {
+        sw {
+            item = null
+            fun walk(c: java.awt.Component) {
+                if (c is javax.swing.JMenuItem && c.isShowing && c.text == "Split right") item = c.locationOnScreen.let { p -> java.awt.Point(p.x + c.width / 2, p.y + c.height / 2) }
+                if (c is java.awt.Container) c.components.forEach { walk(it) }
+            }
+            for (wnd in java.awt.Window.getWindows()) if (wnd.isShowing) walk(wnd)
+        }
+        item != null
+    }
+    ck("tab menu shows Split right", item != null)
+    shot(w, File(out, "01-tab-menu.png"), 300)
+    item?.let { move(it); press(InputEvent.BUTTON1_DOWN_MASK) }
+    ck("menu split: a second pane", waitUntil(5_000) { engine.tabObjects.size == 2 })
+    val t2 = engine.tabObjects.firstOrNull { it !== t1 }
+    ck("menu split: the new pane connects", waitUntil(40_000) { live(t2) })
+    ck("menu split: the new pane has the keyboard (owner: ${focusedTerminal(engine)?.id}, want ${t2?.id})", waitUntil(4_000) { focusedTerminal(engine) === t2 && engine.activeId == t2?.id })
+    typeKeys("echo menusplit\n")
+    ck("menu split: typing lands in the new pane, not the old one", waitUntil(4_000) { lines(t2, "menusplit") == 1 } && lines(t1, "menusplit") == 0)
+    shot(w, File(out, "02-split-menu-typed.png"), 300)
+
+    // ================================================================ 3. Alt+Shift+= from the keyboard, then Alt+Left
+    chord(KeyEvent.VK_ALT, KeyEvent.VK_SHIFT, KeyEvent.VK_EQUALS)
+    ck("Alt+Shift+=: a third pane", waitUntil(5_000) { engine.tabObjects.size == 3 })
+    val t3 = engine.tabObjects.firstOrNull { it !== t1 && it !== t2 }
+    ck("Alt+Shift+=: the new pane connects and takes the keyboard", waitUntil(40_000) { live(t3) } && waitUntil(4_000) { focusedTerminal(engine) === t3 })
+    typeKeys("echo keysplit\n")
+    ck("Alt+Shift+=: typing lands in the new pane", waitUntil(4_000) { lines(t3, "keysplit") == 1 } && lines(t2, "keysplit") == 0 && lines(t1, "keysplit") == 0)
+    chord(KeyEvent.VK_ALT, KeyEvent.VK_LEFT)
+    ck("Alt+Left moves the keyboard back a pane", waitUntil(3_000) { focusedTerminal(engine) === t2 })
+    typeKeys("echo back\n")
+    ck("Alt+Left: no dropped key", waitUntil(4_000) { lines(t2, "back") == 1 })
+    shot(w, File(out, "03-three-panes.png"), 300)
+
+    // ================================================================ 4. Type into all tabs, Esc ×3
+    sw { Broadcast.start(engine); t2!!.terminal!!.focus() }
+    ck("Type into all tabs is on", waitUntil(3_000) { Broadcast.isOn(engine) })
+    Thread.sleep(500)
+    typeKeys("echo everyone\n")
+    ck("Type into all tabs: every pane runs it", waitUntil(5_000) { listOf(t1, t2, t3).all { lines(it, "everyone") == 1 } })
+    shot(w, File(out, "04-type-into-all.png"), 300)
+    fun esc() { robot.keyPress(KeyEvent.VK_ESCAPE); robot.keyRelease(KeyEvent.VK_ESCAPE); Thread.sleep(120) }
+    esc(); esc()
+    Thread.sleep(1500)
+    ck("Esc twice: still typing into all tabs", Broadcast.isOn(engine))
+    esc(); esc(); esc()
+    ck("Esc three times stops it", waitUntil(2_000) { !Broadcast.isOn(engine) })
+    typeKeys("echo onlyone\n")
+    ck("after stopping: only the focused pane runs it", waitUntil(4_000) { lines(t2, "onlyone") == 1 } && lines(t1, "onlyone") == 0 && lines(t3, "onlyone") == 0)
+
+    // ================================================================ 5. paste card, dark and light; inside the window at this scale
+    for (th in listOf(Theme.DARK, Theme.LIGHT)) {
+        val tag = th.name.lowercase()
+        sw { app.setTheme(th); t2!!.terminal!!.focus() }
+        Thread.sleep(700)
+        setClip("echo pa$tag\r\necho pb$tag\r\necho pc$tag\r\n")
+        chord(KeyEvent.VK_CONTROL, KeyEvent.VK_V)
+        ck("[$tag] Ctrl+V of 3 lines shows the paste card", waitUntil(3_000) { app.modals.size == 1 && UiProbe.rects["paste-ok"] != null })
+        Thread.sleep(500)
+        ck("[$tag] paste card buttons inside the window", inside(w, "paste-ok") && inside(w, "paste-cancel"))
+        shot(w, File(out, "05-paste-card-$tag.png"), 300)
+        chord(KeyEvent.VK_ESCAPE)
+        ck("[$tag] Esc: nothing pasted", waitUntil(2_000) { app.modals.isEmpty() } && lines(t2, "pa$tag") == 0)
+        sw { t2!!.terminal!!.focus() }; Thread.sleep(300)
+        chord(KeyEvent.VK_CONTROL, KeyEvent.VK_V)
+        waitUntil(3_000) { UiProbe.rects["paste-ok"] != null && app.modals.size == 1 }
+        Thread.sleep(400)
+        click(w, "paste-ok")
+        ck("[$tag] Paste runs each line once", waitUntil(5_000) { listOf("pa", "pb", "pc").all { lines(t2, it + tag) == 1 } })
+    }
+    sw { app.setTheme(Theme.DARK) }
+
+    // ================================================================ 6. Log to file
+    val log = File(dir, "pane.log")
+    sw { engine.startLogTo(t2!!.id, log); t2.terminal!!.focus() }
+    ck("logging starts", waitUntil(3_000) { t2?.terminal?.logFile != null })
+    typeKeys("echo logged\n")
+    Thread.sleep(1200)
+    sw { engine.stopLog(t2!!.id) }
+    ck("logging stops", waitUntil(3_000) { t2?.terminal?.logFile == null })
+    sw { t2!!.terminal!!.focus() }
+    typeKeys("echo notlogged\n")
+    Thread.sleep(800)
+    val text = if (log.isFile) log.readText() else ""
+    ck("log file has the output (${text.length} chars)", text.lines().any { it.trimEnd() == "logged" })
+    ck("nothing after Stop logging", !text.contains("notlogged"))
+    sw { engine.closeTabs(engine.tabObjects.map { it.id }) }
+    waitUntil(5_000) { engine.tabObjects.isEmpty() }
+
+    // ================================================================ 7. Settings → Keyboard: rebind, use, reset
+    sw { app.nav = Nav.SETTINGS; app.settingsJump = SettingsSection.KEYBOARD }
+    Thread.sleep(1800)
+    val mid = content(w).let { java.awt.Point(it.x + it.width * 2 / 3, it.y + it.height / 2) }
+    reveal(w, "keys-add:DUPLICATE", mid)
+    ck("Settings → Keyboard: Duplicate tab row with an add button", inside(w, "keys-add:DUPLICATE"))
+    click(w, "keys-add:DUPLICATE")
+    ck("the key capture card opens", waitUntil(3_000) { app.modals.any { it.tag == "keycapture" } })
+    Thread.sleep(600)
+    chord(KeyEvent.VK_CONTROL, KeyEvent.VK_SHIFT, KeyEvent.VK_Y)
+    Thread.sleep(400)
+    shot(w, File(out, "06-key-capture.png"), 300)
+    ck("capture card's Save inside the window", inside(w, "keys-cap-save"))
+    click(w, "keys-cap-save")
+    val csy = KeyChord(KeyEvent.VK_Y, ctrl = true, shift = true)
+    ck("Duplicate tab = Ctrl+Shift+Y", waitUntil(3_000) { app.modals.none { it.tag == "keycapture" } && Keymap.bindings(AppShortcut.DUPLICATE) == listOf(csy) })
+    sw { app.connect(lab); app.nav = Nav.SESSIONS }
+    val d = engine.tabObjects.firstOrNull { it.host.id == lab.id }
+    ck("tab for the new key connects", waitUntil(40_000) { live(d) })
+    sw { d!!.terminal!!.focus() }; Thread.sleep(600)
+    chord(KeyEvent.VK_CONTROL, KeyEvent.VK_SHIFT, KeyEvent.VK_Y)
+    ck("Ctrl+Shift+Y duplicates the tab", waitUntil(4_000) { engine.groupIds().size == 2 })
+    sw { app.nav = Nav.SETTINGS; app.settingsJump = SettingsSection.KEYBOARD }
+    Thread.sleep(1500)
+    reveal(w, "keys-reset:DUPLICATE", mid)
+    click(w, "keys-reset:DUPLICATE")
+    ck("Reset takes the key away", waitUntil(3_000) { Keymap.bindings(AppShortcut.DUPLICATE).isEmpty() })
+    sw { app.nav = Nav.SESSIONS; engine.tabById(engine.activeId)?.terminal?.focus() }
+    Thread.sleep(800)
+    chord(KeyEvent.VK_CONTROL, KeyEvent.VK_SHIFT, KeyEvent.VK_Y)
+    Thread.sleep(1200)
+    ck("negative control: after Reset, Ctrl+Shift+Y opens nothing", engine.groupIds().size == 2)
+    sw { engine.closeTabs(engine.tabObjects.map { it.id }) }
+    waitUntil(5_000) { engine.tabObjects.isEmpty() }
+
+    // ================================================================ 8. SSH config import (CRLF, ProxyJump)
+    sw { app.nav = Nav.HOSTS; DotSshUi.openConfigImport(app) }
+    ck("SSH config import card opens", waitUntil(10_000) { UiProbe.rects["ssh-config-import"] != null && app.modals.any { it.tag == "ssh-config-import" } })
+    // ci-gate is the same server as the saved "gate", so the chain reuses that host
+    ck("preview shows ci-db through the jump host ('${UiProbe.texts["cfg-via-ci-db"]}')", waitUntil(3_000) { UiProbe.texts["cfg-via-ci-db"] in setOf("gate", "ci-gate") })
+    Thread.sleep(500)
+    ck("Import button inside the window", inside(w, "ssh-config-import-go"))
+    shot(w, File(out, "07-ssh-config-import.png"), 300)
+    click(w, "ssh-config-import-go")
+    ck("import saved ci-db with its jump host", waitUntil(4_000) {
+        val all = app.stores.hosts.all()
+        val db = all.firstOrNull { it.name == "ci-db" }
+        val hop = (db?.route as? Route.Jump)?.via?.firstOrNull()?.let { id -> all.firstOrNull { it.id == id } }
+        db != null && db.hostname == "db.internal.example" && hop?.hostname == "127.0.0.1" && hop.port == jumpPort
+    })
+
+    // ================================================================ 9. jump chain connects through the jump host
+    val s0 = sessionsOpened.get()
+    sw { app.connect(inner); app.nav = Nav.SESSIONS }
+    val ti = engine.tabObjects.firstOrNull { it.host.id == inner.id }
+    ck("jump chain connects", waitUntil(40_000) { live(ti) })
+    ck("… through the jump host (2 SSH sessions: jump + target, saw ${sessionsOpened.get() - s0})", sessionsOpened.get() - s0 >= 2)
+    sw { ti!!.terminal!!.focus() }; Thread.sleep(400)
+    typeKeys("echo viajump\n")
+    ck("jump chain: command runs on the target", waitUntil(4_000) { lines(ti, "viajump") == 1 })
+
+    // ================================================================ 10. local forward on / off, switch visible in dark and light
+    val bind = ServerSocket(0).use { it.localPort }
+    val spec = ForwardSpec(id = newId(), kind = ForwardKind.LOCAL, bindPort = bind, destHost = "127.0.0.1", destPort = echoPort, label = "ci echo")
+    // a saved forward, so it stays in the panel (switched off) after it stops
+    app.stores.hosts.get(inner.id)?.let { h -> app.stores.hosts.save(h.copy(forwards = listOf(spec))) }
+    val sid = ti!!.sessionId!!
+    sw { engine.forwards.start(sid, spec) { } }
+    ck("forward listens", waitUntil(5_000) { engine.forwards.list(sid).any { it.spec.id == spec.id && it.state == ForwardState.LISTENING } })
+    val reply = try { Socket("127.0.0.1", bind).use { s -> s.soTimeout = 5000; s.getOutputStream().write("ping\n".toByteArray()); s.getOutputStream().flush(); s.getInputStream().bufferedReader().readLine() } } catch (e: Exception) { "error ${e.message}" }
+    ck("forward carries bytes (reply '$reply')", reply == "ping")
+    sw { engine.toggleForwards() }
+    ck("Forwards panel shows the switch", waitUntil(4_000) { UiProbe.rects["fwd-switch:" + spec.id] != null })
+    Thread.sleep(600)
+    ck("forward switch inside the window", inside(w, "fwd-switch:" + spec.id))
+    click(w, "fwd-switch:" + spec.id)
+    ck("switch off stops the forward", waitUntil(4_000) { engine.forwards.list(sid).none { it.spec.id == spec.id && it.state == ForwardState.LISTENING } })
+    val closed = try { Socket().use { it.connect(InetSocketAddress("127.0.0.1", bind), 1500); false } } catch (_: Exception) { true }
+    ck("… and the port is closed", closed)
+    for (th in listOf(Theme.DARK, Theme.LIGHT)) {
+        val tag = th.name.lowercase()
+        sw { app.setTheme(th) }
+        Thread.sleep(1200)
+        val c = contrastOf(w, "fwd-switch:" + spec.id)
+        ck("[$tag] off switch stands out from the panel (contrast %.2f, want ≥ 3)".format(c), c >= 3.0)
+        shot(w, File(out, "08-forward-off-$tag.png"), 200)
+    }
+    sw { app.setTheme(Theme.DARK); engine.toggleForwards(); engine.closeTabs(engine.tabObjects.map { it.id }) }
+    waitUntil(5_000) { engine.tabObjects.isEmpty() }
+
+    // ================================================================ 11. host colour in the editor
+    sw { app.nav = Nav.HOSTS; com.lulabs.consolu.desktop.ui.hosts.openHostEditor(app, lab.id, com.lulabs.consolu.desktop.session.HostFocus.PORT) }
+    ck("host editor opens", waitUntil(5_000) { UiProbe.rects["editor-save"] != null })
+    Thread.sleep(800)
+    val anchor = at(w, "editor-save")?.let { java.awt.Point(it.x - 200, it.y - 150) } ?: mid
+    // scroll the editor until the swatches sit above its footer (Save), fully visible
+    for (i in 0 until 20) {
+        val r = UiProbe.rects["host-color:teal"]; val sv = UiProbe.rects["editor-save"]
+        if (r != null && sv != null && r.y >= 0 && r.y + r.height < sv.y - 8) break
+        move(anchor); robot.mouseWheel(if (r != null && r.y < 0) -2 else 2); Thread.sleep(350)
+    }
+    val sw0 = UiProbe.rects["host-color:teal"]; val sv0 = UiProbe.rects["editor-save"]
+    ck("colour swatches scroll into view above Save", sw0 != null && sv0 != null && sw0.y >= 0 && sw0.y + sw0.height < sv0.y)
+    click(w, "host-color:teal")
+    shot(w, File(out, "09-host-colour.png"), 300)
+    click(w, "editor-save")
+    ck("host colour saved (teal)", waitUntil(4_000) { app.stores.hosts.get(lab.id)?.color == HostColor.TEAL })
+    sw { app.modals.clear() }
+
+    // ================================================================ 12. What's new card, both themes: every line and Got it inside the window
+    for (th in listOf(Theme.LIGHT, Theme.DARK)) {
+        val tag = th.name.lowercase()
+        sw { app.setTheme(th); com.lulabs.consolu.desktop.ui.WhatsNew.open(app) }
+        ck("[$tag] What's new opens", waitUntil(4_000) { UiProbe.rects["whats-new-ok"] != null })
+        Thread.sleep(700)
+        val names = com.lulabs.consolu.desktop.ui.WhatsNew.HIGHLIGHTS.map { "whats-new-item:$it" } + "whats-new-ok"
+        ck("[$tag] What's new: ${names.size - 1} lines and Got it inside the window", names.all { inside(w, it) })
+        shot(w, File(out, "10-whats-new-$tag.png"), 200)
+        click(w, "whats-new-ok")
+        ck("[$tag] Got it closes the card", waitUntil(3_000) { app.modals.isEmpty() })
+    }
+}

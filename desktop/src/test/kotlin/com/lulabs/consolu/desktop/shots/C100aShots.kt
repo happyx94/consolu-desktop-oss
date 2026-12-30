@@ -179,10 +179,10 @@ private fun drive(app: AppState, dir: File, hadData: Boolean, out: File) {
     // a later patch release after seeing the 1.0.0 card: no card, the new version is recorded
     sw { app.updatePrefs { it.copy(lastSeenVersion = WhatsNew.WHATS_NEW_VERSION) } }
     var patch = true
-    sw { patch = WhatsNew.atStart(app, hadData, current = "1.0.1") }
+    sw { patch = WhatsNew.atStart(app, hadData, current = "1.1.1") }
     Thread.sleep(800)
     ck("[$tag] negative control: a patch upgrade (1.0.0 → 1.0.1) shows nothing", !patch && !cardOpen(app) && "whats-new-card" !in UiProbe.shown)
-    ck("[$tag] the patch version is recorded", DesktopPrefsStore(dir).get().lastSeenVersion == "1.0.1")
+    ck("[$tag] the patch version is recorded", DesktopPrefsStore(dir).get().lastSeenVersion == "1.1.1")
     sw { app.updatePrefs { it.copy(lastSeenVersion = APP_VERSION) } }
 
     // ---- 3. Settings → About → Show reopens it (real click), Esc closes it

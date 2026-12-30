@@ -13,17 +13,19 @@ import java.nio.file.Files
 /** 1.0.0: "What's new" shows once after an upgrade, never on a fresh install, and its version sticks in desktop_prefs.json. */
 class WhatsNewTest {
     @Test fun decide() {
-        assertEquals(Decision.RECORD_ONLY, WhatsNew.decide("", "1.0.0", hadData = false)) // fresh install: no card
-        assertEquals(Decision.SHOW, WhatsNew.decide("", "1.0.0", hadData = true))          // upgrade from a build without the card
-        assertEquals(Decision.NOTHING, WhatsNew.decide("1.0.0", "1.0.0", hadData = true))  // seen
-        assertEquals(Decision.SHOW, WhatsNew.decide("0.1.21", "1.0.0", hadData = true))
-        assertEquals(Decision.RECORD_ONLY, WhatsNew.decide("1.0.0", "1.0.1", hadData = true)) // patch: card already seen
-        assertEquals(Decision.RECORD_ONLY, WhatsNew.decide("1.0.1", "1.0.2", hadData = true))
-        assertEquals(Decision.SHOW, WhatsNew.decide("0.1.21", "1.0.1", hadData = true))        // skipped 1.0.0: still once
-        assertEquals(Decision.SHOW, WhatsNew.decide("0.1.20", "0.1.21", hadData = true))       // testers on this build
+        assertEquals(Decision.RECORD_ONLY, WhatsNew.decide("", "1.0.0", hadData = false, card = "1.0.0")) // fresh install: no card
+        assertEquals(Decision.SHOW, WhatsNew.decide("", "1.0.0", hadData = true, card = "1.0.0"))          // upgrade from a build without the card
+        assertEquals(Decision.NOTHING, WhatsNew.decide("1.0.0", "1.0.0", hadData = true, card = "1.0.0"))  // seen
+        assertEquals(Decision.SHOW, WhatsNew.decide("0.1.21", "1.0.0", hadData = true, card = "1.0.0"))
+        assertEquals(Decision.RECORD_ONLY, WhatsNew.decide("1.0.0", "1.0.1", hadData = true, card = "1.0.0")) // patch: card already seen
+        assertEquals(Decision.RECORD_ONLY, WhatsNew.decide("1.0.1", "1.0.2", hadData = true, card = "1.0.0"))
+        assertEquals(Decision.SHOW, WhatsNew.decide("0.1.21", "1.0.1", hadData = true, card = "1.0.0"))        // skipped 1.0.0: still once
+        assertEquals(Decision.SHOW, WhatsNew.decide("0.1.20", "0.1.21", hadData = true, card = "1.0.0"))       // testers on this build
         assertEquals(Decision.SHOW, WhatsNew.decide("1.0.0", "1.1.0", hadData = true, card = "1.1.0")) // a new card
-        assertEquals("1.0.0", WhatsNew.WHATS_NEW_VERSION)
-        assertEquals(Decision.NOTHING, WhatsNew.decide("1.0.1", "1.0.0", hadData = true))  // downgrade
+        assertEquals("1.1.0", WhatsNew.WHATS_NEW_VERSION)
+        assertEquals(Decision.SHOW, WhatsNew.decide("1.0.1", "1.1.0", hadData = true))        // 1.0.x → 1.1.0: the new card, once
+        assertEquals(Decision.RECORD_ONLY, WhatsNew.decide("1.1.0", "1.1.1", hadData = true))
+        assertEquals(Decision.NOTHING, WhatsNew.decide("1.0.1", "1.0.0", hadData = true, card = "1.0.0"))  // downgrade
         assertTrue(WhatsNew.compare("0.1.21", "1.0.0") < 0); assertTrue(WhatsNew.compare("0.1.10", "0.1.9") > 0)
         assertEquals(0, WhatsNew.compare("1.0", "1.0.0"))
     }
@@ -52,8 +54,8 @@ class WhatsNewTest {
                 val keys = WhatsNew.HIGHLIGHTS.flatMap { listOf("wn.$it", "wn.$it.d") } + listOf("wn.title", "wn.sub", "wn.ok", "wn.about", "wn.about_desc", "wn.about_show")
                 assertEquals("missing in $l", emptyList<String>(), keys.filterNot { I18n.has(it, l) })
             }
-            assertEquals(10, WhatsNew.HIGHLIGHTS.size)
-            assertEquals("0.1.17", WhatsNew.SINCE)
+            assertEquals(3, WhatsNew.HIGHLIGHTS.size)
+            assertEquals("1.0.0", WhatsNew.SINCE)
             I18n.lang = I18n.Lang.ZH_TW
             assertEquals("Consolu 1.0.0 新功能", com.lulabs.consolu.desktop.i18n.tr("wn.title", "1.0.0"))
         } finally { I18n.lang = prev }
