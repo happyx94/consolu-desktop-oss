@@ -1162,6 +1162,7 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     ck("jump: past the newest prompt it is back at the bottom (${topLine(m1)})", topLine(m1).second == 0)
     // 1.7.0: the scrollbar shows a tick per command, red for the one that failed (nothing forces a repaint here)
     sw { m1!!.terminal!!.focus() }; Thread.sleep(300)
+    val beforeFalse = sw2 { m1!!.terminal!!.tickRepaintsForTest }
     typeKeys("false\n"); typeKeys("rows 40\n")
     ck("scroll marks: commands ran", waitUntil(5_000) { lines(m1, "row 40") >= 1 } && settled(m1, 400, 5_000))
     var ticks: List<Pair<java.awt.Point, Boolean>> = emptyList()
@@ -1177,8 +1178,9 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     val gpx = grey?.let { robot.getPixelColor(it.x, it.y) }
     ck("negative control: a passing command's tick isn't red ($gpx)", gpx != null && gpx.red - gpx.green < 40)
     shot(w, File(out, "25-scroll-marks.png"), 300)
-    // 1.8.0: an idle pane asks for no scrollbar repaints
+    // 1.8.0: an idle pane asks for no scrollbar repaints (and the counter does move when there is something new)
     fun repaints(t: Tab?): Int = sw2 { t!!.terminal!!.tickRepaintsForTest }
+    ck("repaints: new commands repainted the scrollbar (${repaints(m1) - beforeFalse})", repaints(m1) > beforeFalse)
     Thread.sleep(600)
     val idle0 = repaints(m1); Thread.sleep(1_500); val idle1 = repaints(m1)
     ck("idle: no scrollbar repaints while nothing happens (${idle1 - idle0} in 1.5 s)", idle1 - idle0 == 0)
@@ -1196,18 +1198,21 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     if (deep != null) { move(deep); press(InputEvent.BUTTON1_DOWN_MASK) }
     ck("tick click: a command far up the scrollback scrolls to the top line (${topLine(m1)})", waitUntil(2_000) { topLine(m1).first == "$ echo first-cmd" && topLine(m1).second < 0 })
     jump(true)
-    ck("tick click: Ctrl+Shift+Page Down carries on from there (${topLine(m1)})", topLine(m1).first == "$ rows 80")
+    ck("tick click: Ctrl+Shift+Page Down carries on from there (${topLine(m1)})", waitUntil(2_000) { topLine(m1).first == "$ rows 80" })
     for (i in 1..6) if (topLine(m1).second != 0) jump(true)
     ck("tick click: back at the bottom", topLine(m1).second == 0)
     // 1.8.0: a full-screen program: one repaint on the switch, then none; the ticks come back after it
     sw { m1!!.terminal!!.focus() }; Thread.sleep(300)
+    val beforeFs = repaints(m1)
     typeKeys("fullscreen\n")
     ck("full screen: the program has the screen", waitUntil(4_000) { sw2 { m1!!.terminal!!.fullScreenForTest() } } && waitUntil(3_000) { screenOf(m1).contains("full screen app") })
     Thread.sleep(800)
     val fs0 = repaints(m1); Thread.sleep(1_500); val fs1 = repaints(m1)
+    ck("full screen: the switch repainted the scrollbar (${fs0 - beforeFs})", fs0 > beforeFs)
     ck("full screen: no scrollbar repaints while it shows (${fs1 - fs0} in 1.5 s)", fs1 - fs0 == 0)
     typeKeys("leave\n")
     ck("full screen: back at the shell, every tick is back", waitUntil(4_000) { !sw2 { m1!!.terminal!!.fullScreenForTest() } } && waitUntil(4_000) { readTicks(m1); ticks.size == wantTicks && ticks.count { it.second } == 1 })
+    ck("full screen: … repainted on the way back (${repaints(m1) - fs1})", repaints(m1) > fs1)
     // … also with a full scrollback, where the scroll range stops changing and old lines drop off the top
     sw { com.lulabs.consolu.desktop.term.TerminalPrefs.get().update { it.copy(scrollback = 500) } }
     var fb: Tab? = null

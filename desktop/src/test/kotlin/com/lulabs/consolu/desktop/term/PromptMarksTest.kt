@@ -244,6 +244,17 @@ class PromptMarksTest {
         for (r in rows) assertTrue("$r $all", all[r + t.buf.historyLinesCount].startsWith("\$"))
     }
 
+    /** 1.8.0: a scrollbar tip shows a prompt with Chinese in it as typed, and a prompt that looks like HTML as text. */
+    @Test fun tickTipTextIsPlain() {
+        val f = Feed(); val t = Term(30, 4, f)
+        f.q.put("[/srv/\u4e2d\u6587] \$ "); t.settle()
+        t.buf.lock()
+        val raw = try { t.buf.getLine(0).text } finally { t.buf.unlock() }
+        assertEquals("[/srv/\u4e2d\u6587] \$", tickTipText(raw))
+        assertEquals("\u200B<HTML><img src=x>", tickTipText("<HTML><img src=x>  "))
+        assertEquals("ls", tickTipText("ls   "))
+    }
+
     /**
      * 1.8.0: a selection across a line the terminal wrapped copies as the one line it was: no line break where it
      * wrapped and a space at the very edge kept. A wide character that didn't fit in the last column leaves a blank

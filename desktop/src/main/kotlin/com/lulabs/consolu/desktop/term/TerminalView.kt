@@ -407,6 +407,15 @@ private class TrimmingCopyPaste(private val d: com.jediterm.terminal.DefaultTerm
 }
 
 /**
+ * 1.8.0: a prompt line as a scrollbar tooltip: without the buffer's placeholder after each wide character, and never
+ * read as HTML (Swing renders a tip that starts with <html>, and the prompt comes from the server).
+ */
+internal fun tickTipText(raw: String): String {
+    val t = raw.replace(com.jediterm.terminal.util.CharUtils.DWC.toString(), "").trimEnd()
+    return if (t.trimStart().startsWith("<html", ignoreCase = true)) "\u200B" + t else t
+}
+
+/**
  * One terminal (JediTerm) for a session tab: kept across reconnects (scrollback stays); each new shell channel is
  * attached with [attach]. Theme and prefs changes apply live.
  */
@@ -1073,12 +1082,13 @@ class TerminalView(openUrlRaw: (String) -> Unit) {
     private fun refreshTicks() {
         val s = bar ?: return
         if (marks.rev == 0 && tickList.isEmpty()) return
+        if (!s.isShowing) return          // a hidden tab or a minimised window: caught up when it shows again
         val b = widget.terminalTextBuffer
         if (!b.tryLock()) { if (tickStale || marks.rev != tickRev) repaintTicks(s); return }
         val redo = try {
             if (b.isUsingAlternateBuffer) {
                 // 1.8.0: vim / less / htop: no ticks, so one repaint on the switch and then nothing (it was 4 a second)
-                val first = !tickAltSeen; tickAltSeen = true; first
+                val first = !tickAltSeen || tickStale; tickAltSeen = true; first
             } else if (tickAltSeen) {
                 tickAltSeen = false; tickRev = -1; true      // back at the shell: count again once
             } else tickStale || marks.rev != tickRev || b.historyLinesCount != tickHist || b.height != tickH || b.getLine(-b.historyLinesCount) !== tickTop
@@ -1096,10 +1106,11 @@ class TerminalView(openUrlRaw: (String) -> Unit) {
     private fun tickTip(y: Int): String? {
         val l = tickNear(y) ?: return null
         val b = widget.terminalTextBuffer
-        val text = b.tryLock().let { ok -> if (!ok) return null; try { l.text.trimEnd() } finally { b.unlock() } }
+        val text = b.tryLock().let { ok -> if (!ok) return null; try { tickTipText(l.text) } finally { b.unlock() } }
+        if (text.isEmpty()) return null
         val shown = text.take(TICK_TIP_CHARS).let { if (text.length > TICK_TIP_CHARS) it.dropLast(1) + "\u2026" else it }
         val code = marks.exitCode(l)
-        return if (code != null) tr("mark.tip.failed", shown, code) else shown.ifEmpty { null }
+        return if (code != null) tr("mark.tip.failed", shown, code) else shown
     }
 
     /**
@@ -1223,16 +1234,24 @@ class TerminalView(openUrlRaw: (String) -> Unit) {
             // 1.8.0: a click on a command tick (outside the thumb) jumps to that command instead of paging
             private var tickPress = false
             override fun processMouseEvent(e: java.awt.event.MouseEvent) {
-                if (e.id == java.awt.event.MouseEvent.MOUSE_PRESSED && SwingUtilities.isLeftMouseButton(e) && e.clickCount == 1) {
+                if (e.id == java.awt.event.MouseEvent.MOUSE_PRESSED && SwingUtilities.isLeftMouseButton(e)) {
                     val onThumb = (ui as? ThinScrollBarUI)?.thumb()?.contains(e.point) == true
                     val l = if (onThumb) null else tickNear(e.y)
-                    if (l != null && jumpToPrompt(l)) { tickPress = true; e.consume(); focusTerminal(); return }
+                    if (l != null && jumpToPrompt(l)) {
+                        tickPress = true; javax.swing.ToolTipManager.sharedInstance().mousePressed(e)   // hides the tip
+                        e.consume(); focusTerminal(); return
+                    }
                 }
                 if (tickPress && e.id != java.awt.event.MouseEvent.MOUSE_PRESSED) {
                     if (e.id == java.awt.event.MouseEvent.MOUSE_RELEASED || e.id == java.awt.event.MouseEvent.MOUSE_CLICKED) { if (e.id == java.awt.event.MouseEvent.MOUSE_CLICKED) tickPress = false; e.consume(); return }
                 }
                 if (e.id == java.awt.event.MouseEvent.MOUSE_PRESSED) tickPress = false
                 super.processMouseEvent(e)
+            }
+            // … and a shaky hand dragging after that click doesn't start the track's paging either
+            override fun processMouseMotionEvent(e: java.awt.event.MouseEvent) {
+                if (tickPress && e.id == java.awt.event.MouseEvent.MOUSE_DRAGGED) { e.consume(); return }
+                super.processMouseMotionEvent(e)
             }
             override fun getToolTipText(e: java.awt.event.MouseEvent): String? = tickTip(e.y)
         }.apply {
