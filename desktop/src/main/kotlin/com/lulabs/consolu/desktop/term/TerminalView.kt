@@ -1015,32 +1015,57 @@ class TerminalView(openUrlRaw: (String) -> Unit) {
     /** 1.7.0: the command ticks last painted on the scrollbar (y in the scrollbar, failed); for the checks. */
     @Volatile private var paintedTicks: List<Pair<Int, Boolean>> = emptyList()
     @Volatile private var bar: javax.swing.JScrollBar? = null
-    private var tickCache: Triple<Int, Int, Int>? = null
+    // what the ticks were worked out for: marks revision, scrollback length, height, and the top line (a full
+    // scrollback drops lines off the top without its length changing)
+    private var tickRev = -1; private var tickHist = -1; private var tickH = -1
+    private var tickTop: com.jediterm.terminal.model.TerminalLine? = null
+    private var tickAt = 0L
+    /** The ticks on screen may be out of date (the buffer was busy, or a recount was held back): the timer repaints. */
+    private var tickStale = false
     private var tickList: List<Pair<Float, Boolean>> = emptyList()
 
     /**
      * 1.7.0: where the marked commands sit in the whole buffer (0 = top of the scrollback, 1 = bottom of the screen) and
-     * whether each failed. Worked out again only when the marks, the scrollback length or the height changed. EDT.
+     * whether each failed. Worked out again only when the marks or the buffer's shape changed, at most every 200 ms
+     * while output streams (the timer in [createScrollBar] catches up). EDT.
      */
     private fun scrollTicks(): List<Pair<Float, Boolean>> {
         val b = widget.terminalTextBuffer
-        if (!b.tryLock()) return tickList
+        if (!b.tryLock()) { tickStale = true; return tickList }
         try {
             if (b.isUsingAlternateBuffer) return emptyList()
-            val key = Triple(marks.rev, b.historyLinesCount, b.height)
-            if (key == tickCache) return tickList
+            val top = b.getLine(-b.historyLinesCount)
+            if (marks.rev == tickRev && b.historyLinesCount == tickHist && b.height == tickH && top === tickTop) return tickList
+            val now = System.currentTimeMillis()
+            if (now - tickAt < 200 && marks.rev == tickRev && b.height == tickH) { tickStale = true; return tickList }
+            tickRev = marks.rev; tickHist = b.historyLinesCount; tickH = b.height; tickTop = top; tickAt = now; tickStale = false
             val first = -b.historyLinesCount
             val total = (b.historyLinesCount + b.height).coerceAtLeast(1)
             val bad = java.util.IdentityHashMap<com.jediterm.terminal.model.TerminalLine, Boolean>().apply { marks.failedLines().forEach { put(it, true) } }
             val out = ArrayList<Pair<Float, Boolean>>()
             for (r in PromptMarks.rowsOf(marks.promptLines(), first, b.height) { b.getLine(it) }) out.add((r - first).toFloat() / total to bad.containsKey(b.getLine(r)))
-            tickCache = key; tickList = out
+            tickList = out
             return out
         } finally { b.unlock() }
     }
 
-    /** Checks: paint the scrollbar again now. EDT. */
-    fun repaintForTest() { bar?.let { it.revalidate(); it.repaint() } }
+    /** Timer tick (EDT): repaint the scrollbar when its command ticks are out of date. Free until the shell marks a prompt. */
+    private fun refreshTicks() {
+        val s = bar ?: return
+        if (marks.rev == 0 && tickList.isEmpty()) return
+        val b = widget.terminalTextBuffer
+        var redo = tickStale || marks.rev != tickRev
+        if (!redo && b.tryLock()) {
+            try { redo = b.historyLinesCount != tickHist || b.height != tickH || b.getLine(-b.historyLinesCount) !== tickTop } finally { b.unlock() }
+        }
+        if (redo) s.repaint()
+    }
+
+    /** 1.7.0 checks: how many marked prompts are in the buffer now. EDT. */
+    fun promptRowsForTest(): Int {
+        val b = widget.terminalTextBuffer
+        b.lock(); try { return PromptMarks.rowsOf(marks.promptLines(), -b.historyLinesCount, b.height) { b.getLine(it) }.size } finally { b.unlock() }
+    }
 
     /** 1.7.0 checks: the command ticks painted on the scrollbar, as screen points (true = a failed command's). EDT. */
     fun scrollTicksForTest(): List<Pair<java.awt.Point, Boolean>> {
@@ -1114,7 +1139,12 @@ class TerminalView(openUrlRaw: (String) -> Unit) {
             }
         }
         // 0.1.16: the scrollbar never keeps the keyboard (a click on it used to leave typing going nowhere)
-        override fun createScrollBar(): javax.swing.JScrollBar = javax.swing.JScrollBar().apply {
+        override fun createScrollBar(): javax.swing.JScrollBar = object : javax.swing.JScrollBar() {
+            // 1.7.0: new command ticks show even when the scroll range doesn't move (a fresh tab, a full scrollback)
+            private val ticker = javax.swing.Timer(250) { refreshTicks() }.apply { isRepeats = true }
+            override fun addNotify() { super.addNotify(); ticker.start() }
+            override fun removeNotify() { ticker.stop(); super.removeNotify() }
+        }.apply {
             setUI(ThinScrollBarUI()); isOpaque = true; isFocusable = false
             bar = this
             addMouseListener(object : java.awt.event.MouseAdapter() {

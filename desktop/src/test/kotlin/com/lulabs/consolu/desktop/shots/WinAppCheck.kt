@@ -1147,14 +1147,15 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     ck("jump: … and on (${topLine(m1)})", topLine(m1).first == "$ rows 70")
     jump(true)
     ck("jump: past the newest prompt it is back at the bottom (${topLine(m1)})", topLine(m1).second == 0)
-    // 1.7.0: the scrollbar shows a tick per command, red for the one that failed
+    // 1.7.0: the scrollbar shows a tick per command, red for the one that failed (nothing forces a repaint here)
     sw { m1!!.terminal!!.focus() }; Thread.sleep(300)
     typeKeys("false\n"); typeKeys("rows 40\n")
     ck("scroll marks: commands ran", waitUntil(5_000) { lines(m1, "row 40") >= 1 } && settled(m1, 400, 5_000))
-    sw { m1!!.terminal!!.repaintForTest() }; Thread.sleep(500)
     var ticks: List<Pair<java.awt.Point, Boolean>> = emptyList()
-    val gotTicks = waitUntil(3_000) { sw { ticks = m1!!.terminal!!.scrollTicksForTest() }; ticks.count { !it.second } >= 4 }
-    ck("scroll marks: one tick per command (${ticks.count { !it.second }} plain)", gotTicks)
+    var wantTicks = -1
+    fun readTicks(t: Tab?) = sw { ticks = t!!.terminal!!.scrollTicksForTest(); wantTicks = t.terminal!!.promptRowsForTest() }
+    val gotTicks = waitUntil(3_000) { readTicks(m1); wantTicks >= 5 && ticks.size == wantTicks }
+    ck("scroll marks: one tick per prompt in the buffer (${ticks.size} ticks, $wantTicks prompts)", gotTicks)
     ck("scroll marks: exactly one red tick, for false (${ticks.count { it.second }})", ticks.count { it.second } == 1)
     val red = ticks.firstOrNull { it.second }?.first
     val px = red?.let { robot.getPixelColor(it.x, it.y) }
@@ -1163,6 +1164,26 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     val gpx = grey?.let { robot.getPixelColor(it.x, it.y) }
     ck("negative control: a passing command's tick isn't red ($gpx)", gpx != null && gpx.red - gpx.green < 40)
     shot(w, File(out, "25-scroll-marks.png"), 300)
+    // … also with a full scrollback, where the scroll range stops changing and old lines drop off the top
+    sw { com.lulabs.consolu.desktop.term.TerminalPrefs.get().update { it.copy(scrollback = 500) } }
+    var fb: Tab? = null
+    sw { fb = engine.duplicate(m1!!.id) }
+    ck("full scrollback: a new tab connects", waitUntil(40_000) { live(fb) } && settled(fb, 600, 10_000))
+    sw { fb!!.terminal!!.focus() }; Thread.sleep(300)
+    typeKeys("rows 700\n")
+    ck("full scrollback: the scrollback is full", waitUntil(8_000) { lines(fb, "row 700") >= 1 } && settled(fb, 400, 5_000))
+    typeKeys("echo filler\n"); waitUntil(3_000) { lines(fb, "filler") >= 1 }; settled(fb, 400, 3_000)
+    typeKeys("false\n")
+    ck("full scrollback: the failed command gets a red tick without anything else moving", waitUntil(3_000) { readTicks(fb); ticks.count { it.second } == 1 && ticks.size == wantTicks })
+    val y0 = ticks.firstOrNull { it.second }?.first?.y ?: -1
+    typeKeys("rows 60\n")
+    val moved = waitUntil(4_000) { lines(fb, "row 60") >= 1 } && waitUntil(3_000) { readTicks(fb); (ticks.firstOrNull { it.second }?.first?.y ?: Int.MAX_VALUE) < y0 - 3 && ticks.size == wantTicks }
+    ck("full scrollback: … and it moves up as lines drop off the top ($y0 → ${ticks.firstOrNull { it.second }?.first?.y})", moved)
+    sw { com.lulabs.consolu.desktop.term.TerminalPrefs.get().update { it.copy(scrollback = 10_000) }; engine.closeTabs(listOf(fb!!.id)) }
+    waitUntil(5_000) { engine.tabObjects.none { it.id == fb!!.id } }
+    sw { engine.activate(m1!!.id) }; Thread.sleep(400)
+    sw { m1!!.terminal!!.focus() }
+    ck("full scrollback: back on the first tab, with the keyboard", waitUntil(4_000) { focusedTerminal(engine) === m1 } && settled(m1, 600, 5_000))
     // 1.7.0: one line copied with its line break waits for Enter
     setClip("echo pasted-once\n")
     sw { m1!!.terminal!!.focus() }; Thread.sleep(300)
@@ -1176,7 +1197,7 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     ck("negative control: two lines still ask first", waitUntil(3_000) { app.modals.size == 1 && UiProbe.rects["paste-ok"] != null })
     chord(KeyEvent.VK_ESCAPE); waitUntil(2_000) { app.modals.isEmpty() }
     // Copy last output: a multi-line output, from the tab menu
-    sw { m1!!.terminal!!.focus() }; Thread.sleep(300)
+    sw { m1!!.terminal!!.focus() }; waitUntil(4_000) { focusedTerminal(engine) === m1 }; Thread.sleep(300)
     typeKeys("rows 3\n")
     waitUntil(3_000) { lines(m1, "row 3") >= 1 }; Thread.sleep(500)
     setClip(""); sw { app.toast("") }

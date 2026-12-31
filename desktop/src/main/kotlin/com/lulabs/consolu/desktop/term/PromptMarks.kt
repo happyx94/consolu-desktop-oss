@@ -41,7 +41,7 @@ class PromptMarks {
      * An armed quiet cd: [typed] = the cd line as typed, [prompts] = how many prompts were known then; [outStart] /
      * [output] = where the cd's own output started, and whether there was any (null = the shell doesn't mark commands).
      */
-    private class Tidy(val dir: String, val typed: String, val from: Spot, val until: Long, val keep: Pair<Spot, Spot>?, val prompts: Int) {
+    private class Tidy(val dir: String, val typed: String, val from: Spot, val until: Long, val keep: Pair<Spot, Spot>?) {
         var outStart: Spot? = null
         var output: Boolean? = null
     }
@@ -93,7 +93,7 @@ class PromptMarks {
                 // 1.7.0: a command that failed: its prompt gets a red mark on the scrollbar
                 val cp = cmdPrompt; cmdPrompt = null
                 if (cp != null && hit.exit != null && hit.exit != 0) { failed[cp] = hit.exit; rev++ }
-                tidy?.let { t -> t.output = t.outStart?.let { a -> printed(a, at) } }
+                tidy?.let { t -> t.output = t.outStart?.let { a -> try { printed(a, at) } catch (_: Throwable) { true } } }
                 ""
             }
         }
@@ -124,7 +124,7 @@ class PromptMarks {
      */
     @Synchronized fun armTidy(dir: String, typed: String = "cd '$dir'", ms: Long = TIDY_MS, now: Long = System.currentTimeMillis()): Boolean {
         val from = lastReport ?: return false
-        tidy = Tidy(dir, typed.trim(), from, now + ms, lastOutput, prompts.size)
+        tidy = Tidy(dir, typed.trim(), from, now + ms, lastOutput)
         return true
     }
 
@@ -210,7 +210,7 @@ class PromptMarks {
         outStart = move(outStart)
         lastOutput = lastOutput?.let { (a, z) -> move(a)!! to move(z)!! }
         lastReport = move(lastReport)
-        tidy = tidy?.let { t -> Tidy(t.dir, t.typed, move(t.from)!!, t.until, t.keep?.let { (a, z) -> move(a)!! to move(z)!! }, t.prompts).also { n -> n.outStart = move(t.outStart); n.output = t.output } }
+        tidy = tidy?.let { t -> Tidy(t.dir, t.typed, move(t.from)!!, t.until, t.keep?.let { (a, z) -> move(a)!! to move(z)!! }).also { n -> n.outStart = move(t.outStart); n.output = t.output } }
     }
 
     @Synchronized private fun lines(): List<TerminalLine> =

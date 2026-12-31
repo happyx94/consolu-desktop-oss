@@ -233,8 +233,17 @@ class PromptMarksTest {
         t.settle()
         PromptMarks.resizing(t.marks, t.buf, { -100_000 }) { t.term.resize(TermSize(20, 8), com.jediterm.terminal.RequestOrigin.User) }
         val all = t.all()
+        // whatever is left must sit on prompts: no mark moved onto output rows
         for (r in t.promptRows()) assertTrue("$r $all", all[r + t.buf.historyLinesCount].startsWith("\$"))
-        t.marks.lastOutput()?.let { _ -> t.lastOutput()?.let { o -> assertTrue(o, o.isEmpty() || o.startsWith("o")) } }
+        assertTrue(t.promptRows().size <= 13)
+        // and the marks keep working: the prompt after the next command is found, and that command's output
+        // (the prompt that was open during the resize may lose its mark: its row couldn't be followed)
+        cmd("after", "x\r\n"); t.settle()
+        val after = t.all()
+        val rows = t.promptRows()
+        assertTrue("$rows $after", rows.isNotEmpty() && rows.last() + t.buf.historyLinesCount == after.lastIndexOf("\$"))
+        for (r in rows) assertTrue("$r $after", after[r + t.buf.historyLinesCount].startsWith("\$"))
+        assertEquals("x", t.lastOutput())
         f.close()
     }
 

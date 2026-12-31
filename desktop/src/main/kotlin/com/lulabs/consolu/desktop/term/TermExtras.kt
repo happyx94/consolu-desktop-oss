@@ -323,13 +323,13 @@ object PasteText {
     fun normalize(text: String): String = text.replace("\r\n", "\r").replace('\n', '\r')
 
     /**
-     * 1.7.0: a single line followed by line breaks (and spaces) loses them, so a pasted command waits for Enter instead
+     * 1.7.0: a single line with line breaks around it (blank lines before, a line break and spaces after) loses them, so a pasted command waits for Enter instead
      * of running at once. Text of two or more lines, and text with no trailing line break, stays as it is.
      */
     fun dropTrailingBreak(text: String): String {
-        val t = text.trimEnd('\r', '\n', ' ', '\t')
+        val t = text.trimEnd('\r', '\n', ' ', '\t').trimStart('\r', '\n')
         if (t.isEmpty() || '\n' in t || '\r' in t) return text
-        return if (text.substring(t.length).any { it == '\n' || it == '\r' }) t else text
+        return if ('\n' in text || '\r' in text) t else text
     }
 
     fun encode(text: String, bracketed: Boolean): String {

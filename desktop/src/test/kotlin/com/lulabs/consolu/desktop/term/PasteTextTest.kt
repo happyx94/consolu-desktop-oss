@@ -88,6 +88,9 @@ class PasteTextTest {
         // two lines: the paste card / bracketed paste decide, nothing changes here
         assertEquals("a\nb\n", PasteText.dropTrailingBreak("a\nb\n"))
         assertEquals("a\r\nb", PasteText.dropTrailingBreak("a\r\nb"))
+        // blank lines before it (copied from a web page) count as nothing
+        assertEquals("ls", PasteText.dropTrailingBreak("\nls\n"))
+        assertEquals("ls", PasteText.dropTrailingBreak("\r\n\r\nls"))
         // only breaks: left alone
         assertEquals("\n", PasteText.dropTrailingBreak("\n"))
     }
