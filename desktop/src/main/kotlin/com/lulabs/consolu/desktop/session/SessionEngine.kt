@@ -1163,7 +1163,11 @@ class SessionEngine(
         val cur = tab.sftp
         if (cur != null && cur.sessionId == sid && cur.phase != SftpSession.Phase.CLOSED) return cur
         cur?.close()
-        return SftpSession(registry, sid, worker, notifier).also { tab.sftp = it; it.open() }
+        return SftpSession(registry, sid, worker, notifier).also {
+            it.notice = { m -> shell.notify(m) }
+            it.noticeAction = { m, label, action -> shell.notifyAction(m, label, action) }
+            tab.sftp = it; it.open()
+        }
     }
 
     // ------------------------------------------------------------------------------- 0.1.15 bell / notify / drop

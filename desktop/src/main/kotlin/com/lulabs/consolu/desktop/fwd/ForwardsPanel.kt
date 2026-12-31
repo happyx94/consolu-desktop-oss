@@ -102,7 +102,11 @@ fun ForwardsPanel(engine: SessionEngine, tab: Tab) {
     }
     // byte counters move without listener calls: refresh while visible
     LaunchedEffect(sid) { while (true) { delay(1000); tick++ } }
-    val rows = remember(sids, tick, tab.host) { ForwardGlance.shown(panes.flatMap { p -> p.sessionId?.let { s -> engine.forwards.list(s).map { p to it } }.orEmpty() }) }
+    val rows = remember(sids, tick, tab.host) {
+        ForwardGlance.shown(panes.flatMap { p -> p.sessionId?.let { s -> engine.forwards.list(s).map { p to it } }.orEmpty() }) { p, st ->
+            st.state == ForwardState.FAILED && p.sessionId?.let { s -> engine.forwards.failedIn(s, st.spec.id) } != null
+        }
+    }
     val list = rows.filter { it.first === tab }.map { it.second }
     if (com.lulabs.consolu.desktop.ui.common.UiProbe.enabled) androidx.compose.runtime.SideEffect {
         com.lulabs.consolu.desktop.ui.common.UiProbe.texts["fwd-rows"] = rows.joinToString("|") { it.second.spec.id + "=" + it.second.state }
@@ -137,6 +141,8 @@ private fun ForwardRow(engine: SessionEngine, tab: Tab, sid: String, st: Forward
     // 1.13.0: a saved forward that starts on connect and is already on in another tab of this host says so
     val holder = if (st.state == ForwardState.STOPPED && saved) engine.forwards.holder(sid, st.spec.id) else null
     val elsewhere = holder != null
+    // 1.14.0: another tab of this host tried to start it and couldn't: say why here too; the switch tries again from here
+    val failedThere = st.state == ForwardState.FAILED && saved && engine.forwards.failedIn(sid, st.spec.id) != null
     val on = st.state == ForwardState.LISTENING || st.state == ForwardState.STARTING
     val dot = when (st.state) { ForwardState.LISTENING -> Color(0xFF2E9E5B); ForwardState.STARTING -> Color(0xFFE0A100); ForwardState.FAILED -> cs.error; else -> cs.outline }
     Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -147,15 +153,16 @@ private fun ForwardRow(engine: SessionEngine, tab: Tab, sid: String, st: Forward
             if (paneLabel != null) Text(tr("fwd.on_pane", paneLabel), style = MaterialTheme.typography.labelSmall, color = cs.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(forwardLabel(st.spec), style = MaterialTheme.typography.bodySmall, fontFamily = com.lulabs.consolu.desktop.ui.theme.UiFonts.mono, maxLines = 2, overflow = TextOverflow.Ellipsis)
             val extra = buildString {
-                append(if (elsewhere) tr("fwd.state.elsewhere") else forwardStateText(st))
+                append(if (elsewhere) tr("fwd.state.elsewhere") else if (failedThere) tr("fwd.state.failedElsewhere", forwardStateText(st)) else forwardStateText(st))
                 if (st.totalConnections > 0) append(" · ↑ ${human(st.bytesUp)} ↓ ${human(st.bytesDown)}")
                 if (saved) append(" · ").append(tr(if (st.spec.autoStart) "fwd.savedAuto" else "fwd.saved"))
             }
             if (com.lulabs.consolu.desktop.ui.common.UiProbe.enabled) androidx.compose.runtime.SideEffect {
                 com.lulabs.consolu.desktop.ui.common.UiProbe.texts["fwd-extra:" + st.spec.id] = extra
                 com.lulabs.consolu.desktop.ui.common.UiProbe.texts["fwd-switch-enabled:" + st.spec.id] = (!elsewhere).toString()
+                com.lulabs.consolu.desktop.ui.common.UiProbe.texts["fwd-switch-on:" + st.spec.id] = on.toString()
             }
-            Text(extra, style = MaterialTheme.typography.labelSmall, color = if (st.state == ForwardState.FAILED) cs.error else cs.onSurfaceVariant, maxLines = 2)
+            Text(extra, style = MaterialTheme.typography.labelSmall, color = if (st.state == ForwardState.FAILED) cs.error else cs.onSurfaceVariant, maxLines = if (failedThere) 4 else 2)
         }
         Spacer(Modifier.width(8.dp)) // a long address never runs into the switch
         val tk = com.lulabs.consolu.desktop.ui.theme.LocalTokens.current

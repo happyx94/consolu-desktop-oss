@@ -23,7 +23,7 @@ import java.io.File
 import java.util.concurrent.atomic.AtomicLong
 import javax.swing.SwingUtilities
 
-const val APP_VERSION = "1.13.0"
+const val APP_VERSION = "1.14.0"
 
 enum class Nav { SESSIONS, HOSTS, KEYS, SNIPPETS, SETTINGS }
 
@@ -80,6 +80,7 @@ class AppState(val dir: File, val stores: AppStores, val prefs: DesktopPrefsStor
         val shell = object : ShellCallbacks {
             override fun openBrowser(url: String) { Platform.openBrowser(url) }
             override fun notify(message: String) { SwingUtilities.invokeLater { toast(message) } }
+            override fun notifyAction(message: String, actionLabel: String, action: () -> Unit) { SwingUtilities.invokeLater { toast(message, actionLabel, action) } }
             override fun editHost(hostId: String, focus: String) {
                 val f = com.lulabs.consolu.desktop.session.HostFocus.entries.firstOrNull { it.name == focus }
                 SwingUtilities.invokeLater { com.lulabs.consolu.desktop.ui.hosts.openHostEditor(this@AppState, hostId, f) }

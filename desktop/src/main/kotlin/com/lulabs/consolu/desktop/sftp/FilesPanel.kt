@@ -34,6 +34,7 @@ import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.MoreVert
@@ -331,6 +332,7 @@ fun FilesPanel(engine: SessionEngine, tab: Tab) {
                                     onSelect = { selected = e.path; focusList() },
                                     onOpen = { open(e) },
                                     onEdit = { engine.openEditor(tab, e.path) },
+                                    onOpenInApp = { s.openInApp(e) },
                                     onDownload = { download(e) },
                                     onRename = { renaming = e }, onDelete = { deleting = e })
                             }
@@ -583,7 +585,7 @@ private fun shortTime(sec: Long): String {
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalComposeUiApi::class)
 @Composable
-private fun EntryRow(e: RemoteEntry, s: SftpSession, preparing: Boolean = false, selected: Boolean = false, onSelect: () -> Unit = {}, onOpen: () -> Unit, onEdit: () -> Unit, onDownload: () -> Unit, onRename: () -> Unit, onDelete: () -> Unit) {
+private fun EntryRow(e: RemoteEntry, s: SftpSession, preparing: Boolean = false, selected: Boolean = false, onSelect: () -> Unit = {}, onOpen: () -> Unit, onEdit: () -> Unit, onOpenInApp: () -> Unit = {}, onDownload: () -> Unit, onRename: () -> Unit, onDelete: () -> Unit) {
     val t = LocalTokens.current
     val cs = MaterialTheme.colorScheme
     var menu by remember { mutableStateOf(false) }
@@ -627,6 +629,9 @@ private fun EntryRow(e: RemoteEntry, s: SftpSession, preparing: Boolean = false,
             AppMenu(menu, { menu = false }) {
                 if (!e.isDirectoryLike) {
                     DropdownMenuItem({ Text(tr("sftp.edit")) }, leadingIcon = { Icon(Icons.Outlined.Edit, null) }, onClick = { menu = false; onEdit() })
+                    // 1.14.0: in the PC's own program for the type; saving it there sends it back
+                    DropdownMenuItem({ Text(tr("sftp.open_app")) }, leadingIcon = { Icon(Icons.AutoMirrored.Outlined.OpenInNew, null) },
+                        onClick = { menu = false; onOpenInApp() }, modifier = Modifier.probe("file-open-app:" + e.name))
                     DropdownMenuItem({ Text(tr("sftp.download")) }, leadingIcon = { Icon(Icons.Outlined.Download, null) }, onClick = { menu = false; onDownload() })
                 }
                 DropdownMenuItem({ Text(tr("sftp.rename")) }, leadingIcon = { Icon(Icons.Outlined.Description, null) }, onClick = { menu = false; onRename() })

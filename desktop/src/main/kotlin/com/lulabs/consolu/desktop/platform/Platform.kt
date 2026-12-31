@@ -90,6 +90,26 @@ object Platform {
         return openFolder(file.parentFile ?: return false)
     }
 
+    /** 1.14.0: tests catch [openFile] here instead of starting a program. */
+    @Volatile var openFileHook: ((File) -> Boolean)? = null
+
+    /**
+     * 1.14.0: [file] in the program Windows opens that type with. When nothing is set for the type, Windows' own
+     * "How do you want to open this file?" picker. False when neither could be started.
+     */
+    fun openFile(file: File): Boolean {
+        openFileHook?.let { return it(file) }
+        try {
+            if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.OPEN)) { Desktop.getDesktop().open(file); return true }
+        } catch (_: Throwable) { }
+        if (isWindows) try {
+            ProcessBuilder("rundll32.exe", "shell32.dll,OpenAs_RunDLL", file.absolutePath)
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD).start()
+            return true
+        } catch (_: Throwable) { }
+        return false
+    }
+
     fun openFolder(dir: File): Boolean = try {
         if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.OPEN)) { Desktop.getDesktop().open(dir); true } else false
     } catch (_: Throwable) { false }

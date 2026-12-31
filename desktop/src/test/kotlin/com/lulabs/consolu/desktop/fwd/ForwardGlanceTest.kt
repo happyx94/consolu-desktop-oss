@@ -52,4 +52,17 @@ class ForwardGlanceTest {
             assertEquals(":5432 :8080 監聽中 · :3000 失敗", ForwardGlance.text(s))
         } finally { I18n.lang = prev }
     }
+
+    @Test fun aBorrowedFailureIsListedOncePerTab() {
+        // pane 1 tried the shared forward and failed; panes 2 and 3 show that failure (borrowed)
+        val rows = listOf("p1" to st(8080, ForwardState.FAILED), "p2" to st(8080, ForwardState.FAILED), "p3" to st(8080, ForwardState.FAILED))
+        val borrowed = { p: String, _: ForwardStatus -> p != "p1" }
+        assertEquals(listOf("p1"), ForwardGlance.shown(rows, borrowed).map { it.first })
+        // a tab whose panes all borrow it (the pane that tried is in another tab) lists it once, from its first pane
+        assertEquals(listOf("p2"), ForwardGlance.shown(rows.drop(1), borrowed).map { it.first })
+        // negative control: without borrowing, each pane's own failure stays (two different tries)
+        assertEquals(3, ForwardGlance.shown(rows).size)
+        // the badge still shows ! for a tab that only borrows it
+        assertEquals("!", ForwardGlance.of(rows.drop(1).map { it.second }).badge)
+    }
 }

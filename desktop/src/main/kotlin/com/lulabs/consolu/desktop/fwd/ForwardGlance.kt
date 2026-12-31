@@ -33,7 +33,12 @@ object ForwardGlance {
      * 1.13.0: the panel's rows for a split tab without the duplicates: a saved forward that is on in one pane is listed
      * once, not again as off (or as failed on its port) in each sibling pane of the same host.
      */
-    fun <P> shown(rows: List<Pair<P, ForwardStatus>>): List<Pair<P, ForwardStatus>> {
+    fun <P> shown(all: List<Pair<P, ForwardStatus>>, borrowed: (P, ForwardStatus) -> Boolean = { _, _ -> false }): List<Pair<P, ForwardStatus>> {
+        // 1.14.0: a pane that shows another pane's failed try of a shared forward ([borrowed]) is left out when the tab
+        // already lists that forward from another pane (the one that tried, or the first of several that show it)
+        val seen = HashSet<String>()
+        val own = all.filter { (p, st) -> !borrowed(p, st) }.map { it.second.spec.id }.toSet()
+        val rows = all.filter { (p, st) -> !borrowed(p, st) || (st.spec.id !in own && seen.add(st.spec.id)) }
         val on = rows.filter { it.second.state == ForwardState.LISTENING || it.second.state == ForwardState.STARTING }.map { it.second.spec.id }.toSet()
         return rows.filter { (_, st) ->
             st.spec.id !in on || st.state == ForwardState.LISTENING || st.state == ForwardState.STARTING ||

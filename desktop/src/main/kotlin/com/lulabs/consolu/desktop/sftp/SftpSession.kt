@@ -443,11 +443,120 @@ class SftpSession(
         enqueue(t) { done?.let { cb -> post { cb(t.status == Status.DONE) } } }
     }
 
+    // ---------------------------------------------------------------------------------------------------- 1.14.0
+    // Open in default app: the file is downloaded to its own temp folder and opened in its Windows program; a save there
+    // (the file's size or time changed and then stayed put for a tick) sends it back over the same path, as a normal
+    // upload row. If the file changed on the server since it was fetched, nothing is overwritten: a notice offers
+    // "Upload anyway". Watching ends with this SFTP session (tab closed, disconnected).
+
+    /** One remote file open in its program. */
+    class OpenedFile internal constructor(val remote: String, val local: File) {
+        @Volatile internal var base: OpenInApp.Stamp? = OpenInApp.Stamp.of(local)   // as last fetched or sent
+        @Volatile internal var seen: OpenInApp.Stamp? = base                         // the last tick's look
+        @Volatile internal var remoteFp: com.lulabs.consolu.core.sftp.ResumePlan.Fingerprint? = null
+        @Volatile internal var sending = false
+        val name: String get() = SftpPaths.name(remote)
+    }
+
+    /** Short notices (the app's snackbar); set by the engine. */
+    var notice: (String) -> Unit = {}
+    /** A notice with one action button; set by the engine. */
+    var noticeAction: (message: String, label: String, action: () -> Unit) -> Unit = { m, _, _ -> notice(m) }
+    private val opened = java.util.concurrent.CopyOnWriteArrayList<OpenedFile>()
+    private var watch: java.util.concurrent.ScheduledFuture<*>? = null
+
+    /** Files open in their programs right now. */
+    fun openedFiles(): List<OpenedFile> = opened.toList()
+
+    /** Opens [e] in its Windows program (fetching it first); a save there uploads it back. UI thread. */
+    fun openInApp(e: RemoteEntry) {
+        if (OpenInApp.runsWhenOpened(e.name)) { notice(tr("sftp.open_app.runs", e.name)); return }
+        // already open: show it again (the copy there may hold edits that aren't sent yet)
+        opened.firstOrNull { it.remote == e.path && it.local.isFile }?.let { o ->
+            if (!com.lulabs.consolu.desktop.platform.Platform.openFile(o.local)) notice(tr("sftp.open_app.no_app", e.name))
+            return
+        }
+        val dest = File(OpenInApp.newFolder(), LocalNames.safe(e.name))
+        download(e, dest) { ok ->
+            if (!ok || closed) return@download
+            dest.deleteOnExit()
+            val o = OpenedFile(e.path, dest)
+            worker.execute {
+                o.remoteFp = remoteFingerprint(o.remote)
+                if (closed) return@execute
+                opened.add(o)
+                startWatch()
+                post {
+                    if (com.lulabs.consolu.desktop.platform.Platform.openFile(dest)) notice(tr("sftp.open_app.opened", o.name))
+                    else notice(tr("sftp.open_app.no_app", o.name))
+                }
+            }
+        }
+    }
+
+    private fun remoteFingerprint(path: String): com.lulabs.consolu.core.sftp.ResumePlan.Fingerprint? = try {
+        fs?.stat(path)?.let { com.lulabs.consolu.core.sftp.ResumePlan.Fingerprint(it.size, it.mtimeSec) }
+    } catch (_: Exception) { null }
+
+    @Synchronized private fun startWatch() {
+        if (watch != null || closed) return
+        watch = OpenInApp.ticker.scheduleWithFixedDelay({ try { tick() } catch (_: Throwable) { } },
+            OpenInApp.TICK_MS, OpenInApp.TICK_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
+    }
+
+    private fun tick() {
+        if (closed) return
+        for (o in opened) {
+            if (o.sending) continue
+            val now = OpenInApp.Stamp.of(o.local)
+            val seen = o.seen
+            o.seen = now
+            val base = o.base ?: continue
+            if (now != null && OpenInApp.saveDone(base, seen, now)) sendBack(o, now, force = false)
+        }
+    }
+
+    /** Sends [o] back to its path (a REPLACE upload row), unless the server's copy changed since it was fetched. */
+    private fun sendBack(o: OpenedFile, now: OpenInApp.Stamp, force: Boolean) {
+        o.sending = true
+        worker.execute {
+            val f = fs
+            if (f == null || !f.isOpen || closed) { o.sending = false; return@execute } // tried again on the next tick
+            val cur = remoteFingerprint(o.remote)
+            if (!force && o.remoteFp != null && cur != o.remoteFp) {
+                o.base = now; o.sending = false                       // asked once per save, not every second
+                post {
+                    noticeAction(tr("sftp.open_app.changed", o.name), tr("sftp.open_app.upload_anyway")) {
+                        OpenInApp.Stamp.of(o.local)?.let { st -> if (!o.sending && !closed) sendBack(o, st, force = true) }
+                    }
+                }
+                return@execute
+            }
+            o.base = now
+            val t = Transfer(transferNo.incrementAndGet(), o.name, Dir.UP, o.local.length())
+                .also { it.local = o.local; it.remote = o.remote; it.policy = ConflictPolicy.REPLACE }
+            post { transfers.add(0, t); TaskbarProgress.kick() }
+            enqueue(t) {
+                post {   // the final status is posted before this runs
+                    if (t.status != Status.DONE) { o.sending = false; notice(tr("sftp.open_app.failed", o.name, t.error ?: tr("sftp.err.generic"))); return@post }
+                    worker.execute {
+                        o.remoteFp = remoteFingerprint(o.remote)
+                        o.sending = false
+                        post { notice(tr("sftp.open_app.sent", o.name)) }
+                        try { val list = listSorted(cwd); post { entries = list } } catch (_: Exception) { }
+                    }
+                }
+            }
+        }
+    }
+
     /** Clears done / failed / cancelled rows; a kept partial (Resume) and waiting transfers stay. */
     fun clearFinished() { transfers.removeAll { it.finished && it.status != Status.KEPT } }
 
     fun close() {
         closed = true
+        synchronized(this) { watch?.cancel(false); watch = null }
+        opened.clear()
         queue.clear()
         for (t in transfers) t.cancel.cancel()
         // downloads waiting for the connection won't resume once the tab is gone: don't leave their local part behind

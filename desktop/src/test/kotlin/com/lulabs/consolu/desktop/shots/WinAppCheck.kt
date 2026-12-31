@@ -1341,6 +1341,7 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     closedTabsFreedCheck(app, engine, lab)
     panesAndForwardsCheck(app, engine, lab, w, out, echoPort)
     batch113Check(app, engine, lab, w, out, echoPort)
+    batch114Check(app, engine, lab, w, out, echoPort, dir)
     setClip("")
 }
 
@@ -1597,6 +1598,157 @@ private fun batch113Check(app: AppState, engine: SessionEngine, lab: Host, w: ja
     } finally {
         sw { engine.stores.hosts.removeAll(many.map { it.id }) }
         setClip("")
+    }
+}
+
+/**
+ * 1.14.0: a shared start-on-connect forward whose start fails (the port is taken by another program while the first pane
+ * starts it and a split pane + a second tab join) shows why in every pane and tab of the host, the badge turns red, and
+ * the switch in the second tab takes it over once the port is free. Then Open in default app on a remote file: it opens,
+ * a save uploads it back, a change on the server in between asks first (Upload anyway), and a script is never opened.
+ */
+private fun batch114Check(app: AppState, engine: SessionEngine, lab: Host, w: java.awt.Window, out: File, echoPort: Int, dir: File) {
+    val tr = { k: String -> com.lulabs.consolu.desktop.i18n.tr(k) }
+    val saved = engine.stores.hosts.get(lab.id)!!
+    val busy = ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))
+    val bind = busy.localPort
+    val auto = ForwardSpec(id = newId(), kind = ForwardKind.LOCAL, bindPort = bind, destHost = "127.0.0.1", destPort = echoPort, label = "retry", autoStart = true)
+    sw { engine.stores.hosts.save(saved.copy(forwards = listOf(auto))) }
+    fun echoes(): Boolean = try {
+        Socket("127.0.0.1", bind).use { s -> s.soTimeout = 3_000; s.getOutputStream().write("ping\n".toByteArray()); s.getOutputStream().flush()
+            val b = ByteArray(5); var n = 0; while (n < 5) { val r = s.getInputStream().read(b, n, 5 - n); if (r < 0) break; n += r }; String(b) == "ping\n" }
+    } catch (_: Exception) { false }
+    val gate = java.util.concurrent.CountDownLatch(1); val entered = java.util.concurrent.CountDownLatch(1)
+    // the first pane's start waits here until the split pane and the second tab have joined (as when tabs reopen at start)
+    engine.forwards.beforeBindForTests = { spec -> if (spec.id == auto.id) { entered.countDown(); gate.await(60, java.util.concurrent.TimeUnit.SECONDS) } }
+    try {
+        sw { app.connect(engine.stores.hosts.get(lab.id)!!); app.nav = Nav.SESSIONS }
+        val p1 = engine.tabObjects.firstOrNull { it.host.id == lab.id }
+        ck("fwd retry: tab connects", waitUntil(40_000) { live(p1) })
+        ck("fwd retry: its start-on-connect forward is starting", waitUntil(8_000) { entered.count == 0L })
+        var p2: Tab? = null
+        sw { p2 = engine.split(p1!!.id, com.lulabs.consolu.desktop.session.SplitDir.RIGHT) }
+        ck("fwd retry: split pane connects", waitUntil(40_000) { live(p2) })
+        var d: Tab? = null
+        sw { d = engine.duplicate(p2!!.id) }
+        ck("fwd retry: a second tab of the host connects", waitUntil(40_000) { live(d) })
+        ck("fwd retry: both leave the start to the first pane", waitUntil(5_000) {
+            engine.forwards.holder(p2!!.sessionId!!, auto.id) == p1!!.sessionId && engine.forwards.holder(d!!.sessionId!!, auto.id) == p1.sessionId })
+        engine.forwards.beforeBindForTests = null
+        gate.countDown()
+        ck("fwd retry: the first pane's start fails (port taken)", waitUntil(8_000) {
+            engine.forwards.list(p1!!.sessionId!!).any { it.spec.id == auto.id && it.state == ForwardState.FAILED && it.errorCode == com.lulabs.consolu.core.fwd.ForwardErrors.PORT_IN_USE } })
+        val v2 = engine.forwards.list(p2!!.sessionId!!).firstOrNull { it.spec.id == auto.id }
+        ck("fwd retry: the split pane shows the failure, not Stopped (${v2?.state} ${v2?.errorCode})", v2?.state == ForwardState.FAILED && v2.errorCode == com.lulabs.consolu.core.fwd.ForwardErrors.PORT_IN_USE)
+        // the split tab: one row (the pane that tried), badge !
+        sw { engine.activate(p1!!.id) }
+        ck("fwd retry: the split tab's badge is ! (${UiProbe.texts["fwd-button-badge"]})", waitUntil(4_000) { UiProbe.texts["fwd-button-badge"] == "!" })
+        UiProbe.texts.remove("fwd-rows")
+        clickUntil(w, "fwd-button") { UiProbe.texts["fwd-rows"] != null }
+        ck("fwd retry: the split tab lists it once, as failed (${UiProbe.texts["fwd-rows"]})", waitUntil(3_000) { UiProbe.texts["fwd-rows"] == "${auto.id}=FAILED" })
+        ck("fwd retry: … with the port in use as the reason (${UiProbe.texts["fwd-extra:" + auto.id]})",
+            waitUntil(3_000) { UiProbe.texts["fwd-extra:" + auto.id]?.startsWith(com.lulabs.consolu.desktop.i18n.tr("fwd.err.portInUse", bind)) == true })
+        // the second tab: says why too, badge !, its switch is free to try again
+        UiProbe.texts.remove("fwd-extra:" + auto.id); UiProbe.texts.remove("fwd-button-badge")
+        sw { engine.activate(d!!.id) }
+        ck("fwd retry: the second tab's badge is ! too (${UiProbe.texts["fwd-button-badge"]})", waitUntil(4_000) { UiProbe.texts["fwd-button-badge"] == "!" })
+        if (!waitUntil(2_000) { UiProbe.texts["fwd-extra:" + auto.id] != null }) clickUntil(w, "fwd-button") { UiProbe.texts["fwd-extra:" + auto.id] != null }
+        val want = com.lulabs.consolu.desktop.i18n.tr("fwd.state.failedElsewhere", com.lulabs.consolu.desktop.i18n.tr("fwd.err.portInUse", bind))
+        ck("fwd retry: the second tab says the other tab couldn't start it, and why (${UiProbe.texts["fwd-extra:" + auto.id]})",
+            waitUntil(4_000) { UiProbe.texts["fwd-extra:" + auto.id]?.startsWith(want) == true })
+        ck("negative control: … not plain Stopped", UiProbe.texts["fwd-extra:" + auto.id]?.startsWith(tr("fwd.state.stopped")) == false)
+        ck("fwd retry: … its switch is off and can be flipped", UiProbe.texts["fwd-switch-enabled:" + auto.id] == "true" && UiProbe.texts["fwd-switch-on:" + auto.id] == "false")
+        ck("fwd retry: … and the switch is inside the window", inside(w, "fwd-switch:" + auto.id))
+        shot(w, File(out, "57-forward-failed-elsewhere.png"), 300)
+        // the other program lets go of the port: the switch in the second tab takes the forward over
+        busy.close()
+        clickUntil(w, "fwd-switch:" + auto.id, 4_000) { engine.forwards.list(d!!.sessionId!!).any { it.spec.id == auto.id && it.state == ForwardState.LISTENING } }
+        ck("fwd retry: switched on in the second tab, it listens there", waitUntil(8_000) {
+            engine.forwards.list(d!!.sessionId!!).any { it.spec.id == auto.id && it.state == ForwardState.LISTENING } })
+        ck("fwd retry: … the port answers", waitUntil(4_000) { echoes() })
+        ck("fwd retry: … and the second tab's badge says 1", waitUntil(4_000) { UiProbe.texts["fwd-button-badge"] == "1" })
+        UiProbe.texts.remove("fwd-button-badge"); UiProbe.texts.remove("fwd-rows")
+        sw { engine.activate(p1!!.id) }
+        ck("fwd retry: the split tab drops the ! once it's on elsewhere (${UiProbe.texts["fwd-button-badge"]})", waitUntil(4_000) { UiProbe.texts["fwd-button-badge"] == "" })
+        if (!waitUntil(2_000) { UiProbe.texts["fwd-rows"] != null }) clickUntil(w, "fwd-button") { UiProbe.texts["fwd-rows"] != null }
+        ck("fwd retry: … no failed row left (${UiProbe.texts["fwd-rows"]})", waitUntil(3_000) { UiProbe.texts["fwd-rows"]?.contains("FAILED") == false })
+        ck("fwd retry: … and the first pane says it's on in another tab (${UiProbe.texts["fwd-extra:" + auto.id]})",
+            waitUntil(3_000) { UiProbe.texts["fwd-extra:" + auto.id]?.startsWith(tr("fwd.state.elsewhere")) == true })
+        sw { app.setLanguage("zh_TW") }
+        ck("[zh_TW] failed-elsewhere reads as written (${com.lulabs.consolu.desktop.i18n.tr("fwd.state.failedElsewhere", "X")})",
+            com.lulabs.consolu.desktop.i18n.tr("fwd.state.failedElsewhere", "X") == "這台主機的另一個分頁無法啟動：X打開開關即可在這裡重試。" &&
+                tr("wn.fwdretry") == "共用的轉送失敗時會說明原因" && tr("wn.openapp") == "用自己的程式開啟遠端檔案")
+        sw { app.setLanguage("en") }
+        sw { engine.closeTabs(engine.tabObjects.map { it.id }) }
+        waitUntil(5_000) { engine.tabObjects.isEmpty() }
+        ck("fwd retry: with every tab closed the port is free", waitUntil(5_000) { try { ServerSocket(bind, 1, java.net.InetAddress.getByName("127.0.0.1")).close(); true } catch (_: Exception) { false } })
+    } finally {
+        engine.forwards.beforeBindForTests = null
+        gate.countDown()
+        try { busy.close() } catch (_: Exception) { }
+        sw { engine.stores.hosts.save(engine.stores.hosts.get(lab.id)!!.copy(forwards = saved.forwards)) }
+    }
+
+    // ---- Open in default app
+    val root = File(dir, "sftp-root")
+    val remote = File(root, "oa/notes.txt").apply { parentFile.mkdirs(); writeText("v1\n") }
+    File(root, "oa/run.bat").writeText("echo hi\r\n")
+    val opened = java.util.concurrent.atomic.AtomicReference<File?>(null)
+    com.lulabs.consolu.desktop.platform.Platform.openFileHook = { f -> opened.set(f); true }
+    try {
+        sw { app.connect(lab); app.nav = Nav.SESSIONS }
+        val t = engine.tabObjects.firstOrNull { it.host.id == lab.id }
+        ck("open in app: tab connects", waitUntil(40_000) { live(t) })
+        sw { engine.activate(t!!.id); if (t.panel.name != "FILES") engine.toggleFiles() }
+        ck("open in app: Files opens", waitUntil(10_000) { UiProbe.texts["files-cwd"].orEmpty().isNotEmpty() })
+        Thread.sleep(500)
+        sw { t!!.sftp!!.cd("/oa") }
+        ck("open in app: the folder lists the file", waitUntil(6_000) { UiProbe.texts["files-cwd"] == "/oa" && UiProbe.rects["file-menu:notes.txt"] != null })
+        Thread.sleep(400)
+        sw { app.toast("") }
+        clickUntil(w, "file-menu:notes.txt") { UiProbe.rects["file-open-app:notes.txt"] != null }
+        ck("open in app: the file's menu offers Open in default app", UiProbe.rects["file-open-app:notes.txt"] != null && inside(w, "file-open-app:notes.txt"))
+        shot(w, File(out, "58-open-in-app-menu.png"), 200)
+        // one click: the menu item's probe outlives the closed menu, so clickUntil would click again on what's under it
+        click(w, "file-open-app:notes.txt")
+        ck("open in app: Windows is asked to open the fetched copy (${opened.get()})", waitUntil(10_000) { opened.get()?.name == "notes.txt" })
+        val local = opened.get()
+        ck("open in app: … holding the server's text", local != null && local.readText() == "v1\n")
+        ck("open in app: … and it says a save goes back (${app.snack})", waitUntil(3_000) { app.snack == com.lulabs.consolu.desktop.i18n.tr("sftp.open_app.opened", "notes.txt") })
+        if (local != null) {
+            // saved in the other program: it goes back to the server by itself
+            local.writeText("v2 edited\n"); local.setLastModified(System.currentTimeMillis() + 2_000)
+            ck("open in app: a save there uploads it (${remote.readText().trim()})", waitUntil(12_000) { remote.readText() == "v2 edited\n" })
+            ck("open in app: … and it says so (${app.snack})", waitUntil(4_000) { app.snack == com.lulabs.consolu.desktop.i18n.tr("sftp.open_app.sent", "notes.txt") })
+            shot(w, File(out, "59-open-in-app-sent.png"), 200)
+            // the server's copy changes meanwhile: the next save asks first
+            Thread.sleep(1_500)
+            remote.writeText("changed on the server\n"); remote.setLastModified(System.currentTimeMillis() + 5_000)
+            local.writeText("v3\n"); local.setLastModified(System.currentTimeMillis() + 8_000)
+            ck("open in app: a server-side change stops the upload and asks (${app.snack})", waitUntil(12_000) { app.snack == com.lulabs.consolu.desktop.i18n.tr("sftp.open_app.changed", "notes.txt") })
+            ck("open in app: … offering Upload anyway (${app.snackActionLabel})", app.snackActionLabel == tr("sftp.open_app.upload_anyway"))
+            Thread.sleep(1_500)
+            ck("negative control: … the server's copy is untouched", remote.readText() == "changed on the server\n")
+            shot(w, File(out, "60-open-in-app-changed.png"), 200)
+            sw { app.snackClicked() }
+            ck("open in app: Upload anyway sends it (${remote.readText().trim()})", waitUntil(12_000) { remote.readText() == "v3\n" })
+        }
+        // a script from the server is never opened on the PC
+        opened.set(null); sw { app.toast("") }
+        clickUntil(w, "file-menu:run.bat") { UiProbe.rects["file-open-app:run.bat"] != null }
+        click(w, "file-open-app:run.bat")
+        ck("open in app: a .bat says it isn't opened (${app.snack})", waitUntil(4_000) { app.snack == com.lulabs.consolu.desktop.i18n.tr("sftp.open_app.runs", "run.bat") })
+        Thread.sleep(800)
+        ck("negative control: … and nothing was opened", opened.get() == null)
+        sw { app.setLanguage("zh_TW") }
+        ck("[zh_TW] Open in default app reads as written (${tr("sftp.open_app")})", tr("sftp.open_app") == "用預設程式開啟" &&
+            tr("sftp.open_app.upload_anyway") == "仍要上傳" && com.lulabs.consolu.desktop.i18n.tr("sftp.open_app.sent", "a.txt") == "已上傳 a.txt")
+        sw { app.setLanguage("en"); app.toast("") }
+        sw { engine.closeTabs(engine.tabObjects.map { it.id }) }
+        waitUntil(5_000) { engine.tabObjects.isEmpty() }
+        local?.parentFile?.deleteRecursively()
+    } finally {
+        com.lulabs.consolu.desktop.platform.Platform.openFileHook = null
     }
 }
 
