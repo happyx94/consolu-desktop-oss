@@ -1049,7 +1049,9 @@ class SessionEngine(
         if (!waiting && (st == TabState.CONNECTED || st == TabState.CONNECTING || tab.pending)) { tab.lastEnterAt = nowMs; return false }
         val card = if (waiting) null else cardFor(this, tab)
         val primary = if (waiting) FixAction.RECONNECT else card?.primary
-        return when (DeadEnter.decide(primary, card?.reconnect == true, nowMs - tab.lastEnterAt)) {
+        // 1.10.0: the grace also follows a line end sent any other way (a pasted or snippet `exit`, Shift+Enter)
+        val lastLive = maxOf(tab.lastEnterAt, tab.connector?.lastLineEndAt ?: Long.MIN_VALUE / 2)
+        return when (DeadEnter.decide(primary, card?.reconnect == true, nowMs - lastLive)) {
             DeadEnter.Outcome.PASS -> false
             DeadEnter.Outcome.SWALLOW -> true
             DeadEnter.Outcome.RECONNECT -> { tab.lastEnterAt = nowMs; reconnect(tab.id); true }

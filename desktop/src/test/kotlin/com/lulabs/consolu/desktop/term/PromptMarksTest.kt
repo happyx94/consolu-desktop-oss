@@ -490,7 +490,8 @@ class PromptMarksTest {
      * [shell] reads [rc] (the Settings → Terminal lines plus a prompt), then Consolu's quiet cd runs exactly as in the
      * app: wait for the report + a quiet prompt, arm, type the cd and Run on connect.
      */
-    private fun realShell(shell: String, rcBody: String, args: (File) -> List<String>, env: Map<String, String> = emptyMap()) {
+    private fun realShell(shell: String, rcBody: String, args: (File) -> List<String>, env: Map<String, String> = emptyMap(),
+                          promptShown: (List<String>, File) -> Boolean = { s, home -> s.any { it.contains(home.name) || it.contains("~") } }) {
         val sh = exe(shell) ?: return
         val script = exe("script") ?: return
         val dir = File(System.getProperty("java.io.tmpdir"), "consolu-marks-" + System.nanoTime()).apply { mkdirs() }
@@ -502,7 +503,7 @@ class PromptMarksTest {
             val f = ShellFeed(listOf(script.path, "-qfec", args(rc).joinToString(" ") { "'$it'" }.let { "${sh.path} $it" }, "/dev/null"),
                 mapOf("HOME" to home.path, "TERM" to "xterm-256color", "ZDOTDIR" to home.path, "HISTFILE" to File(home, "hist").path) + env)
             val t = Term(80, 24, f)
-            assertTrue("prompt: ${t.screen()}", waitFor(10_000) { t.screen().any { it.contains("keep-me") } && t.screen().any { it.contains(home.name) || it.contains("~") } })
+            assertTrue("prompt: ${t.screen()}", waitFor(10_000) { t.screen().any { it.contains("keep-me") } && promptShown(t.screen(), home) })
             Thread.sleep(600)
             assertTrue(t.marks.armTidy(target.path))
             f.write(" cd '${target.path}'\recho started-here\r")
@@ -534,6 +535,19 @@ class PromptMarksTest {
     /** bash has no transient prompt; PS0 (printed after Enter) redrawing the finished prompt shorter does the same. */
     @Test fun realBashShorterRedraw() = realShell("bash", twoLineBash + "PS0='\\e[3A\\r\\e[J> ran\\n'\"\${PS0-}\"\n",
         { rc -> listOf("--noprofile", "--rcfile", rc.path, "-i") })
+
+    /**
+     * 1.10.0: a real starship prompt (blank line, folder line, then ❯), with Consolu's bash lines before starship's own
+     * init, the order its docs give. Runs where a starship binary is on PATH or in CONSOLU_STARSHIP (a folder); skipped
+     * otherwise, so CI doesn't download anything.
+     */
+    @Test fun realBashStarship() {
+        val dirs = listOfNotNull(System.getenv("CONSOLU_STARSHIP")) + System.getenv("PATH").orEmpty().split(File.pathSeparator)
+        val star = dirs.filter { it.isNotEmpty() }.map { File(it, "starship") }.firstOrNull { it.canExecute() } ?: return
+        realShell("bash", "eval \"\$('${star.path}' init bash)\"\n", { rc -> listOf("--noprofile", "--rcfile", rc.path, "-i") },
+            env = mapOf("STARSHIP_CONFIG" to "/nonexistent/starship.toml", "STARSHIP_LOG" to "error"),
+            promptShown = { s, _ -> s.any { it.trimStart().startsWith("❯") } })
+    }
 
     // (NO_GLOBAL_RCS: the system-wide zshrc of the distribution stays out of it; only the lines above count)
     @Test fun realZshTwoLinePrompt() = realShell("zsh", twoLineZsh, { _ -> listOf("-o", "NO_GLOBAL_RCS", "-i") })

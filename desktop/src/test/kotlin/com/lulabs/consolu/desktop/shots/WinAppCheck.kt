@@ -923,6 +923,7 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     Thread.sleep(300)
     sw { oc!!.terminal!!.focus() }; Thread.sleep(300)
     val barsBefore = com.lulabs.consolu.desktop.platform.TaskbarProgress.barsShown
+    val holdsBefore = com.lulabs.consolu.desktop.platform.KeepAwake.holds
     chord(KeyEvent.VK_CONTROL, KeyEvent.VK_V)
     ck("paste files: the Files panel opens for the upload", waitUntil(5_000) { oc?.panel?.name == "FILES" })
     val landed = File(File(dir, "sftp-root"), "paste-up.txt")
@@ -935,6 +936,13 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
             com.lulabs.consolu.desktop.platform.TaskbarProgress.barsDrawn > 0)
     ck("taskbar: … and took it down when done (${com.lulabs.consolu.desktop.platform.TaskbarProgress.last})",
         waitUntil(4_000) { com.lulabs.consolu.desktop.platform.TaskbarProgress.last.mode == com.lulabs.consolu.desktop.platform.TaskbarProgress.Mode.OFF })
+    // 1.10.0: while it moved the PC was kept awake, and let go after
+    val ka = com.lulabs.consolu.desktop.platform.KeepAwake
+    ck("keep awake: the upload held the PC awake (${ka.holds} vs $holdsBefore)", ka.holds > holdsBefore)
+    ck("keep awake: … and let go when done", waitUntil(4_000) { !ka.held })
+    if (System.getProperty("os.name").lowercase().contains("win"))
+        // the release call answers with the state it replaced: the system-required bit proves the hold was in place
+        ck("keep awake: Windows had the hold in place (answer ${Integer.toHexString(ka.lastAnswer)})", ka.lastAnswer != 0 && ka.lastAnswer != -1 && (ka.lastAnswer and 1) != 0)
     ck("paste files: nothing typed into the shell", !screenOf(oc).contains("paste-up"))
     shot(w, File(out, "18-paste-files.png"), 500)
     // a folder asks first; Cancel uploads nothing
@@ -1187,7 +1195,10 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     shot(w, File(out, "25-scroll-marks.png"), 300)
     // 1.8.0: an idle pane asks for no scrollbar repaints (and the counter does move when there is something new)
     fun repaints(t: Tab?): Int = sw2 { t!!.terminal!!.tickRepaintsForTest }
-    ck("repaints: new commands repainted the scrollbar (${repaints(m1) - beforeFalse})", repaints(m1) > beforeFalse)
+    // 1.10.0: the timer repaints only when the marks are out of date; on a busy machine the scrollbar's own repaint (the
+    // output moved it) can paint the new marks first, and the timer then rightly has nothing to do. What counts is that
+    // the new marks are on the scrollbar, by either route.
+    ck("repaints: the new commands' marks reached the scrollbar (timer ${repaints(m1) - beforeFalse}, painted ${ticks.size}/$wantTicks)", repaints(m1) > beforeFalse || gotTicks)
     Thread.sleep(600)
     val idle0 = repaints(m1); Thread.sleep(1_500); val idle1 = repaints(m1)
     ck("idle: no scrollbar repaints while nothing happens (${idle1 - idle0} in 1.5 s)", idle1 - idle0 == 0)
@@ -1286,6 +1297,7 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     waitUntil(5_000) { engine.tabObjects.isEmpty() }
     enterReconnectCheck(app, engine, lab, w, out)
     goToFolderCheck(app, engine, lab, w, out, dir)
+    closedTabsFreedCheck(app, engine, lab)
     setClip("")
 }
 
@@ -1340,6 +1352,33 @@ private fun enterReconnectCheck(app: AppState, engine: SessionEngine, lab: Host,
     chord(KeyEvent.VK_ENTER)
     ck("[zh_TW] enter reconnect: a later Enter connects it again", waitUntil(40_000) { live(e1) && shellsStarted.get() > shells })
     sw { app.setLanguage("en") }
+    // 1.10.0: the grace also follows an exit sent without the plain Enter key: Shift+Enter, and a pasted line that runs
+    fun endedWithoutRedial(label: String, prep: () -> Unit, send: () -> Unit) {
+        sw { e1.terminal!!.focus() }; waitUntil(4_000) { focusedTerminal(engine) === e1 }
+        Thread.sleep(1_200)
+        prep(); Thread.sleep(300)
+        val before = shellsStarted.get()
+        val t0 = System.nanoTime()
+        send()
+        val ended = waitUntil(5_000) { e1.state == TabState.DISCONNECTED }
+        val ms = (System.nanoTime() - t0) / 1_000_000
+        ck("enter reconnect: exit by $label ends the shell", ended)
+        if (ms < 850) {
+            chord(KeyEvent.VK_ENTER)   // a nervous Enter inside the second
+            Thread.sleep(1_500)
+            ck("negative control: the Enter right after exit by $label didn't reconnect (${ms} ms)", e1.state == TabState.DISCONNECTED && shellsStarted.get() == before)
+        } else note("enter reconnect: exit by $label took ${ms} ms to end, too slow to test the grace", false)
+        Thread.sleep(1_100)
+        sw { e1.terminal!!.focus() }; waitUntil(4_000) { focusedTerminal(engine) === e1 }
+        chord(KeyEvent.VK_ENTER)
+        ck("enter reconnect: after $label a later Enter connects it again", waitUntil(40_000) { live(e1) && shellsStarted.get() > before })
+    }
+    endedWithoutRedial("Shift+Enter", { typeKeys("exit") }) { chord(KeyEvent.VK_SHIFT, KeyEvent.VK_ENTER) }
+    sw { com.lulabs.consolu.desktop.term.TerminalPrefs.get().update { it.copy(pasteRunsLine = true) } }
+    setClip("exit\n")
+    endedWithoutRedial("a pasted line", { }) { chord(KeyEvent.VK_CONTROL, KeyEvent.VK_V) }
+    sw { com.lulabs.consolu.desktop.term.TerminalPrefs.get().update { it.copy(pasteRunsLine = false) } }
+    setClip("")
     sw { engine.closeTabs(engine.tabObjects.map { it.id }) }
     waitUntil(5_000) { engine.tabObjects.isEmpty() }
 }
@@ -1430,8 +1469,72 @@ private fun goToFolderCheck(app: AppState, engine: SessionEngine, lab: Host, w: 
     ck("[zh_TW] go to folder: typing after the palette lands in the field (${cwd()})", waitUntil(5_000) { cwd() == "/gt/var/log" })
     shot(w, File(out, "45-goto-palette-zh.png"), 300)
     sw { app.setLanguage("en") }
+    // 1.10.0: alt-tab away while typing a path keeps the field and the text; back in the window, typing carries on
+    Thread.sleep(500)
+    click(w, "files-path")
+    ck("go to folder: the path is a field again", waitUntil(3_000) { open() })
+    typeKeys("/gt/et")
+    val win = System.getProperty("os.name").lowercase().contains("win")
+    val other = sw2 { javax.swing.JFrame("Another app").apply { setBounds(w.x + 60, w.y + 60, 320, 200); isVisible = true; toFront(); requestFocus() } }
+    val away = waitUntil(5_000) { !w.isActive }
+    if (win) ck("go to folder: another window takes the focus", away) else note("go to folder: another window took the focus (Xvfb may not switch)", away)
+    if (away) {
+        Thread.sleep(800)
+        ck("go to folder: the field and its text stay while away (${UiProbe.texts["files-goto"]})", open() && UiProbe.texts["files-goto"] == "/gt/et")
+    }
+    sw { other.dispose() }
+    sw { (w as? java.awt.Frame)?.toFront(); w.toFront(); w.requestFocus() }
+    ck("go to folder: back in the window", waitUntil(5_000) { w.isActive })
+    Thread.sleep(600)
+    typeKeys("c\n")
+    ck("go to folder: typing goes on where it was (${cwd()})", waitUntil(5_000) { cwd() == "/gt/etc" && !open() })
+    // negative control: a click elsewhere in the window still puts the path back
+    click(w, "files-path")
+    waitUntil(3_000) { open() }
+    typeKeys("/gt/var")
+    sw { g!!.terminal!!.focus() }
+    ck("negative control: focus moving inside the window puts the path back", waitUntil(3_000) { !open() })
+    Thread.sleep(500)
+    ck("negative control: … and goes nowhere (${cwd()})", cwd() == "/gt/etc")
     sw { engine.closeTabs(engine.tabObjects.map { it.id }) }
     waitUntil(5_000) { engine.tabObjects.isEmpty() }
+}
+
+/**
+ * 1.10.0: a day of opening and closing tabs doesn't pile up memory. Eight tabs with a page of output each are opened
+ * and closed (the way the tab's close button does it, so they're remembered for Reopen); afterwards nothing may still
+ * hold a closed tab, its terminal view or its connection.
+ */
+private fun closedTabsFreedCheck(app: AppState, engine: SessionEngine, lab: Host) {
+    val refs = ArrayList<java.lang.ref.WeakReference<Any>>()
+    repeat(8) { i ->
+        sw { app.connect(lab); app.nav = Nav.SESSIONS }
+        val t = engine.tabObjects.lastOrNull { it.host.id == lab.id }
+        val up = waitUntil(40_000) { live(t) }
+        if (i == 0) ck("closed tabs: a tab connects", up)
+        if (up) {
+            sw { t!!.connector!!.write("seq 1 400\r".toByteArray()) }
+            waitUntil(5_000) { screenOf(t).lines().any { it.trim() == "400" } }
+        }
+        refs += java.lang.ref.WeakReference<Any>(t)
+        t?.terminal?.let { refs += java.lang.ref.WeakReference<Any>(it) }
+        t?.connector?.let { refs += java.lang.ref.WeakReference<Any>(it) }
+        sw { engine.close(t!!.id) }
+        waitUntil(5_000) { engine.tabObjects.none { it === t } }
+    }
+    Thread.sleep(1_500) // closing sessions and repaints settle
+    var left = refs.count { it.get() != null }
+    val freed = waitUntil(15_000) {
+        System.gc(); Thread.sleep(300)
+        left = refs.count { it.get() != null }; left == 0
+    }
+    ck("closed tabs: 8 closed tabs, their views and connections are freed (${refs.size - left}/${refs.size})", freed)
+    ck("closed tabs: … and still listed for Reopen (${engine.closedTabs.size})", engine.closedTabs.isNotEmpty())
+    if (!freed) {
+        // name what still holds a tab, for the log
+        println("closed tabs still held: " + refs.mapNotNull { it.get()?.javaClass?.simpleName })
+    }
+    sw { engine.closedTabs.clear() }
 }
 
 private fun <T> sw2(block: () -> T): T { var r: T? = null; SwingUtilities.invokeAndWait { r = block() }; @Suppress("UNCHECKED_CAST") return r as T }

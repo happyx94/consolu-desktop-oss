@@ -49,6 +49,7 @@ object TaskbarProgress {
         // a closed tab's rows stay queued / waiting until the session is collected; they no longer count
         val items = list.filter { !it.isClosed }.flatMap { s -> s.transfers.toList().map { Item(it.done, it.total, it.status) } }
         val now = summarize(items)
+        KeepAwake.set(KeepAwake.wants(now.mode)) // 1.10.0: no sleep while a transfer moves
         if (now.mode == Mode.OFF && timer.isRunning) timer.stop()
         if (now == last) return
         if (last.mode == Mode.OFF && now.mode != Mode.OFF) barsShown++

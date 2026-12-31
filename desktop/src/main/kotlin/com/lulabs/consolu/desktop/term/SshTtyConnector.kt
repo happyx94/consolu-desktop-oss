@@ -38,6 +38,13 @@ class SshTtyConnector(
     /** 1.4.0: when the shell last printed (ms; 0 = not yet), so Run on connect can wait for a quiet prompt. */
     @Volatile var lastOutputAt = 0L
         private set
+    /**
+     * 1.10.0: when a line end last went to the shell (monotonic ms, `System.nanoTime() / 1_000_000`), whatever sent it:
+     * the Enter key, Shift+Enter, a paste that runs, a snippet. [com.lulabs.consolu.desktop.session.DeadEnter] counts
+     * its grace from here too, so the Enter straight after a pasted `exit` doesn't dial back.
+     */
+    @Volatile var lastLineEndAt = Long.MIN_VALUE / 2
+        private set
 
     init {
         transport.setClosedListener { e ->
@@ -71,6 +78,7 @@ class SshTtyConnector(
 
     override fun write(bytes: ByteArray) {
         if (closed.get()) return
+        if (hasLineEnd(bytes)) lastLineEndAt = System.nanoTime() / 1_000_000
         synchronized(out) { out.write(bytes); out.flush() }
     }
 
@@ -97,3 +105,6 @@ class SshTtyConnector(
         ended.countDown()
     }
 }
+
+/** 1.10.0: does this input end a line for the shell (CR or LF anywhere)? */
+internal fun hasLineEnd(bytes: ByteArray): Boolean = bytes.any { it == 13.toByte() || it == 10.toByte() }

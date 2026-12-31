@@ -22,14 +22,38 @@ class WhatsNewTest {
         assertEquals(Decision.SHOW, WhatsNew.decide("0.1.21", "1.0.1", hadData = true, card = "1.0.0"))        // skipped 1.0.0: still once
         assertEquals(Decision.SHOW, WhatsNew.decide("0.1.20", "0.1.21", hadData = true, card = "1.0.0"))       // testers on this build
         assertEquals(Decision.SHOW, WhatsNew.decide("1.0.0", "1.1.0", hadData = true, card = "1.1.0")) // a new card
-        assertEquals("1.9.0", WhatsNew.WHATS_NEW_VERSION)
-        assertEquals(Decision.SHOW, WhatsNew.decide("1.8.0", "1.9.0", hadData = true))        // 1.8.0 → 1.9.0: the new card, once
-        assertEquals(Decision.SHOW, WhatsNew.decide("1.6.0", "1.9.0", hadData = true))        // skipped 1.8.0: still once
-        assertEquals(Decision.NOTHING, WhatsNew.decide("1.9.0", "1.9.0", hadData = true))     // the next start: not again
-        assertEquals(Decision.RECORD_ONLY, WhatsNew.decide("1.9.0", "1.9.1", hadData = true))
+        assertEquals(Decision.SHOW, WhatsNew.decide("1.8.0", "1.9.0", hadData = true, card = "1.9.0"))
+        assertEquals("1.10.0", WhatsNew.WHATS_NEW_VERSION)
+        // 1.10.0: two-digit minor versions compare as numbers, not text ("1.10.0" sorts before "1.9.0" as a string)
+        assertTrue(WhatsNew.compare("1.10.0", "1.9.0") > 0); assertTrue(WhatsNew.compare("1.9.9", "1.10.0") < 0)
+        assertTrue(WhatsNew.compare("1.10.0", "1.10.1") < 0); assertTrue(WhatsNew.compare("2.0.0", "1.10.0") > 0)
+        assertEquals(Decision.SHOW, WhatsNew.decide("1.9.0", "1.10.0", hadData = true))       // 1.9.0 → 1.10.0: the new card, once
+        assertEquals(Decision.SHOW, WhatsNew.decide("1.8.0", "1.10.0", hadData = true))       // skipped 1.9.0
+        assertEquals(Decision.NOTHING, WhatsNew.decide("1.10.0", "1.10.0", hadData = true))
+        assertEquals(Decision.RECORD_ONLY, WhatsNew.decide("1.10.0", "1.10.1", hadData = true))
+        assertEquals(Decision.NOTHING, WhatsNew.decide("1.10.0", "1.9.0", hadData = true))    // back to 1.9.0: nothing
+        assertEquals(Decision.SHOW, WhatsNew.decide("1.6.0", "1.9.0", hadData = true, card = "1.9.0"))
+        assertEquals(Decision.RECORD_ONLY, WhatsNew.decide("1.9.0", "1.9.1", hadData = true, card = "1.9.0"))
         assertEquals(Decision.NOTHING, WhatsNew.decide("1.0.1", "1.0.0", hadData = true, card = "1.0.0"))  // downgrade
         assertTrue(WhatsNew.compare("0.1.21", "1.0.0") < 0); assertTrue(WhatsNew.compare("0.1.10", "0.1.9") > 0)
         assertEquals(0, WhatsNew.compare("1.0", "1.0.0"))
+    }
+
+    /**
+     * 1.10.0: the first two-digit minor. The app, the What's new card and the build agree on the version, and it is one
+     * Windows Installer takes (major.minor.build, each part a number; major and minor at most 255, build at most 65535),
+     * so the MSI upgrades 1.9.0 in place rather than installing beside it.
+     */
+    @Test fun versionIsOneTheInstallerTakes() {
+        val gradle = File("build.gradle.kts").takeIf { it.isFile } ?: File("desktop/build.gradle.kts")
+        val built = Regex("val appVersion = \"([^\"]+)\"").find(gradle.readText())!!.groupValues[1]
+        assertEquals(built, com.lulabs.consolu.desktop.app.APP_VERSION)
+        assertEquals(built, WhatsNew.WHATS_NEW_VERSION)
+        val parts = built.split('.').map { it.toInt() }
+        assertEquals(3, parts.size)
+        assertTrue(parts[0] in 0..255 && parts[1] in 0..255 && parts[2] in 0..65535)
+        assertTrue("newer than the last release", WhatsNew.compare(built, "1.9.0") > 0)
+        assertTrue("the card's since is older", WhatsNew.compare(WhatsNew.SINCE, built) < 0)
     }
 
     @Test fun hadDataAndPrefsRoundTrip() {
@@ -57,7 +81,7 @@ class WhatsNewTest {
                 assertEquals("missing in $l", emptyList<String>(), keys.filterNot { I18n.has(it, l) })
             }
             assertEquals(3, WhatsNew.HIGHLIGHTS.size)
-            assertEquals("1.8.0", WhatsNew.SINCE)
+            assertEquals("1.9.0", WhatsNew.SINCE)
             I18n.lang = I18n.Lang.ZH_TW
             assertEquals("Consolu 1.0.0 新功能", com.lulabs.consolu.desktop.i18n.tr("wn.title", "1.0.0"))
         } finally { I18n.lang = prev }

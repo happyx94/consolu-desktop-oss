@@ -1,25 +1,30 @@
-# Consolu for Windows 1.9.0
+# Consolu for Windows 1.10.0
 
-Get a dropped session back with one key, type a path straight into Files, and drive the Files list from the keyboard.
+Big transfers finish even when you walk away, an `exit` you paste stays closed, and the Files path survives an alt-tab.
 
 ## New
 
-- **Press Enter to reconnect.** When a session ends (the PC slept, the Wi‑Fi dropped, or you typed `exit`), press **Enter** in the pane and it connects again. While a dropped session is counting down to its next try, Enter reconnects right away. The button on the strip that does it shows the key. The Enter that ran `exit`, or a quick second tap on it, won't dial straight back.
-- **Type a path in Files.** Click the path at the top of the Files panel, or press **Ctrl+L** in the panel, and type where to go: `/var/log`, `~/app`, `../conf`, quotes and all. A file path opens its folder with the file picked. A path that isn't there says so, leaves you where you were and keeps what you typed so you can fix it; **Esc** puts the path back. It's also in the palette as **Go to folder…**.
-- **Files from the keyboard.** Click a file (or go to a folder) and the list takes the keys: arrows, Page Up / Page Down, Home / End, **Enter** to open, **Backspace** or **Alt+Up** for the parent folder (with the folder you left picked), **F2** to rename, **Delete** to delete, or type the start of a name to jump to it, as in Explorer.
+- **Transfers keep the PC awake.** While an upload or download is moving, Windows won't go to sleep on its idle timer, so a big file finishes while you're away from the desk. The screen can still turn off as usual. It lets go the moment nothing is moving, and transfers that are only waiting for a dropped connection to come back don't hold it, so a laptop isn't kept up for nothing.
+
+## Improved
+
+- **An `exit` you paste stays closed.** Since 1.9.0, a quick Enter right after the Enter that ran `exit` doesn't dial straight back. That now also holds when the line ran another way: pasted with **Run a pasted line right away** on, sent from a snippet, or ended with Shift+Enter. Wait a second and Enter reconnects as usual.
+- **Alt-tab while typing a path.** Switching to another app while you type in the Files path (Ctrl+L) no longer throws the path away. Come back and keep typing. A click elsewhere in Consolu still puts the path back, as before.
 
 ## Fixed
 
-- A rare error while working out whether a command printed anything could stop its scrollbar mark from being tidied up. It's now handled like any other unreadable row.
+- A build check for the scrollbar marks could fail on a busy machine: it only counted the timer's repaints, while the scrollbar's own repaint had already drawn the new marks. It now checks the marks on the scrollbar. Test only; the app didn't change.
 
 ## Tested on every build
 
-On top of the 1.8.0 checks, each build now also goes through:
+On top of the 1.9.0 checks, each build now also goes through:
 
-- Enter on a pane after Disconnect (English) and after `exit` (Chinese) connects it again, while an Enter straight after the shell ended doesn't
-- Go to folder from a click on the path and Ctrl+L, and from the palette with the app in Chinese: a folder, a relative file path, a missing path (the text stays to fix), and Esc, plus Ctrl+L in the terminal still reaching the shell
-- the Files list from the keyboard: Down, type-ahead, Home, Enter into a folder and Backspace back out with that folder picked
-- the exact number of command marks kept after a resize where the cursor row can't be read
+- an SFTP upload holding Windows awake while it moves (checked against what Windows reports back) and letting go when it's done
+- `exit` ended with Shift+Enter, and `exit` pasted with **Run a pasted line right away** on: a quick Enter after either doesn't reconnect, a later one does
+- the Files path field keeping its text while another window has the focus, typing carrying on when you come back, and a click elsewhere in the window still putting the path back
+- eight tabs opened, filled with output and closed: none of them, their terminal views or their connections are still held in memory afterwards
+- a real starship prompt (bash) for the quiet `cd` of new panes, the command marks and Copy last output, where starship is installed
+- version 1.10.0 sorting after 1.9.0 everywhere it's compared (What's new, the installer's upgrade)
 
 ## Known issues
 
@@ -27,28 +32,33 @@ On top of the 1.8.0 checks, each build now also goes through:
 - Scrollbar marks, Jump and Copy last output only know about commands run since the tab opened, and need the shell to mark them (see Settings → Terminal).
 - Copying a wrapped line where a wide character (Chinese, Japanese, Korean) didn't fit in the last column adds a space before it. The terminal stores that empty cell as an ordinary space, so it can't be told apart from one you typed.
 
-# Consolu for Windows 1.9.0（繁體中文）
+# Consolu for Windows 1.10.0（繁體中文）
 
-斷線後按一個鍵就能連回、在檔案面板直接輸入路徑，還能用鍵盤操作檔案清單。
+離開座位時大檔案也能傳完、貼上的 `exit` 不會馬上重新連線，在檔案面板輸入路徑時也能切換視窗。
 
 ## 新功能
 
-- **按 Enter 重新連線。** 工作階段結束時（電腦睡眠、Wi‑Fi 斷線或輸入 `exit`），在窗格裡按 **Enter** 就會再連上；中斷的工作階段正在倒數下一次重試時，按 Enter 會立即重新連線。狀態列上負責這個動作的按鈕會標出這個按鍵。執行 `exit` 的那次 Enter，或緊接著多按的一下，不會馬上又連回去。
-- **在檔案面板直接輸入路徑。** 點一下檔案面板上方的路徑，或在面板裡按 **Ctrl+L**，輸入要去的地方：`/var/log`、`~/app`、`../conf`，含引號也可以。輸入檔案路徑會開啟它所在的資料夾並選取該檔案；路徑不存在時會告訴你，並留在原本的資料夾，輸入的內容也會保留讓你修改；按 **Esc** 會恢復原本的路徑。命令面板裡也有「**前往資料夾…**」。
-- **用鍵盤操作檔案面板。** 點一下檔案（或前往某個資料夾）後，清單就能用鍵盤操作：方向鍵、Page Up／Page Down、Home／End、**Enter** 開啟、**Backspace** 或 **Alt+↑** 回上一層（並選取剛離開的資料夾）、**F2** 重新命名、**Delete** 刪除，或像檔案總管一樣輸入名稱開頭直接跳到該項目。
+- **傳輸檔案時電腦不會睡眠。** 上傳或下載進行中，Windows 不會因為閒置而進入睡眠，離開座位時大檔案也能傳完。螢幕仍可照常關閉。傳輸一停就恢復原本的設定；只是在等斷線恢復的傳輸不會讓電腦保持清醒，筆電不會白白耗電。
+
+## 改進
+
+- **貼上的 `exit` 不會馬上重新連線。** 從 1.9.0 起，執行 `exit` 的那次 Enter 之後緊接著按 Enter 不會馬上又連回去。現在用其他方式執行時也一樣：開啟「**貼上單行指令後立即執行**」後貼上、從指令片段送出，或用 Shift+Enter 結束。等一秒後按 Enter，照常重新連線。
+- **輸入路徑時可以切換視窗。** 在檔案面板輸入路徑（Ctrl+L）時切到其他程式，打到一半的路徑不會消失，回來就能接著輸入。在 Consolu 裡點其他地方，路徑仍會像以前一樣恢復原狀。
 
 ## 修正
 
-- 判斷指令是否有輸出時若發生少見的錯誤，可能讓該指令的捲軸標記無法整理。現在會像其他讀不到的列一樣處理。
+- 捲軸標記的一項建置檢查在忙碌的機器上可能失敗：它只計算計時器觸發的重繪，但捲軸自己的重繪早已畫出新標記。現在改為直接檢查捲軸上的標記。只改了測試，應用程式本身沒有變動。
 
 ## 每個版本都會測試
 
-除了 1.8.0 的檢查，每個版本現在還會測試：
+除了 1.9.0 的檢查，每個版本現在還會測試：
 
-- 中斷連線後（英文介面）及輸入 `exit` 後（中文介面），在窗格按 Enter 會重新連線，而 Shell 剛結束時馬上按的 Enter 不會
-- 從點路徑、Ctrl+L，以及中文介面下的命令面板前往資料夾：資料夾、相對的檔案路徑、不存在的路徑（輸入內容會保留）和 Esc，並確認在終端機裡按 Ctrl+L 仍會送給 Shell
-- 用鍵盤操作檔案清單：向下鍵、輸入名稱跳轉、Home、Enter 進入資料夾，再用 Backspace 回來並選取該資料夾
-- 調整大小前讀不到游標所在列時，保留下來的指令標記數量完全正確
+- SFTP 上傳進行中讓 Windows 保持清醒（以 Windows 回報的狀態確認），傳完後恢復
+- 用 Shift+Enter 結束的 `exit`，以及開啟「貼上單行指令後立即執行」後貼上的 `exit`：緊接著按 Enter 都不會重新連線，稍後再按才會
+- 其他視窗取得焦點時，檔案面板的路徑欄位保留輸入的內容，回來後可接著輸入；在視窗裡點其他地方仍會恢復原本的路徑
+- 開啟八個分頁、印出內容後關閉：分頁本身、終端機畫面和連線都不會再佔用記憶體
+- 在有安裝 starship 的環境，用真正的 starship 提示字元（bash）測試新窗格的靜默 `cd`、指令標記和「複製上一個指令的輸出」
+- 版本 1.10.0 在所有比較版本的地方都排在 1.9.0 之後（新功能介紹、安裝程式升級）
 
 ## 已知問題
 

@@ -27,3 +27,23 @@ class TaskbarProgressTest {
         assertEquals(Shown(Mode.NORMAL, 0), TaskbarProgress.summarize(listOf(Item(0, -1, Status.QUEUED))))          // size unknown
     }
 }
+
+/** 1.10.0: the PC stays awake only while a transfer actually moves. */
+class KeepAwakeTest {
+    @Test fun onlyMovingTransfersHoldIt() {
+        org.junit.Assert.assertTrue(KeepAwake.wants(TaskbarProgress.Mode.NORMAL))
+        org.junit.Assert.assertFalse(KeepAwake.wants(TaskbarProgress.Mode.PAUSED)) // only waiting for a dropped connection
+        org.junit.Assert.assertFalse(KeepAwake.wants(TaskbarProgress.Mode.OFF))
+        val S = com.lulabs.consolu.desktop.sftp.SftpSession.Status.RUNNING
+        val W = com.lulabs.consolu.desktop.sftp.SftpSession.Status.WAITING
+        org.junit.Assert.assertTrue(KeepAwake.wants(TaskbarProgress.summarize(listOf(TaskbarProgress.Item(1, 10, S), TaskbarProgress.Item(0, 10, W))).mode))
+        org.junit.Assert.assertFalse(KeepAwake.wants(TaskbarProgress.summarize(listOf(TaskbarProgress.Item(0, 10, W))).mode))
+        org.junit.Assert.assertFalse(KeepAwake.wants(TaskbarProgress.summarize(emptyList()).mode))
+        // set() only counts real changes (each hold is one request, each release one)
+        val n = KeepAwake.holds
+        KeepAwake.set(true); KeepAwake.set(true)
+        org.junit.Assert.assertEquals(n + 1, KeepAwake.holds); org.junit.Assert.assertTrue(KeepAwake.held)
+        KeepAwake.set(false); KeepAwake.set(false)
+        org.junit.Assert.assertFalse(KeepAwake.held)
+    }
+}

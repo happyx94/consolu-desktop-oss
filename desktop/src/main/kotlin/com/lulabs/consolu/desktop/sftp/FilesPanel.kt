@@ -474,6 +474,19 @@ private fun PathField(cwd: String, onCancel: () -> Unit, onGo: (String) -> Unit)
     val fr = remember { androidx.compose.ui.focus.FocusRequester() }
     var had by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { fr.requestFocus() }
+    // 1.10.0: alt-tabbing away keeps the field and what's typed in it; back in the window the cursor is in it again.
+    // Only a click elsewhere in Consolu (focus moves while the window is active) puts the path back.
+    val windowFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+    LaunchedEffect(windowFocused) { if (windowFocused && had) try { fr.requestFocus() } catch (_: Exception) { } }
+    val winNow by androidx.compose.runtime.rememberUpdatedState(windowFocused)
+    var focusedNow by remember { mutableStateOf(false) }
+    var lostAt by remember { mutableStateOf(0) }
+    // the field's focus loss can arrive before the window's: look again a moment later
+    LaunchedEffect(lostAt) {
+        if (lostAt == 0) return@LaunchedEffect
+        kotlinx.coroutines.delay(150)
+        if (winNow && !focusedNow) onCancel()
+    }
     if (com.lulabs.consolu.desktop.ui.common.UiProbe.enabled) { val txt = v.text; androidx.compose.runtime.SideEffect { com.lulabs.consolu.desktop.ui.common.UiProbe.texts["files-goto"] = txt } }
     Box(Modifier.fillMaxWidth().height(28.dp).padding(horizontal = 6.dp, vertical = 2.dp)
         .border(1.dp, t.accent, RoundedCornerShape(4.dp)).background(t.surface, RoundedCornerShape(4.dp)).padding(horizontal = 6.dp),
@@ -483,7 +496,7 @@ private fun PathField(cwd: String, onCancel: () -> Unit, onGo: (String) -> Unit)
             cursorBrush = androidx.compose.ui.graphics.SolidColor(t.accent),
             modifier = Modifier.fillMaxWidth().probe("files-goto").focusRequester(fr)
                 .semantics { contentDescription = tr("ui.sftp.goto.tip") }
-                .onFocusChanged { f -> if (f.isFocused) had = true else if (had) onCancel() }
+                .onFocusChanged { f -> focusedNow = f.isFocused; if (f.isFocused) had = true else if (had) lostAt++ }
                 .onPreviewKeyEvent { e ->
                     if (e.type != androidx.compose.ui.input.key.KeyEventType.KeyDown) false
                     else when (e.key) {
