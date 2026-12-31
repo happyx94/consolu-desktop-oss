@@ -47,8 +47,8 @@ class UxFirstUseTest {
             assertEquals("Found 2 keys and 3 hosts in .ssh", welcomeText(DotSshUi.WelcomeInfo(2, 0, 3)))
             assertEquals("Found 1 key in .ssh", welcomeText(DotSshUi.WelcomeInfo(1, 0, 0)))
             assertEquals("Found 1 host in .ssh", welcomeText(DotSshUi.WelcomeInfo(0, 0, 1)))
-            assertEquals("Found 3 keys in .ssh · 1 needs its passphrase", welcomeText(DotSshUi.WelcomeInfo(3, 1, 0)))
-            assertEquals("Found 3 keys in .ssh · 2 need their passphrase", welcomeText(DotSshUi.WelcomeInfo(3, 2, 0)))
+            assertEquals("Found 3 keys in .ssh · 1 locked", welcomeText(DotSshUi.WelcomeInfo(3, 1, 0)))
+            assertEquals("Found 3 keys in .ssh · 2 locked", welcomeText(DotSshUi.WelcomeInfo(3, 2, 0)))
             I18n.lang = I18n.Lang.ZH_TW
             assertEquals("在 .ssh 中找到 2 把金鑰和 3 台主機", welcomeText(DotSshUi.WelcomeInfo(2, 0, 3)))
             assertEquals("在 .ssh 中找到 1 把金鑰", welcomeText(DotSshUi.WelcomeInfo(1, 0, 0)))

@@ -62,7 +62,10 @@ class PanesTest {
     @Test fun neighborsFollowTheLayout() {
         // a | (b / c)
         val t = Panes.split(Panes.split(one, "a", "b", SplitDir.RIGHT), "b", "c", SplitDir.DOWN)
-        assertTrue(Panes.neighbor(t, "a", PaneDir.RIGHT) in setOf("b", "c"))   // both touch a's right edge
+        assertEquals("b", Panes.neighbor(t, "a", PaneDir.RIGHT))   // both touch a's right edge evenly: the top one
+        assertEquals("c", Panes.neighbor(t, "a", PaneDir.RIGHT, prefer = "c"))   // 1.12.0: back to the pane you came from
+        assertEquals("b", Panes.neighbor(t, "a", PaneDir.RIGHT, prefer = "zz"))   // a pane not on that edge doesn't count
+        assertNull(Panes.neighbor(t, "b", PaneDir.RIGHT, prefer = "a"))          // … nor one on the other side
         assertEquals("a", Panes.neighbor(t, "b", PaneDir.LEFT))
         assertEquals("a", Panes.neighbor(t, "c", PaneDir.LEFT))
         assertEquals("c", Panes.neighbor(t, "b", PaneDir.DOWN))

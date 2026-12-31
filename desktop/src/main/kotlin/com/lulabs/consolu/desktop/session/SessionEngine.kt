@@ -188,7 +188,7 @@ class SessionEngine(
 
     val forwards = ForwardManager(
         registry = registry,
-        hostById = { id -> try { stores.hosts.get(id) } catch (_: Exception) { null } },
+        hostById = { id -> try { stores.hosts.get(id) ?: savedHostOfCopy(id) } catch (_: Exception) { null } },
         worker = worker, notifier = notifier, log = { eventLog(it) },
         bindAddress = ForwardAddress.LOOPBACK_V4,
         budget = ConnectionBudget(ConnectionBudget.DEFAULT_MAX),
@@ -199,6 +199,15 @@ class SessionEngine(
     @Volatile var onShell: ((Tab, SshTtyConnector) -> Unit)? = null
 
     private val tabList = mutableStateListOf<Tab>()
+
+    /**
+     * 1.12.0: a split / duplicated pane runs on a copy of its host (own id). The forwards it lists are the saved host's,
+     * so one saved after the split (or one that failed to start) shows there too, as it does in the first pane.
+     */
+    private fun savedHostOfCopy(copyId: String): Host? {
+        val origin = tabList.toList().firstOrNull { it.host.id == copyId }?.originHostId ?: return null
+        return stores.hosts.get(origin)?.copy(id = copyId)
+    }
     override val tabs: List<SessionTab> get() = tabList
     val tabObjects: List<Tab> get() = tabList
     override var activeId by mutableStateOf<String?>(null); private set
@@ -717,7 +726,8 @@ class SessionEngine(
                 is PaneNode.Split -> layouts[group] = rest
                 else -> layouts.remove(group)
             }
-            if (zoomed[group] == id) zoomed.remove(group)
+            if (zoomed[group] == id || layouts[group] == null) zoomed.remove(group)
+            prevPane.remove(group)
             heir?.let { h -> tabById(h)?.let { if (tab.panel != SidePanel.NONE && it.panel == SidePanel.NONE) it.panel = tab.panel } }
         }
         if (lastPane[group] == id) { if (heir != null) lastPane[group] = heir!! else lastPane.remove(group) }
@@ -812,6 +822,8 @@ class SessionEngine(
     private val zoomed = mutableStateMapOf<String, String>()
     /** The pane of each tab that last had the focus (the one the tab shows when you come back). */
     private val lastPane = mutableStateMapOf<String, String>()
+    /** 1.12.0: per tab, the last Alt+Arrow move (from → to), so the reverse arrow goes straight back. EDT. */
+    private val prevPane = HashMap<String, Pair<String, String>>()
 
     fun layoutOf(group: String): PaneNode? = layouts[group]
     fun isSplit(tab: Tab): Boolean = layouts[tab.group] != null
@@ -869,11 +881,50 @@ class SessionEngine(
     fun moveFocus(d: PaneDir): Boolean {
         val tab = tabById(activeId) ?: return false
         val tree = layouts[tab.group] ?: return false
-        if (zoomed[tab.group] != null) return true // a zoomed pane fills the tab: nothing to move to, but the key is ours
-        val n = Panes.neighbor(tree, tab.id, d) ?: return true
+        // only straight back: the pane we're on is the one the last arrow brought us to
+        val back = prevPane[tab.group]?.takeIf { it.second == tab.id }?.first
+        val n = Panes.neighbor(tree, tab.id, d, prefer = back) ?: return true
+        prevPane[tab.group] = tab.id to n
+        // 1.12.0: a zoomed tab stays zoomed and the zoom moves along (it used to swallow the key and do nothing)
+        if (zoomed[tab.group] != null) zoomed[tab.group] = n
         activate(n)
         return true
     }
+
+    /**
+     * 1.12.0: the pane [id] leaves its split tab and becomes a tab of its own, right after it, with its session as it is
+     * (nothing reconnects). Its neighbour takes the freed space. Null when the tab isn't split.
+     */
+    fun movePaneToNewTab(id: String): Tab? {
+        val tab = tabById(id) ?: return null
+        val group = tab.group
+        val tree = layouts[group] ?: return null
+        val heir = Panes.heir(tree, id)
+        when (val rest = Panes.remove(tree, id)) {
+            is PaneNode.Split -> layouts[group] = rest
+            else -> layouts.remove(group)
+        }
+        if (zoomed[group] == id) zoomed.remove(group)
+        if (lastPane[group] == id) { if (heir != null) lastPane[group] = heir else lastPane.remove(group) }
+        if (newPane == id) newPane = null
+        if (layouts[group] == null) zoomed.remove(group)
+        prevPane.remove(group)
+        tabList.remove(tab)
+        // its own title number, as Duplicate gives one, so the two tabs can be told apart
+        if (tab.customTitle == null) {
+            val origin = tab.originHostId ?: tab.host.id
+            tab.dupNo = tabList.filter { (it.originHostId ?: it.host.id) == origin }.map { it.group }.distinct().size + 1
+        }
+        // a fresh group id: the old one may be this pane's own id, which the panes left behind still carry
+        tab.group = "tab-" + tabNo.incrementAndGet()
+        tabList.add(tabList.indexOfLast { it.group == group } + 1, tab)
+        syncPaneZoom(group); syncPaneZoom(tab.group)
+        activate(tab.id)
+        return tab
+    }
+
+    /** 1.12.0: a double-click on a divider shares its split evenly again. */
+    fun evenSplit(group: String, path: List<Boolean>) = setPaneRatio(group, path, 0.5f)
 
     /** Alt+Shift+Arrow: the focused pane's divider moves [Panes.RESIZE_STEP] that way. */
     fun resizePane(d: PaneDir): Boolean {

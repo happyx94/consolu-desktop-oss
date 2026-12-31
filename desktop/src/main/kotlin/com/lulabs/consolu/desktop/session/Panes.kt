@@ -163,7 +163,7 @@ object Panes {
      * The pane next to [id] in direction [d] (Alt+Arrow): among the panes whose facing edge touches [id]'s edge, the one
      * that overlaps it most along the other axis; ties go to the one nearest [id]'s centre. Null at the edge.
      */
-    fun neighbor(n: PaneNode, id: String, d: PaneDir): String? {
+    fun neighbor(n: PaneNode, id: String, d: PaneDir, prefer: String? = null): String? {
         val rs = rects(n, 10_000, 10_000, 10)
         val me = rs[id] ?: return null
         val tol = 12
@@ -179,8 +179,13 @@ object Panes {
             if (!touches) continue
             val overlap = if (d == PaneDir.LEFT || d == PaneDir.RIGHT) minOf(r.bottom, me.bottom) - maxOf(r.y, me.y) else minOf(r.right, me.right) - maxOf(r.x, me.x)
             if (overlap <= 0) continue
+            // 1.12.0: going back the way you came lands on the pane you came from (Alt+Right then Alt+Left is a round trip)
+            if (other == prefer) return other
             val dist = if (d == PaneDir.LEFT || d == PaneDir.RIGHT) kotlin.math.abs((r.y + r.h / 2) - (me.y + me.h / 2)) else kotlin.math.abs((r.x + r.w / 2) - (me.x + me.w / 2))
-            if (overlap > bestOverlap || (overlap == bestOverlap && dist < bestDist)) { best = other; bestOverlap = overlap; bestDist = dist }
+            // two panes sharing the edge about evenly (rounding): the nearer one, then the top / left one, as you read
+            val tie = kotlin.math.abs(overlap - bestOverlap) <= tol
+            val firstInReading = best != null && (if (d == PaneDir.LEFT || d == PaneDir.RIGHT) r.y < rs.getValue(best!!).y else r.x < rs.getValue(best!!).x)
+            if ((!tie && overlap > bestOverlap) || (tie && (dist < bestDist - tol || (kotlin.math.abs(dist - bestDist) <= tol && firstInReading)))) { best = other; bestOverlap = overlap; bestDist = dist }
         }
         return best
     }

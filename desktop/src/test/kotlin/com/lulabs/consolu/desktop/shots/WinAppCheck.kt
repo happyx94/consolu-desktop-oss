@@ -5,6 +5,7 @@ import com.lulabs.consolu.core.keys.SshKeys
 import com.lulabs.consolu.core.model.ForwardKind
 import com.lulabs.consolu.core.model.ForwardSpec
 import com.lulabs.consolu.core.fwd.ForwardState
+import com.lulabs.consolu.core.fwd.ForwardStatus
 import com.lulabs.consolu.core.model.Host
 import com.lulabs.consolu.core.model.HostAuth
 import com.lulabs.consolu.core.model.HostColor
@@ -1338,7 +1339,141 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     enterReconnectCheck(app, engine, lab, w, out)
     goToFolderCheck(app, engine, lab, w, out, dir)
     closedTabsFreedCheck(app, engine, lab)
+    panesAndForwardsCheck(app, engine, lab, w, out, echoPort)
     setClip("")
+}
+
+/**
+ * 1.12.0: split panes as you use them every day (Alt+Arrow on a zoomed tab, the zoom shown on the tab, a double-click on a
+ * divider, Move pane to new tab from the tab menu) and the Port forwards button's badge and hint.
+ */
+private fun panesAndForwardsCheck(app: AppState, engine: SessionEngine, lab: Host, w: java.awt.Window, out: File, echoPort: Int) {
+    val tr = { k: String -> com.lulabs.consolu.desktop.i18n.tr(k) }
+    sw { app.connect(lab); app.nav = Nav.SESSIONS }
+    val p1 = engine.tabObjects.firstOrNull { it.host.id == lab.id }
+    ck("panes: tab connects", waitUntil(40_000) { live(p1) })
+    var p2: Tab? = null; var p3: Tab? = null
+    sw { p2 = engine.split(p1!!.id, com.lulabs.consolu.desktop.session.SplitDir.RIGHT) }
+    ck("panes: split right connects", waitUntil(40_000) { live(p2) })
+    sw { p3 = engine.split(p2!!.id, com.lulabs.consolu.desktop.session.SplitDir.DOWN) }
+    ck("panes: split down connects", waitUntil(40_000) { live(p3) })
+    ck("panes: all three settled", waitUntil(15_000) { engine.tabObjects.all { it.typing == null } } && engine.tabObjects.all { settled(it, 600, 10_000) })
+    val g = p1!!.group
+    // zoom, then Alt+Right: the zoom moves to the pane on the right (it used to do nothing)
+    sw { engine.activate(p1.id); engine.toggleZoom() }
+    ck("zoom: pane 1 fills the tab", waitUntil(3_000) { engine.zoomedPane(g) == p1.id })
+    ck("zoom: the tab shows it's zoomed", waitUntil(3_000) { UiProbe.rects["tab-zoomed:$g"] != null } && inside(w, "tab-zoomed:$g"))
+    shot(w, File(out, "50-zoomed-tab.png"), 300)
+    sw { p1.terminal!!.focus() }
+    ck("zoom: the zoomed pane has the keyboard", waitUntil(4_000) { focusedTerminal(engine) === p1 })
+    Thread.sleep(700)
+    val t0 = System.currentTimeMillis()
+    chord(KeyEvent.VK_ALT, KeyEvent.VK_RIGHT)
+    val moved = waitUntil(6_000) { engine.zoomedPane(g) == p2!!.id && engine.activeId == p2!!.id }
+    ck("zoom: Alt+Right moves the zoom to the right pane (zoomed ${engine.zoomedPane(g)}, focused ${engine.activeId}, ${System.currentTimeMillis() - t0} ms)",
+        moved && waitUntil(1) { engine.zoomedPane(g) == p2!!.id && engine.activeId == p2!!.id })
+    ck("zoom: … and that pane has the keyboard", waitUntil(4_000) { focusedTerminal(engine) === p2 })
+    chord(KeyEvent.VK_ALT, KeyEvent.VK_DOWN)
+    ck("zoom: Alt+Down moves it to the pane below", waitUntil(3_000) { engine.zoomedPane(g) == p3!!.id && engine.activeId == p3!!.id })
+    // back the way it came, then forward again: Alt+Right returns to the lower pane it left, not the top one
+    chord(KeyEvent.VK_ALT, KeyEvent.VK_LEFT)
+    ck("zoom: Alt+Left goes back to the left pane", waitUntil(3_000) { engine.zoomedPane(g) == p1.id })
+    chord(KeyEvent.VK_ALT, KeyEvent.VK_RIGHT)
+    ck("zoom: Alt+Right returns to the pane it came from (the lower one)", waitUntil(3_000) { engine.zoomedPane(g) == p3!!.id && engine.activeId == p3!!.id })
+    chord(KeyEvent.VK_ALT, KeyEvent.VK_DOWN)
+    ck("negative control: Alt+Down at the bottom edge leaves it where it is", !waitUntil(800) { engine.zoomedPane(g) != p3!!.id } && engine.activeId == p3!!.id)
+    sw { engine.toggleZoom() }
+    ck("zoom: restored, the tab's mark is the plain split mark again", waitUntil(3_000) { engine.zoomedPane(g) == null && UiProbe.rects["tab-unzoomed:$g"] != null })
+    // a double-click on a divider evens out its split; a single click doesn't
+    sw { engine.setPaneRatio(g, emptyList(), 0.3f) }
+    val divName = "pane-div:$g:"
+    ck("divider: the root divider is on screen", waitUntil(3_000) { UiProbe.rects[divName] != null } && inside(w, divName))
+    Thread.sleep(500)
+    fun rootRatio(): Float = sw2 { engine.layoutOf(g)?.let { com.lulabs.consolu.desktop.session.Panes.at(it, emptyList())?.ratio } ?: -1f }
+    val dp = at(w, divName)!!
+    move(dp); robot.mousePress(InputEvent.BUTTON1_DOWN_MASK); robot.mouseRelease(InputEvent.BUTTON1_DOWN_MASK); Thread.sleep(900)
+    ck("negative control: one click on the divider leaves the split at 0.3 (${rootRatio()})", kotlin.math.abs(rootRatio() - 0.3f) < 0.01f)
+    val dp2 = at(w, divName)!!
+    move(dp2)
+    robot.mousePress(InputEvent.BUTTON1_DOWN_MASK); robot.mouseRelease(InputEvent.BUTTON1_DOWN_MASK); Thread.sleep(60)
+    robot.mousePress(InputEvent.BUTTON1_DOWN_MASK); robot.mouseRelease(InputEvent.BUTTON1_DOWN_MASK)
+    ck("divider: a double-click evens it out (${rootRatio()})", waitUntil(2_000) { kotlin.math.abs(rootRatio() - 0.5f) < 0.01f })
+    ck("divider: … and a terminal has the keyboard again", waitUntil(3_000) { focusedTerminal(engine) != null })
+    // a click, then straight away a drag (within the double-click time): the drag wins, no snap back to even
+    Thread.sleep(800)
+    val dp3 = at(w, divName)!!
+    move(dp3); robot.mousePress(InputEvent.BUTTON1_DOWN_MASK); robot.mouseRelease(InputEvent.BUTTON1_DOWN_MASK); Thread.sleep(60)
+    robot.mousePress(InputEvent.BUTTON1_DOWN_MASK)
+    for (k in 1..12) { robot.mouseMove(dp3.x - k * 12, dp3.y); Thread.sleep(15) }
+    robot.mouseRelease(InputEvent.BUTTON1_DOWN_MASK); Thread.sleep(700)
+    ck("negative control: click-then-drag moves the divider and doesn't snap back to even (${rootRatio()})", rootRatio() < 0.47f)
+    // Move pane to new tab, from the tab menu: same session, its own tab right after
+    sw { engine.activate(p3!!.id) }; Thread.sleep(400)
+    val sid3 = p3!!.sessionId; val shells = shellsStarted.get()
+    val item = tabMenuItem(w, p3!!, tr("pane.to_tab"))
+    ck("move pane: the tab menu offers Move pane to new tab", item != null)
+    if (item != null) { move(item); press(InputEvent.BUTTON1_DOWN_MASK) }
+    ck("move pane: the pane is a tab of its own", waitUntil(3_000) { engine.groupIds().size == 2 && p3!!.group != g })
+    ck("move pane: … right after the tab it came from", engine.groupIds() == listOf(g, p3!!.group))
+    ck("move pane: the old tab keeps its two panes, still split", sw2 { engine.layoutOf(g)?.let { com.lulabs.consolu.desktop.session.Panes.leaves(it) } } == listOf(p1.id, p2!!.id))
+    ck("move pane: same session, nothing reconnected", p3!!.sessionId == sid3 && live(p3) && shellsStarted.get() == shells)
+    ck("move pane: the moved pane is focused and has the keyboard", engine.activeId == p3!!.id && waitUntil(4_000) { focusedTerminal(engine) === p3 })
+    typeKeys("echo moved-ok\n")
+    ck("move pane: it still runs commands", waitUntil(4_000) { lines(p3, "moved-ok") == 1 })
+    ck("move pane: the new tab has its own title (${p3!!.title})", p3!!.title != p1.title)
+    ck("move pane: its tab has no split mark", !sw2 { engine.isSplit(p3!!) } && waitUntil(2_000) { UiProbe.rects["tab-unzoomed:" + p3!!.group] == null && UiProbe.rects["tab-zoomed:" + p3!!.group] == null })
+    ck("negative control: … while the old tab still has its mark", UiProbe.rects["tab-unzoomed:$g"] != null)
+    val st = com.lulabs.consolu.desktop.session.TabRestore.capture(engine, true)
+    ck("move pane: Reopen tabs on start sees two tabs (${st.tabs.map { it.joinPrev }})", st.tabs.size == 3 && st.tabs.count { !it.joinPrev } == 2)
+    sw { engine.activate(p2!!.id) }; Thread.sleep(300)
+    ck("negative control: a tab that isn't split has no Move pane entry", sw2 { com.lulabs.consolu.desktop.session.TabMenu.entries(engine, p3!!).none { it.first == "pane.to_tab" } } &&
+        sw2 { com.lulabs.consolu.desktop.session.TabMenu.entries(engine, p2!!).any { it.first == "pane.to_tab" } })
+    shot(w, File(out, "51-pane-moved.png"), 300)
+    // Port forwards at a glance: no badge, then "1" while a forward listens, "!" once one fails, the ports in the hint
+    sw { engine.activate(p1.id) }
+    ck("forwards glance: the button has no badge with nothing on", waitUntil(3_000) { UiProbe.rects["fwd-button"] != null && UiProbe.texts["fwd-button-badge"] == "" })
+    val sid1 = p1.sessionId!!
+    val bind = ServerSocket(0).use { it.localPort }
+    val ok = ForwardSpec(id = newId(), kind = ForwardKind.LOCAL, bindPort = bind, destHost = "127.0.0.1", destPort = echoPort, label = "glance")
+    sw { engine.forwards.start(sid1, ok) { } }
+    ck("forwards glance: the badge says 1 while it listens", waitUntil(5_000) { UiProbe.texts["fwd-button-badge"] == "1" } && inside(w, "fwd-button-badge"))
+    ck("forwards glance: the hint names the port (${UiProbe.texts["fwd-button-hint"]})", UiProbe.texts["fwd-button-hint"]?.contains(":$bind listening") == true)
+    // from the other pane of the split tab: the tab's forwards are the same
+    UiProbe.texts.remove("fwd-button-badge")
+    sw { engine.activate(p2!!.id) }
+    ck("forwards glance: the other pane of the tab shows it too", waitUntil(3_000) { UiProbe.texts["fwd-button-badge"] == "1" })
+    val busy = ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))
+    val savedFwds = engine.stores.hosts.get(lab.id)?.forwards.orEmpty()
+    try {
+        // saved on the host, as one added in the panel is (the panel, like the button, lists a failed forward only then)
+        val bad = ForwardSpec(id = newId(), kind = ForwardKind.LOCAL, bindPort = busy.localPort, destHost = "127.0.0.1", destPort = echoPort, label = "busy")
+        sw { engine.saveHostChange(p2!!) { cur -> cur.copy(forwards = cur.forwards + bad) } }   // as the panel's Save does
+        var badSt: ForwardStatus? = null
+        sw { engine.forwards.start(p2!!.sessionId!!, bad) { badSt = it } }
+        val bang = waitUntil(5_000) { UiProbe.texts["fwd-button-badge"] == "!" }
+        if (!bang) note("diag fwd: done=$badSt list=${engine.forwards.list(p2!!.sessionId!!)} host=${engine.stores.hosts.get(lab.id)?.forwards?.size}", false)
+        ck("forwards glance: a forward that can't open its port turns the badge to !", bang)
+        ck("forwards glance: … and the hint names it (${UiProbe.texts["fwd-button-hint"]})", UiProbe.texts["fwd-button-hint"]?.contains(":${busy.localPort} failed") == true)
+        shot(w, File(out, "52-forwards-badge.png"), 300)
+        sw { app.setLanguage("zh_TW") }
+        ck("[zh_TW] forwards glance: the hint names both ports in Chinese (${UiProbe.texts["fwd-button-hint"]})", waitUntil(3_000) {
+            UiProbe.texts["fwd-button-hint"]?.let { h -> h.contains(":$bind 監聽中") && h.contains(":${busy.localPort} 失敗") } == true })
+        ck("[zh_TW] the zoom mark, Move pane and the divider keys are named in Chinese", listOf("pane.to_tab", "pane.count_zoomed", "pane.zoomed_hint", "pane.keys.resize_left").all { k -> tr(k).any { it.code > 0x2E80 } })
+        sw { engine.activate(p1.id); engine.toggleZoom() }
+        ck("[zh_TW] the zoom mark fits inside the tab", waitUntil(3_000) { UiProbe.rects["tab-zoomed:$g"] != null } && inside(w, "tab-zoomed:$g") &&
+            UiProbe.rects["tab-zoomed:$g"]!!.let { z -> UiProbe.rects["tab:" + p1.id]?.let { c -> z.x + z.width <= c.x + c.width } == true })
+        shot(w, File(out, "53-zh-zoom-forwards.png"), 300)
+        sw { engine.toggleZoom(); app.setLanguage("en") }
+    } finally {
+        busy.close()
+        sw { engine.saveHostChange(p1) { cur -> cur.copy(forwards = savedFwds) } }
+    }
+    // removing the failed forward (the panel only saves the host; nothing stops) clears the ! at once
+    ck("forwards glance: with the failed forward removed the badge is back to 1", waitUntil(3_000) { UiProbe.texts["fwd-button-badge"] == "1" })
+    sw { engine.forwards.stop(sid1, ok.id) }
+    ck("forwards glance: with the forward stopped the badge goes", waitUntil(5_000) { UiProbe.texts["fwd-button-badge"] == "" })
+    sw { engine.closeTabs(engine.tabObjects.map { it.id }) }
+    waitUntil(5_000) { engine.tabObjects.isEmpty() }
 }
 
 /** 1.9.0: Enter on a pane whose session ended reconnects it; the Enter that ended the shell doesn't. */

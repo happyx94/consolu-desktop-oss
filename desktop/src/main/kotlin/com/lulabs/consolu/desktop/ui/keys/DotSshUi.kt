@@ -395,7 +395,7 @@ fun DotSshWelcomeLine(app: AppState) {
     }
 }
 
-/** "Found 2 keys and 3 hosts in .ssh" / "Found 1 key in .ssh · 1 needs its passphrase" (pure; WelcomeLineTest). */
+/** "Found 2 keys and 3 hosts in .ssh" / "Found 1 key in .ssh · 1 locked" (pure; WelcomeLineTest). */
 fun welcomeText(w: DotSshUi.WelcomeInfo): String {
     val parts = listOfNotNull(if (w.keys > 0) trn("ux.welcome.n_keys", w.keys) else null, if (w.configHosts > 0) trn("ux.welcome.n_hosts", w.configHosts) else null)
     val found = tr("ux.welcome.found", parts.joinToString(tr("ux.welcome.and")))

@@ -38,6 +38,7 @@ import androidx.compose.material.icons.outlined.SettingsEthernet
 import androidx.compose.material.icons.outlined.VerticalSplit
 import androidx.compose.material.icons.outlined.HorizontalSplit
 import androidx.compose.material.icons.outlined.Fullscreen
+import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material3.Icon
@@ -146,6 +147,8 @@ internal fun paletteEntries(app: AppState, dark: Boolean, setQuery: (String) -> 
         act("split_down", keys(com.lulabs.consolu.desktop.term.AppShortcut.SPLIT_DOWN), Icons.Outlined.HorizontalSplit) { app.nav = Nav.SESSIONS; engine.split(activeTab.id, com.lulabs.consolu.desktop.session.SplitDir.DOWN) }
         val t = engine.tabById(activeTab.id)
         if (t != null && engine.isSplit(t)) act(if (engine.zoomedPane(t.group) != null) "unzoom_pane" else "zoom_pane", keys(com.lulabs.consolu.desktop.term.AppShortcut.ZOOM_PANE), Icons.Outlined.Fullscreen) { app.nav = Nav.SESSIONS; engine.toggleZoom() }
+        // 1.12.0: the focused pane becomes a tab of its own (its session stays as it is)
+        if (t != null && engine.isSplit(t)) act("pane_to_tab", icon = Icons.Outlined.OpenInNew) { app.nav = Nav.SESSIONS; engine.movePaneToNewTab(t.id) }
     }
     // 0.1.20: Type into all tabs (on with every connected session / off; Choose… picks some)
     if (engine != null && engine.tabObjects.count { com.lulabs.consolu.desktop.session.Broadcast.isLive(it) } > 1 || engine != null && com.lulabs.consolu.desktop.session.Broadcast.isOn(engine)) {

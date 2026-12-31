@@ -43,6 +43,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.VerticalSplit
+import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.foundation.combinedClickable
@@ -324,8 +325,9 @@ private fun TabChip(engine: SessionEngine, tab: Tab, index: Int, count: Int, act
     var dragX by remember { mutableStateOf(0f) }
     var chipW by remember { mutableStateOf(1) }
     val density = androidx.compose.ui.platform.LocalDensity.current
-    LaunchedEffect(hovered, tab.state, tab.info?.stage) {
-        if (hovered) onHint(tabHint(tab, engine) + if (index < 9) "  ·  Ctrl+${index + 1}" else "") else onHint(null)
+    val zoomHint = engine.zoomedPane(tab.group)?.let { _ -> keyLabel(com.lulabs.consolu.desktop.term.AppShortcut.ZOOM_PANE).let { k -> if (k.isEmpty()) tr("pane.zoomed_hint_nokey") else tr("pane.zoomed_hint", k) } }
+    LaunchedEffect(hovered, tab.state, tab.info?.stage, zoomHint) {
+        if (hovered) onHint(tabHint(tab, engine) + (zoomHint?.let { "  ·  $it" } ?: "") + if (index < 9) "  ·  Ctrl+${index + 1}" else "") else onHint(null)
     }
     // a chip that goes away while hovered (middle-click / close button / Close others) takes its hint with it
     DisposableEffect(tab.id) { onDispose { onHint(null) } }
@@ -387,13 +389,16 @@ private fun TabChip(engine: SessionEngine, tab: Tab, index: Int, count: Int, act
                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal, color = if (active) t.text else t.muted)
             }
             if (panes.size > 1) {
-                // 0.1.19: a split tab: the split mark and how many panes it has
+                // 0.1.19: a split tab: the split mark and how many panes it has. 1.12.0: while one pane is zoomed the mark
+                // says so (full-size icon, accent), so the other panes never look gone
+                val zoomedNow = engine.zoomedPane(tab.group) != null
                 Spacer(Modifier.width(6.dp))
-                Row(Modifier.probe("tab-split:" + tab.group).clip(RoundedCornerShape(4.dp)).background(t.surface2).padding(horizontal = 4.dp, vertical = 1.dp)
-                    .semantics { contentDescription = tr("pane.count", panes.size) }, verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Outlined.VerticalSplit, null, Modifier.size(12.dp), tint = t.muted)
+                Row(Modifier.probe("tab-split:" + tab.group).probe(if (zoomedNow) "tab-zoomed:" + tab.group else "tab-unzoomed:" + tab.group)
+                    .clip(RoundedCornerShape(4.dp)).background(if (zoomedNow) t.accentSoft else t.surface2).padding(horizontal = 4.dp, vertical = 1.dp)
+                    .semantics { contentDescription = if (zoomedNow) tr("pane.count_zoomed", panes.size) else tr("pane.count", panes.size) }, verticalAlignment = Alignment.CenterVertically) {
+                    Icon(if (zoomedNow) Icons.Outlined.Fullscreen else Icons.Outlined.VerticalSplit, null, Modifier.size(12.dp), tint = if (zoomedNow) t.accentText else t.muted)
                     Spacer(Modifier.width(2.dp))
-                    Text(panes.size.toString(), fontSize = 11.sp, color = t.muted, maxLines = 1)
+                    Text(panes.size.toString(), fontSize = 11.sp, color = if (zoomedNow) t.accentText else t.muted, maxLines = 1)
                 }
             }
             val logging = panes.firstOrNull { it.terminal?.logFile != null }?.terminal?.logFile
@@ -490,7 +495,10 @@ private fun TabActions(engine: SessionEngine, tab: Tab, onHint: (String?) -> Uni
         TabState.CONNECTED -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             val shown = engine.panelOwner(tab.group)?.takeIf { it === tab || it.state == TabState.CONNECTED }?.panel ?: SidePanel.NONE
             ChromeIcon(Icons.Outlined.Folder, tr("session.panel.files"), keyLabel(com.lulabs.consolu.desktop.term.AppShortcut.FILES), shown == SidePanel.FILES, onHint, toggle = true) { engine.activate(tab.id); engine.toggleFiles() }
-            ChromeIcon(Icons.Outlined.SettingsEthernet, tr("session.panel.forwards"), keyLabel(com.lulabs.consolu.desktop.term.AppShortcut.FORWARDS), shown == SidePanel.FORWARDS, onHint, toggle = true) { engine.activate(tab.id); engine.toggleForwards() }
+            // 1.12.0: forwards at a glance: a badge on the button (how many listen, "!" when one failed), the ports in its hint
+            val glance = rememberForwardGlance(engine, tab.group)
+            ChromeIcon(Icons.Outlined.SettingsEthernet, tr("session.panel.forwards"), keyLabel(com.lulabs.consolu.desktop.term.AppShortcut.FORWARDS), shown == SidePanel.FORWARDS, onHint, toggle = true,
+                badge = glance.badge, badgeErr = glance.failed.isNotEmpty(), extra = com.lulabs.consolu.desktop.fwd.ForwardGlance.text(glance), probeName = "fwd-button") { engine.activate(tab.id); engine.toggleForwards() }
             Box(Modifier.padding(horizontal = 4.dp).width(1.dp).height(20.dp).background(t.line))
             ChromeIcon(Icons.Outlined.LinkOff, tr("session.disconnect"), keyLabel(com.lulabs.consolu.desktop.term.AppShortcut.DISCONNECT), false, onHint) { engine.requestDisconnect(tab.id) }
         }
@@ -511,24 +519,56 @@ private fun TabActions(engine: SessionEngine, tab: Tab, onHint: (String?) -> Uni
     }
 }
 
+/** 1.12.0: the forwards of every pane of [group], summed up, kept current by the forward manager's change calls. */
 @Composable
-private fun ChromeIcon(icon: ImageVector, label: String, shortcut: String, checked: Boolean, onHint: (String?) -> Unit, toggle: Boolean = false, onClick: () -> Unit) {
+private fun rememberForwardGlance(engine: SessionEngine, group: String): com.lulabs.consolu.desktop.fwd.ForwardGlance.Summary {
+    val panes = engine.panesOf(group)
+    val sids = panes.mapNotNull { it.sessionId }.toSet()
+    // saved forwards added, edited or removed (the panel saves the host; nothing starts or stops for a failed one)
+    val hosts = panes.map { it.host }
+    var tick by remember { mutableStateOf(0) }
+    DisposableEffect(sids) {
+        val l: (String) -> Unit = { s -> if (s in sids) tick++ }   // the forward manager calls on the UI thread
+        engine.forwards.addListener(l)
+        onDispose { engine.forwards.removeListener(l) }
+    }
+    return remember(sids, tick, hosts) {
+        try { com.lulabs.consolu.desktop.fwd.ForwardGlance.of(sids.flatMap { engine.forwards.list(it) }) } catch (_: Exception) { com.lulabs.consolu.desktop.fwd.ForwardGlance.NONE }
+    }
+}
+
+@Composable
+private fun ChromeIcon(icon: ImageVector, label: String, shortcut: String, checked: Boolean, onHint: (String?) -> Unit, toggle: Boolean = false,
+                       badge: String? = null, badgeErr: Boolean = false, extra: String? = null, probeName: String? = null, onClick: () -> Unit) {
     val t = LocalTokens.current
     val hover = remember { MutableInteractionSource() }
     val hovered by hover.collectIsHoveredAsState()
-    LaunchedEffect(hovered, shortcut) { onHint(if (hovered) (if (shortcut.isEmpty()) label else "$label  $shortcut") else null) }
+    val base = if (shortcut.isEmpty()) label else "$label  $shortcut"
+    val full = if (extra == null) base else "$extra  ·  $base"
+    LaunchedEffect(hovered, full) { onHint(if (hovered) full else null) }
+    if (probeName != null && com.lulabs.consolu.desktop.ui.common.UiProbe.enabled) androidx.compose.runtime.SideEffect {
+        com.lulabs.consolu.desktop.ui.common.UiProbe.texts["$probeName-badge"] = badge ?: ""
+        com.lulabs.consolu.desktop.ui.common.UiProbe.texts["$probeName-hint"] = full
+    }
     Box(
-        Modifier.size(32.dp).clip(RoundedCornerShape(6.dp))
+        Modifier.size(32.dp).then(if (probeName != null) Modifier.probe(probeName) else Modifier).clip(RoundedCornerShape(6.dp))
             .background(when { checked -> t.accentSoft; hovered -> t.surface2; else -> Color.Transparent })
             .hoverable(hover).clickable(onClick = onClick)
             .semantics {
                 role = androidx.compose.ui.semantics.Role.Button
-                contentDescription = if (shortcut.isEmpty()) label else "$label ($shortcut)"
+                contentDescription = (if (shortcut.isEmpty()) label else "$label ($shortcut)") + (extra?.let { ", $it" } ?: "")
                 // Files / Port forwards open a side panel: say whether it's open
                 if (toggle) stateDescription = tr(if (checked) "ui.a11y.expanded" else "ui.a11y.collapsed")
             },
         contentAlignment = Alignment.Center,
-    ) { Icon(icon, null, Modifier.size(18.dp), tint = if (checked) t.accentText else t.muted) }
+    ) {
+        Icon(icon, null, Modifier.size(18.dp), tint = if (checked) t.accentText else t.muted)
+        if (badge != null) Box(Modifier.align(Alignment.TopEnd).padding(top = 2.dp, end = 1.dp).then(if (probeName != null) Modifier.probe("$probeName-badge") else Modifier)
+            .height(13.dp).widthIn(min = 13.dp).clip(RoundedCornerShape(7.dp)).background(if (badgeErr) t.err else t.accent).padding(horizontal = 3.dp),
+            contentAlignment = Alignment.Center) {
+            Text(badge, fontSize = 9.sp, lineHeight = 9.sp, fontWeight = FontWeight.Bold, color = if (badgeErr) (if (t.dark) Color(0xFF2A0A0A) else Color.White) else t.onAccent, maxLines = 1)
+        }
+    }
 }
 
 // ------------------------------------------------------------------------------------------------ tab content

@@ -28,6 +28,8 @@ object TabMenu {
         "pane.split_right" to true,
         "pane.split_down" to true,
         if (engine.isSplit(tab)) (if (engine.zoomedPane(tab.group) != null) "pane.unzoom" else "pane.zoom") to true else null,
+        // 1.12.0: the pane leaves the split and gets a tab of its own
+        if (engine.isSplit(tab)) "pane.to_tab" to true else null,
         // 0.1.19: log the (focused) pane's output to a text file
         (if (tab.terminal?.logFile != null) "log.stop" else "log.start") to (tab.terminal != null),
         // 1.2.0: what the pane shows now (screen + scrollback) as a text file
@@ -85,6 +87,7 @@ object TabMenu {
             "pane.split_right" -> { engine.activate(tab.id); engine.split(tab.id, SplitDir.RIGHT) }
             "pane.split_down" -> { engine.activate(tab.id); engine.split(tab.id, SplitDir.DOWN) }
             "pane.zoom", "pane.unzoom" -> { engine.activate(tab.id); engine.toggleZoom() }
+            "pane.to_tab" -> engine.movePaneToNewTab(tab.id)
             "bcast.menu.start" -> { Broadcast.start(engine); engine.tabById(engine.activeId)?.terminal?.focus() }
             "bcast.menu.include" -> engine.panesOf(tab.group).forEach { Broadcast.setIncluded(engine, it, true) }
             "bcast.menu.exclude" -> engine.panesOf(tab.group).forEach { Broadcast.setIncluded(engine, it, false) }

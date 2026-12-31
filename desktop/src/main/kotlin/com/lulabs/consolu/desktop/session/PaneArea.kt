@@ -115,6 +115,23 @@ private fun DividerHandle(engine: SessionEngine, group: String, d: PaneDivider, 
     Box(Modifier.at(d.rect).probe("pane-div:$group:$path")
         .hoverable(hover).pointerHoverIcon(cursor)
         .semantics { contentDescription = tr("pane.divider") }
+        // 1.12.0: a double-click shares the split evenly again. Windows gives the release the press's click count even when
+        // the mouse moved in between, so a click-then-drag must not count: only a release where it was pressed, no drag.
+        .pointerInput(group, path, "even") {
+            awaitPointerEventScope {
+                var down: java.awt.Point? = null
+                while (true) {
+                    val e = awaitPointerEvent(PointerEventPass.Initial)
+                    val m = e.nativeEvent as? java.awt.event.MouseEvent
+                    if (e.type == PointerEventType.Press && m != null) down = m.point
+                    val still = m != null && down != null && kotlin.math.abs(m.x - down!!.x) <= 3 && kotlin.math.abs(m.y - down!!.y) <= 3
+                    if (e.type == PointerEventType.Release && m != null && m.clickCount == 2 && m.button == java.awt.event.MouseEvent.BUTTON1 && still && !dragging) {
+                        engine.evenSplit(group, cur.path)
+                        engine.tabById(engine.activeId)?.terminal?.focus()
+                    }
+                }
+            }
+        }
         .pointerInput(group, path) {
             detectDragGestures(
                 onDragStart = { dragging = true },
