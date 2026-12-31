@@ -158,6 +158,9 @@ object Keymap {
         AppShortcut.FIND to Meta("ux.keys.find", KeyGroup.TERMINAL, listOf(cs(KeyEvent.VK_F))),
         // 0.1.20: no key unless the user picks one
         AppShortcut.BROADCAST to Meta("bcast.key", KeyGroup.TERMINAL, emptyList()),
+        // 1.6.0: previous / next command (prompts the shell marks); the keys Ghostty uses for the same thing
+        AppShortcut.PREV_COMMAND to Meta("mark.keys.prev", KeyGroup.TERMINAL, listOf(cs(KeyEvent.VK_PAGE_UP))),
+        AppShortcut.NEXT_COMMAND to Meta("mark.keys.next", KeyGroup.TERMINAL, listOf(cs(KeyEvent.VK_PAGE_DOWN))),
         AppShortcut.PALETTE to Meta("ux.keys.palette", KeyGroup.APP, listOf(cs(KeyEvent.VK_P))),
         AppShortcut.FILES to Meta("ux.keys.files", KeyGroup.APP, listOf(cs(KeyEvent.VK_E))),
         AppShortcut.FORWARDS to Meta("ux.keys.forwards", KeyGroup.APP, listOf(cs(KeyEvent.VK_O))),

@@ -43,7 +43,9 @@ class TerminalShortcutsTest {
         assertEquals(AppShortcut.PREV_TAB, c(KeyEvent.VK_TAB, shift = true))
         assertEquals(AppShortcut.NEXT_TAB, c(KeyEvent.VK_PAGE_DOWN))
         assertEquals(AppShortcut.PREV_TAB, c(KeyEvent.VK_PAGE_UP))
-        assertNull(c(KeyEvent.VK_PAGE_DOWN, shift = true))
+        // 1.6.0: Ctrl+Shift+Page Up / Down jump between commands, not tabs
+        assertEquals(AppShortcut.NEXT_COMMAND, c(KeyEvent.VK_PAGE_DOWN, shift = true))
+        assertEquals(AppShortcut.PREV_COMMAND, c(KeyEvent.VK_PAGE_UP, shift = true))
     }
 
     @Test fun noCtrlOrExtraModifiersIsNeverAnAppShortcut() {

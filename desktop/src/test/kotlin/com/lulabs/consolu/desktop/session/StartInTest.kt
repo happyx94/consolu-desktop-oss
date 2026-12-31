@@ -34,8 +34,8 @@ class StartInTest {
         val w = r.next!!
         assertEquals("", r.type); assertEquals(2_000L, w.reportedAt)
         assertEquals(StartIn.Step("", w), StartIn.onTick(w, 2_050, 2_000))
-        // width unknown (no terminal on screen): the plain cd line
-        assertEquals(StartIn.Step(" cd '/srv'\rhtop\r", null), StartIn.onTick(w, 2_200, 2_000))
+        // quiet: the cd line, then Run on connect; the terminal is told which folder the cd goes to (PromptMarks tidies)
+        assertEquals(StartIn.Step(" cd '/srv'\rhtop\r", null, "/srv"), StartIn.onTick(w, 2_200, 2_000))
         // a shell that keeps printing: at the latest PROMPT_CAP_MS after the report
         assertEquals(" cd '/srv'\rhtop\r", StartIn.onTick(w, 2_000 + StartIn.PROMPT_CAP_MS, 2_000 + StartIn.PROMPT_CAP_MS - 10).type)
         // a second report while waiting keeps the first time
@@ -48,39 +48,16 @@ class StartInTest {
         assertNull(StartIn.pending("rel/dir", null, tmux = false, sameFolder = true, now = 0))
     }
 
-    @Test fun theCdLineIsTakenOffTheScreen() {
-        // prompt "$ " (2 cells) on an 80-column terminal: one row up, then clear
-        val one = StartIn.cdTyped("/srv/app-1", 2, 80)!!
-        assertEquals(" cd '/srv/app-1' && printf '\\033[1A\\r\\033[J'", one)
-        // the line wraps: as many rows as the prompt + line take
-        val longPath = "/srv/" + "x".repeat(60)
-        val two = StartIn.cdTyped(longPath, 30, 80)!!
-        assertEquals(2, (30 + StartIn.cells(two) + 79) / 80)
-        assertEquals(true, two.endsWith(StartIn.hideTail(2)))
-        // exactly the width: still the rows it takes, not one more
-        val cd = StartIn.cdLine("/srv/a")!!
-        val col = 80 - StartIn.cells(cd + StartIn.hideTail(1))
-        assertEquals(cd + StartIn.hideTail(1), StartIn.cdTyped("/srv/a", col, 80))
-        // wide characters count twice
-        assertEquals(4, StartIn.cells("中文"))
-        assertEquals(3, StartIn.cells("a中"))
-        // too many rows, a narrow or unknown width: the plain line (never clear rows above it)
-        assertEquals(StartIn.cdLine("/" + "y".repeat(400)), StartIn.cdTyped("/" + "y".repeat(400), 2, 80))
-        assertEquals(" cd '/srv'", StartIn.cdTyped("/srv", 2, 10))
-        assertEquals(" cd '/srv'", StartIn.cdTyped("/srv", -1, 80))
-        assertEquals(" cd '/srv'", StartIn.cdTyped("/srv", 80, 80))
-        assertNull(StartIn.cdTyped("rel", 2, 80))
-        // widths terminals disagree on (combining marks, zero-width joiners, emoji): the plain line
-        assertEquals(" cd '/srv/cafe\u0301'", StartIn.cdTyped("/srv/cafe\u0301", 2, 80))
-        assertEquals(" cd '/srv/a\u200Db'", StartIn.cdTyped("/srv/a\u200Db", 2, 80))
-        assertEquals(" cd '/srv/\uD83D\uDE80'", StartIn.cdTyped("/srv/\uD83D\uDE80", 2, 80))
-        assertEquals(true, StartIn.cdTyped("/srv/中文", 2, 80)!!.contains("printf"))
-        // through onTick with the prompt's place known
+    @Test fun theCdIsPlainAndNamesItsFolder() {
+        // 1.6.0: no printf tail any more (any prompt shape works: the terminal measures where the prompt began)
         val p = StartIn.pending("/srv/app-1", null, tmux = false, sameFolder = true, now = 0)!!
         val w = StartIn.onReport(p, "/home/ci", 100).next!!
-        assertEquals(StartIn.Step(one + "\r", null), StartIn.onTick(w, 400, 150, col = 2, cols = 80))
-        // still printing at the cap: the cursor can move before Enter, so nothing is cleared
-        assertEquals(StartIn.Step(" cd '/srv/app-1'\r", null), StartIn.onTick(w, 100 + StartIn.PROMPT_CAP_MS, 100 + StartIn.PROMPT_CAP_MS - 5, col = 2, cols = 80))
+        assertEquals(StartIn.Step(" cd '/srv/app-1'\r", null, "/srv/app-1"), StartIn.onTick(w, 400, 150))
+        // at the cap too
+        assertEquals("/srv/app-1", StartIn.onTick(w, 100 + StartIn.PROMPT_CAP_MS, 100 + StartIn.PROMPT_CAP_MS - 5).cdDir)
+        // Run on connect alone names no folder
+        assertNull(StartIn.onTick(StartIn.pending(null, "htop", tmux = false, sameFolder = true, now = 0)!!, 700, 300).cdDir)
+        assertEquals(false, StartIn.onTick(w, 400, 150).type.contains("printf"))
     }
 
     @Test fun noReportMeansNoFolderChange() {

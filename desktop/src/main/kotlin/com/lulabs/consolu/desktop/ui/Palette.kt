@@ -159,6 +159,8 @@ internal fun paletteEntries(app: AppState, dark: Boolean, setQuery: (String) -> 
     if (engine != null && engine.droppedTabCount() >= 2) act("reconnect_all", icon = Icons.Outlined.Refresh) { app.nav = Nav.SESSIONS; engine.reconnectAll() }
     if (engine != null && engine.closedTabs.isNotEmpty()) act("reopen_closed", keys(com.lulabs.consolu.desktop.term.AppShortcut.REOPEN_CLOSED), Icons.Outlined.Restore) { app.nav = Nav.SESSIONS; engine.reopenClosed() }
     if (engine != null && activeTab != null && engine.tabById(activeTab.id)?.terminal != null) act("save_output", icon = Icons.Outlined.Save) { app.nav = Nav.SESSIONS; engine.saveOutput(activeTab.id) }
+    // 1.6.0: the last command's output (shells that mark commands)
+    if (engine != null && activeTab != null && engine.tabById(activeTab.id)?.terminal?.marks?.hasOutput() == true) act("copy_last_output", icon = Icons.Outlined.ContentCopy) { app.nav = Nav.SESSIONS; engine.copyLastOutput(activeTab.id) }
     act("run_snippet", icon = Icons.Outlined.PlayArrow) { setQuery("#") }
     act("import_backup", icon = Icons.Outlined.FileDownload) { openBackupImport(app) }
     return out

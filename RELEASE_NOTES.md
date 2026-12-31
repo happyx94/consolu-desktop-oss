@@ -1,61 +1,59 @@
-# Consolu for Windows 1.5.0
+# Consolu for Windows 1.6.0
 
-Shell setup lines you can copy, new panes that open without leaving a `cd` behind, and file transfers on the taskbar.
+Jump between commands, copy what the last one printed, and new panes that open with one clean prompt, whatever your prompt looks like.
 
 ## New
 
-- **Shell setup lines.** **Settings → Terminal** now has **Copy for bash** and **Copy for zsh**. Each copies a few lines that make the server's shell report its folder and when commands finish. Paste them at the end of `~/.bashrc` or `~/.zshrc` on the server and open a new tab: new panes in the same folder, **Follow terminal folder** in Files and finished-command notices then work. Consolu only copies the lines; it never changes files on the server.
-- **New panes open quietly.** **Duplicate**, **Split** and reopened tabs still go back to the folder you were in, but the `cd` line is taken off the screen right after it runs. It also waits until the prompt has finished drawing, so it no longer lands in the middle of a slow login banner.
-- **Transfers on the taskbar.** Uploads and downloads show a progress bar on Consolu's taskbar button, so you can keep an eye on a big one from another app. It turns yellow while a transfer waits for the connection to come back.
-- **Copy folder path.** When the shell has reported its folder, the tab's right-click menu has **Copy folder path**, handy for `scp`, Explorer or a chat.
+- **Jump between commands.** **Ctrl+Shift+Page Up** scrolls back to the previous command's prompt, **Ctrl+Shift+Page Down** to the next one, and past the newest one you're back at the bottom. Handy for finding where a long build or log started. Both keys can be changed in **Settings → Keyboard**.
+- **Copy last output.** The tab's right-click menu and the command palette have **Copy last output**: it copies what the last command printed, without dragging a selection through the scrollback. Lines the terminal wrapped are joined back into one.
+
+Both work with the shell setup lines from **Settings → Terminal** (or any shell integration that marks prompts and commands, like the one many prompt themes ship).
 
 ## Fixed
 
-- A stray `%` in a folder name no longer stops Consolu from following the shell's folder, and folder names with emoji are read correctly.
-- Switching back to Consolu no longer takes the show/hide key twice in a row.
+- **Cleaner new panes.** **Duplicate**, **Split** and reopened tabs go back to your folder and now leave exactly one clean prompt. Consolu no longer guesses how wide your prompt is; it looks at where the prompt actually started. This fixes two-line prompts showing their first line twice, and works with prompts that redraw themselves shorter after Enter (the transient prompt in powerlevel10k and starship setups), a blank line before the prompt, and narrow split panes where the `cd` line wraps.
 
 ## Tested on every build
 
-On top of the 1.4.0 checks, each Windows build now also goes through:
+On top of the 1.5.0 checks, each build now also goes through:
 
-- the `cd` line of a duplicated, split or reopened tab being gone from the screen once it ran
-- Copy for bash and Copy for zsh putting their lines on the clipboard, in English and Traditional Chinese
-- Copy folder path from the tab menu
-- an upload putting a progress bar on the taskbar button and taking it away when done
+- a new pane's `cd` leaving one clean prompt for a one-line, a two-line and a transient prompt in the real app window
+- the same with real bash and zsh on Linux, including a zsh transient prompt and a bash prompt redrawn shorter after Enter
+- Ctrl+Shift+Page Up / Page Down moving between three commands and back to the bottom
+- Copy last output from the tab menu, in English and Traditional Chinese
 
 ## Known issues
 
 - The installer is not code-signed yet, so Windows SmartScreen may warn on first install. Choose **More info → Run anyway** to continue.
-- When the terminal is very narrow, the shell is still printing, or the `cd` line would take more than three rows, the line stays on screen as before.
-- With a two-line prompt, the first prompt line can show twice after a new pane opens.
+- Jump and Copy last output only know about commands run since the tab opened, and need the shell to mark them (see above). They keep working after the window or a pane changes size.
+- When the prompt doesn't start at the left edge, or the shell is still printing, the `cd` line of a new pane stays on screen as before.
 
-# Consolu for Windows 1.5.0（繁體中文）
+# Consolu for Windows 1.6.0（繁體中文）
 
-可複製的 Shell 設定、新窗格開啟時不再留下 `cd` 那一行，檔案傳輸也會顯示在工作列上。
+在指令之間跳轉、複製上一個指令的輸出，新窗格不管你的提示字元長什麼樣子，都只留下一個乾淨的提示字元。
 
 ## 新功能
 
-- **Shell 設定。** 「設定 → 終端機」新增「複製 bash 版」和「複製 zsh 版」。會複製幾行設定，讓伺服器的 Shell 回報目前的資料夾和指令何時結束。貼到伺服器上 `~/.bashrc` 或 `~/.zshrc` 的最後面，再開一個新分頁，新窗格回到同一個資料夾、檔案面板的「跟隨終端機資料夾」和指令完成通知就能使用。Consolu 只負責複製，不會改動伺服器上的檔案。
-- **新窗格安靜地開啟。** 「複製分頁」、「分割」和重新開啟的分頁一樣會回到你原本的資料夾，但那行 `cd` 執行後就會從畫面上清掉。它也會等提示字元畫完才輸入，不會再插進很慢的登入訊息中間。
-- **工作列顯示傳輸進度。** 上傳和下載會在 Consolu 的工作列按鈕上顯示進度條，切到其他程式也看得到大檔案的進度。傳輸在等待重新連線時會變成黃色。
-- **複製資料夾路徑。** Shell 回報了目前資料夾時，分頁的右鍵選單會有「複製資料夾路徑」，方便用在 `scp`、檔案總管或聊天訊息裡。
+- **在指令之間跳轉。** 按 **Ctrl+Shift+Page Up** 捲回上一個指令的提示字元，**Ctrl+Shift+Page Down** 往下一個，超過最新的一個就回到最底部。很適合找一段長長的編譯或記錄是從哪裡開始的。兩個按鍵都能在「設定 → 鍵盤」更改。
+- **複製上一個輸出。** 分頁的右鍵選單和命令面板新增「複製上一個輸出」，直接複製上一個指令印出的內容，不用在捲動緩衝區裡拖曳選取。終端機自動換行的內容會接回同一行。
+
+這兩項功能搭配「設定 → 終端機」的 Shell 設定使用（或任何會標記提示字元和指令的 Shell 整合，很多提示字元主題都有）。
 
 ## 修正
 
-- 資料夾名稱裡單獨的 `%` 不會再讓 Consolu 停止跟隨 Shell 的資料夾，含有表情符號的資料夾名稱也能正確讀取。
-- 切回 Consolu 時，不會再連續兩次重新註冊顯示／隱藏快速鍵。
+- **更乾淨的新窗格。** 「複製分頁」、「分割」和重新開啟的分頁會回到你的資料夾，現在只留下一個乾淨的提示字元。Consolu 不再猜提示字元有多寬，而是看它實際從哪裡開始。修正了兩行提示字元第一行出現兩次的問題，也支援按 Enter 後會把自己重畫得更短的提示字元（powerlevel10k、starship 設定中的 transient prompt）、前面有空行的提示字元，以及 `cd` 那行會自動換行的窄分割窗格。
 
 ## 每個版本都會測試
 
-除了 1.4.0 的檢查，每個 Windows 版本現在還會測試：
+除了 1.5.0 的檢查，每個版本現在還會測試：
 
-- 複製、分割或重新開啟的分頁執行完 `cd` 後，畫面上不再留下那一行
-- 「複製 bash 版」和「複製 zsh 版」把設定放到剪貼簿，英文和繁體中文都測
-- 從分頁選單「複製資料夾路徑」
-- 上傳時工作列按鈕出現進度條，完成後消失
+- 在實際的程式視窗中，新窗格的 `cd` 對單行、兩行和 transient 提示字元都只留下一個乾淨的提示字元
+- 在 Linux 上用真正的 bash 和 zsh 測同樣的情況，包括 zsh 的 transient 提示字元，以及按 Enter 後重畫得更短的 bash 提示字元
+- Ctrl+Shift+Page Up／Page Down 在三個指令之間移動，再回到最底部
+- 從分頁選單「複製上一個輸出」，英文和繁體中文都測
 
 ## 已知問題
 
 - 安裝程式尚未程式碼簽章，第一次安裝時 Windows SmartScreen 可能會警告。請選「其他資訊 → 仍要執行」繼續。
-- 終端機很窄、Shell 還在輸出，或那行 `cd` 會超過三行時，它會像以前一樣留在畫面上。
-- 使用兩行的提示字元時，新窗格開啟後第一行提示字元可能會出現兩次。
+- 跳轉和「複製上一個輸出」只認得分頁開啟後執行的指令，而且需要 Shell 標記指令（見上方）。視窗或窗格大小改變後也能照常使用。
+- 提示字元不是從最左邊開始，或 Shell 還在輸出時，新窗格的 `cd` 那行會像以前一樣留在畫面上。

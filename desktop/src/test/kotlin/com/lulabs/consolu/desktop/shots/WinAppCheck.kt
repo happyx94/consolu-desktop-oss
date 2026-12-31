@@ -92,6 +92,12 @@ import javax.swing.SwingUtilities
  *  - the show / hide key checks are real checks now (they were NOTE lines while they settled in);
  *  - Settings → Terminal → Copy for bash / zsh puts the shell lines on the clipboard; the tab menu copies the folder;
  *  - a file transfer puts a progress bar on the taskbar button and takes it away when done.
+ * 1.6.0 adds:
+ *  - the shell reports where prompts and output are (OSC 7 / 133); a new pane's cd leaves one clean prompt for a
+ *    one-line, a two-line and a transient (redrawn shorter after Enter) prompt;
+ *  - Ctrl+Shift+Page Up / Page Down scroll to the previous / next command's prompt, and back to the bottom;
+ *  - Copy last output (tab menu, English and Chinese) puts the last command's output on the clipboard;
+ *  - the click-away check waits for the new pane to settle before typing (it used to race its cd).
  * Screenshots go to the folder in args[0]. Prints `CHECK PASS|FAIL …`; exit 2 on any FAIL.
  */
 private val wr = ArrayList<String>()
@@ -100,6 +106,11 @@ private val sessionsOpened = AtomicInteger()
 private val shellsStarted = AtomicInteger()
 /** While set, the servers take a few seconds to accept a key, so a new pane stays "connecting" long enough to click away. */
 @Volatile private var slowAuth = false
+/** 1.6.0: the prompt [LineShell] draws: one line, two lines, or two lines redrawn as "> command" after Enter. */
+private enum class PromptMode { ONE, TWO, TRANSIENT }
+@Volatile private var promptMode = PromptMode.ONE
+/** 1.6.0: while set, [LineShell] marks each command's output (OSC 133 C / D), as shells with the setup lines do. */
+@Volatile private var markOutput = false
 
 /** A tiny line shell: echoes what is typed, runs `echo …`, `clear` and `exit`. No bracketed paste (so the paste card shows). */
 private class LineShell : Command, Runnable {
@@ -118,7 +129,12 @@ private class LineShell : Command, Runnable {
         val line = java.io.ByteArrayOutputStream()
         // 1.4.0: like a shell with integration, each prompt reports the folder (OSC 7)
         var cwd = "/home/ci"
-        fun prompt() = w("\u001b]7;file://localhost" + cwd.replace(" ", "%20") + "\u0007$ ")
+        var mode = promptMode
+        fun prompt() {
+            mode = promptMode
+            val report = "\u001b]7;file://localhost" + cwd.replace(" ", "%20") + "\u0007"
+            w(report + if (mode == PromptMode.ONE) "$ " else "\r\n[$cwd]\r\n$ ")
+        }
         try {
             w("ready\r\n"); prompt()
             while (open) {
@@ -126,8 +142,10 @@ private class LineShell : Command, Runnable {
                 when (b) {
                     13, 10 -> {
                         if (b == 10 && line.size() == 0) continue
-                        w("\r\n")
                         val cmd = line.toString(Charsets.UTF_8).trim(); line.reset()
+                        // 1.6.0: a transient prompt goes back to where the prompt began and redraws it short
+                        if (mode == PromptMode.TRANSIENT) w("\u001b[2A\r\u001b[J> $cmd\r\n") else w("\r\n")
+                        if (markOutput) w("\u001b]133;C\u0007")
                         when {
                             cmd == "exit" -> { exit?.onExit(0); return }
                             cmd == "clear" -> w("\u001b[H\u001b[2J")
@@ -137,20 +155,20 @@ private class LineShell : Command, Runnable {
                                 w("\u001b]52;c;" + b.take(5)); Thread.sleep(80); w(b.drop(5) + "\u0007copied\r\n")
                             }
                             // 1.4.0: a folder change reported the way shells with integration do (OSC 7)
+                            // (1.6.0: silent, like a real shell; the next prompt's report says where it is)
                             cmd.startsWith("cd ") -> {
-                                // 1.5.0: `cd '<dir>' && printf '<escapes>'` (Same folder takes its line off the screen):
-                                // the printf part is written the way a shell's printf would (octal escapes, \r)
-                                val tail = cmd.substringAfter(" && printf '", "").removeSuffix("'")
-                                var p = cmd.removePrefix("cd ").substringBefore(" && printf '").trim()
+                                var p = cmd.removePrefix("cd ").trim()
                                 if (p.startsWith("'") && p.endsWith("'") && p.length >= 2) p = p.substring(1, p.length - 1).replace("'\\''", "'")
                                 cwd = p
-                                if (tail.isNotEmpty()) w(tail.replace("\\033", "\u001b").replace("\\r", "\r"))
-                                w("cwd=" + p + "\r\n")
                             }
+                            cmd == "pwd" -> w(cwd + "\r\n")
+                            // 1.6.0: enough output to scroll
+                            cmd.startsWith("rows ") -> w((1..(cmd.removePrefix("rows ").toIntOrNull() ?: 1)).joinToString("") { "row $it\r\n" })
                             cmd.startsWith("echo ") -> w(cmd.removePrefix("echo ") + "\r\n")
                             cmd.isEmpty() -> {}
                             else -> w("$cmd: done\r\n")
                         }
+                        if (markOutput) w("\u001b]133;D;0\u0007")
                         prompt()
                     }
                     127, 8 -> if (line.size() > 0) { val a = line.toByteArray(); line.reset(); line.write(a, 0, a.size - 1); w("\b \b") }
@@ -331,6 +349,27 @@ private fun typeKeys(text: String) {
 }
 private fun setClip(s: String) { sw { java.awt.Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(s), null) }; Thread.sleep(200) }
 private fun screenOf(tab: Tab?): String { var s = ""; tab?.terminal?.let { v -> sw { s = v.screenText() } }; return s }
+/** 1.6.0: true once [tab]'s screen hasn't changed for [quietMs] (within [ms]). */
+private fun settled(tab: Tab?, quietMs: Long, ms: Long): Boolean {
+    val end = System.currentTimeMillis() + ms
+    var last = screenOf(tab); var since = System.currentTimeMillis()
+    while (System.currentTimeMillis() < end) {
+        Thread.sleep(100)
+        val now = screenOf(tab)
+        if (now != last) { last = now; since = System.currentTimeMillis() } else if (System.currentTimeMillis() - since >= quietMs) return true
+    }
+    return false
+}
+/** 1.6.0: the top line shown in [tab]'s pane (scrolled into the scrollback or not), and how far up it is scrolled. */
+private fun topLine(tab: Tab?): Pair<String, Int> {
+    var r = "" to 0
+    tab?.terminal?.let { v -> sw {
+        val m = (v.widget.terminalPanel as com.jediterm.terminal.ui.TerminalPanel).verticalScrollModel
+        val b = v.widget.terminalTextBuffer
+        b.lock(); try { r = b.getLine(m.value).text.trimEnd() to m.value } finally { b.unlock() }
+    } }
+    return r
+}
 private fun lines(tab: Tab?, exact: String) = screenOf(tab).lines().count { it.trimEnd() == exact }
 private fun live(t: Tab?) = t != null && t.state == TabState.CONNECTED && t.terminal != null && t.shellAttached
 private fun focusedTerminal(engine: SessionEngine): Tab? {
@@ -526,10 +565,15 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     ck("click-away: the clicked pane is the active one", waitUntil(2_000) { engine.activeId == c1?.id })
     ck("click-away: the new pane connects", waitUntil(40_000) { live(c2) })
     slowAuth = false
-    Thread.sleep(1000)
+    // 1.6.0: the new pane types its cd (same folder) right after it connects; wait until that is done and its screen
+    // has stopped changing, so the keys below can't race it
+    ck("click-away: the new pane has settled", waitUntil(15_000) { c2?.typing == null } && settled(c2, 600, 10_000))
+    Thread.sleep(400)
     ck("click-away: the keyboard stays in the clicked pane after the new one is up (owner: ${focusedTerminal(engine)?.id})", focusedTerminal(engine) === c1 && engine.activeId == c1?.id)
     typeKeys("echo stayed\n")
-    ck("click-away: typing lands in the clicked pane", waitUntil(4_000) { lines(c1, "stayed") == 1 } && lines(c2, "stayed") == 0)
+    val typedHere = waitUntil(4_000) { lines(c1, "stayed") == 1 } && lines(c2, "stayed") == 0
+    if (!typedHere) println("click-away screens:\n--- clicked pane\n${screenOf(c1)}\n--- new pane\n${screenOf(c2)}")
+    ck("click-away: typing lands in the clicked pane", typedHere)
     sw { engine.closeTabs(engine.tabObjects.map { it.id }) }
     waitUntil(5_000) { engine.tabObjects.isEmpty() }
 
@@ -956,24 +1000,26 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     if (dirItem != null) { move(dirItem); press(InputEvent.BUTTON1_DOWN_MASK) }
     ck("copy folder path: the folder is on the clipboard (${clip()})", waitUntil(3_000) { clip() == "/srv/app-1" })
     sw { b1!!.terminal!!.focus() }; Thread.sleep(300)
+    // 1.6.0: the cd is silent (as in a real shell) and the new pane shows one clean prompt: the shell's own lines, then
+    // straight away the prompt that ran the host's line, in /srv/app-1
     fun cwdThenStart(t: Tab?): Boolean {
         val s = screenOf(t).lines().map { it.trimEnd() }
-        val a = s.indexOf("cwd=/srv/app-1"); val b = s.indexOf("started-by-host")
-        return a >= 0 && b > a
+        val r = s.indexOf("ready")
+        return t?.shellCwd == "/srv/app-1" && r >= 0 && s.getOrNull(r + 1) == "$ echo started-by-host" && s.getOrNull(r + 2) == "started-by-host"
     }
     var dup: Tab? = null
     sw { dup = engine.duplicate(b1!!.id) }
     ck("same folder: the duplicate connects", waitUntil(40_000) { live(dup) })
     ck("same folder: the duplicate went to /srv/app-1, then ran the host's line", waitUntil(10_000) { cwdThenStart(dup) })
-    ck("same folder: the folder line stays one line", lines(dup, "cwd=/srv/app-1") == 1)
-    ck("same folder: the typed cd line was taken off the screen again", !screenOf(dup).contains("cd '/srv/app-1'") && !screenOf(dup).contains("printf"))
+    ck("same folder: one clean prompt, no empty one left from before the cd", screenOf(dup).lines().count { it.trimEnd().startsWith("$") } == 2)
+    ck("same folder: the typed cd line was taken off the screen again", !screenOf(dup).contains("cd '/srv/app-1'"))
     ck("negative control: … and the shell's own lines above it are still there", screenOf(dup).contains("ready"))
     shot(w, File(out, "20-same-folder-duplicate.png"), 300)
     var sp: Tab? = null
     sw { sp = engine.split(b1!!.id, com.lulabs.consolu.desktop.session.SplitDir.RIGHT) }
     ck("same folder: the split pane connects", waitUntil(40_000) { live(sp) })
     ck("same folder: the split pane went to /srv/app-1 too", waitUntil(10_000) { cwdThenStart(sp) })
-    ck("same folder: … with no cd line left in the narrower pane", !screenOf(sp).contains("cd '/srv/app-1'") && !screenOf(sp).contains("printf"))
+    ck("same folder: … with no cd line left in the narrower pane", !screenOf(sp).contains("cd '/srv/app-1'"))
     ck("negative control: … and the split pane's lines above it are still there", screenOf(sp).contains("ready"))
     // a reopened tab: what Reopen tabs on start saves carries the folder
     val st = com.lulabs.consolu.desktop.session.TabRestore.capture(engine, true, onlyGroup = dup!!.group)
@@ -996,7 +1042,7 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     ck("same folder off: the duplicate connects", waitUntil(40_000) { live(d2) })
     ck("same folder off: the host's line still runs", waitUntil(5_000) { lines(d2, "started-by-host") == 1 })
     Thread.sleep(800)
-    ck("negative control: … and no folder change was typed", lines(d2, "cwd=/srv/app-1") == 0 && !screenOf(d2).contains("cd '/srv"))
+    ck("negative control: … and no folder change was typed (${d2?.shellCwd})", d2?.shellCwd == "/home/ci" && !screenOf(d2).contains("cd '/srv"))
     sw { com.lulabs.consolu.desktop.term.TerminalPrefs.get().update { it.copy(sameFolder = true) } }
     sw { engine.closeTabs(engine.tabObjects.map { it.id }) }
     waitUntil(5_000) { engine.tabObjects.isEmpty() }
@@ -1039,6 +1085,78 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
         }
     }
     sw { app.setLanguage("en"); app.toast("") }
+    setClip("")
+
+    // ================================================================ 24. prompts the shell marks (1.6.0)
+    sw { app.connect(boot); app.nav = Nav.SESSIONS }
+    val m1 = engine.tabObjects.firstOrNull { it.host.id == boot.id }
+    ck("marks: tab connects", waitUntil(40_000) { live(m1) } && waitUntil(10_000) { lines(m1, "started-by-host") == 1 })
+    content(w).let { c -> move(java.awt.Point(c.x + c.width * 2 / 3, c.y + c.height / 2)) }
+    press(InputEvent.BUTTON1_DOWN_MASK)
+    sw { m1!!.terminal!!.focus() }; Thread.sleep(400)
+    typeKeys("cd /srv/app-1\n")
+    ck("marks: the shell's folder is known", waitUntil(4_000) { m1?.shellCwd == "/srv/app-1" })
+    // a new pane in the same folder, for a two-line prompt and for one that redraws itself shorter after Enter
+    for (mode in listOf(PromptMode.TWO, PromptMode.TRANSIENT)) {
+        promptMode = mode
+        var d: Tab? = null
+        sw { d = engine.duplicate(m1!!.id) }
+        val tag = mode.name.lowercase()
+        ck("quiet cd [$tag]: the duplicate connects and runs the host's line", waitUntil(40_000) { live(d) } && waitUntil(10_000) { lines(d, "started-by-host") == 1 })
+        settled(d, 600, 8_000)
+        val s = screenOf(d).lines().map { it.trimEnd() }
+        val r = s.indexOf("ready")
+        ck("quiet cd [$tag]: in /srv/app-1 (${d?.shellCwd})", d?.shellCwd == "/srv/app-1")
+        ck("quiet cd [$tag]: no cd line and no prompt of the old folder left: $s", s.none { "cd '" in it || "[/home/ci]" in it })
+        ck("quiet cd [$tag]: the shell's own lines above are kept", r >= 0)
+        if (mode == PromptMode.TWO) {
+            ck("quiet cd [two]: the first prompt follows right after, drawn once: $s", s.getOrNull(r + 1) == "" && s.getOrNull(r + 2) == "[/srv/app-1]" && s.getOrNull(r + 3) == "$ echo started-by-host" && s.count { it == "[/srv/app-1]" } == 2)
+        } else {
+            ck("quiet cd [transient]: the prompt that ran the line is the short one, right after: $s", s.getOrNull(r + 1) == "> echo started-by-host" && s.getOrNull(r + 2) == "started-by-host")
+        }
+        shot(w, File(out, "24-quiet-cd-$tag.png"), 300)
+        sw { engine.closeTabs(listOf(d!!.id)) }
+        waitUntil(5_000) { engine.tabObjects.size == 1 }
+    }
+    promptMode = PromptMode.ONE
+    markOutput = true
+    sw { engine.activate(m1!!.id); m1.terminal!!.focus() }; Thread.sleep(500)
+    typeKeys("\n")                                       // a fresh prompt with the marks on
+    typeKeys("echo first-cmd\n"); typeKeys("rows 80\n"); typeKeys("rows 70\n")
+    ck("jump: the output scrolled past the screen", waitUntil(5_000) { screenOf(m1).lines().map { it.trimEnd() }.let { l -> l.lastIndexOf("row 70").let { i -> i >= 0 && l.drop(i + 1).contains("$") } } } && settled(m1, 400, 5_000))
+    fun jump(next: Boolean) { chord(KeyEvent.VK_CONTROL, KeyEvent.VK_SHIFT, if (next) KeyEvent.VK_PAGE_DOWN else KeyEvent.VK_PAGE_UP); Thread.sleep(400) }
+    jump(false)
+    ck("jump: Ctrl+Shift+Page Up shows the last command's prompt at the top (${topLine(m1)})", topLine(m1).first == "$ rows 70")
+    jump(false)
+    ck("jump: again, the one before (${topLine(m1)})", topLine(m1).first == "$ rows 80" && topLine(m1).second < 0)
+    shot(w, File(out, "24-jump.png"), 300)
+    jump(false)
+    ck("jump: again, the first command (${topLine(m1)})", topLine(m1).first == "$ echo first-cmd")
+    jump(true)
+    ck("jump: Ctrl+Shift+Page Down goes forward again (${topLine(m1)})", topLine(m1).first == "$ rows 80")
+    jump(true)
+    ck("jump: … and on (${topLine(m1)})", topLine(m1).first == "$ rows 70")
+    jump(true)
+    ck("jump: past the newest prompt it is back at the bottom (${topLine(m1)})", topLine(m1).second == 0)
+    // Copy last output: a multi-line output, from the tab menu
+    sw { m1!!.terminal!!.focus() }; Thread.sleep(300)
+    typeKeys("rows 3\n")
+    waitUntil(3_000) { lines(m1, "row 3") >= 1 }; Thread.sleep(500)
+    setClip(""); sw { app.toast("") }
+    val cpy = tabMenuItem(w, m1!!, com.lulabs.consolu.desktop.i18n.tr("out.copy_last"))
+    ck("copy last output: the tab menu offers it", cpy != null)
+    if (cpy != null) { move(cpy); press(InputEvent.BUTTON1_DOWN_MASK) }
+    ck("copy last output: the output is on the clipboard (${clip()})", waitUntil(3_000) { clip() == "row 1\nrow 2\nrow 3" })
+    ck("copy last output: … and it says so (${app.snack})", waitUntil(3_000) { app.snack == com.lulabs.consolu.desktop.i18n.tr("out.copied") })
+    sw { app.setLanguage("zh_TW") }; Thread.sleep(600)
+    val zh = com.lulabs.consolu.desktop.i18n.tr("out.copy_last")
+    ck("[zh_TW] copy last output: the tab menu item is in Chinese ($zh)", zh.any { it.code > 0x2E80 } && tabMenuItem(w, m1, zh) != null)
+    robot.keyPress(KeyEvent.VK_ESCAPE); robot.keyRelease(KeyEvent.VK_ESCAPE); Thread.sleep(300)
+    ck("[zh_TW] jump keys are named in Chinese", listOf("mark.keys.prev", "mark.keys.next").all { k -> com.lulabs.consolu.desktop.i18n.tr(k).any { it.code > 0x2E80 } })
+    sw { app.setLanguage("en"); app.toast("") }
+    markOutput = false
+    sw { engine.closeTabs(engine.tabObjects.map { it.id }) }
+    waitUntil(5_000) { engine.tabObjects.isEmpty() }
     setClip("")
 }
 

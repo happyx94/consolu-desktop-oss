@@ -348,7 +348,11 @@ class SessionEngine(
         val c = tab.typingFor
         tab.typing = step.next
         if (step.next == null) tab.typingFor = null
-        if (step.type.isNotEmpty() && c != null && tab.connector === c) try { c.write(step.type) } catch (_: Exception) { }
+        if (step.type.isNotEmpty() && c != null && tab.connector === c) {
+            // 1.6.0: once the shell reports that folder, its old prompt and the cd line leave the screen (PromptMarks)
+            step.cdDir?.let { d -> tab.terminal?.marks?.armTidy(d) }
+            try { c.write(step.type) } catch (_: Exception) { }
+        }
     }
 
     private val typingClock: javax.swing.Timer = javax.swing.Timer(100) {
@@ -357,11 +361,7 @@ class SessionEngine(
             val p = t.typing ?: continue
             val c = t.typingFor
             if (c == null || t.connector !== c) { t.typing = null; t.typingFor = null; continue }
-            // 1.5.0: where the prompt ends, so the cd line can be taken off the screen again (StartIn.cdTyped)
-            val jt = t.terminal?.widget
-            val col = try { jt?.terminal?.cursorX?.minus(1) ?: -1 } catch (_: Throwable) { -1 }
-            val cols = try { jt?.terminalTextBuffer?.width ?: 0 } catch (_: Throwable) { 0 }
-            typeNow(t, StartIn.onTick(p, now, c.lastOutputAt, col, cols))
+            typeNow(t, StartIn.onTick(p, now, c.lastOutputAt))
         }
         if (tabList.none { it.typing != null }) (it.source as javax.swing.Timer).stop()
     }
@@ -582,6 +582,20 @@ class SessionEngine(
         val name = com.lulabs.consolu.desktop.term.SessionLogs.fileName(tab.title, java.time.LocalDateTime.now()).removeSuffix(".log") + ".txt"
         val f = com.lulabs.consolu.desktop.platform.NativeFileDialog.save(com.lulabs.consolu.desktop.sftp.ownerFrame(), tr("out.dialog"), name) ?: return
         saveOutputTo(id, f)
+    }
+
+    /**
+     * 1.6.0: the last command's output to the clipboard (tab menu, palette). It needs a shell that marks commands
+     * (OSC 133, the Settings → Terminal lines); when the output is no longer in the scrollback, says so.
+     */
+    fun copyLastOutput(id: String): Boolean {
+        val view = tabById(id)?.terminal ?: return false
+        val text = view.lastOutputText()
+        if (text == null) { shell.notify(tr("out.copy_gone")); return false }
+        if (text.isEmpty()) { shell.notify(tr("out.copied_empty")); return false }
+        com.lulabs.consolu.desktop.platform.Platform.copyToClipboard(text)
+        shell.notify(tr("out.copied"))
+        return true
     }
 
     /** [saveOutput] without the dialog (tests): true once written. */
@@ -894,6 +908,8 @@ class SessionEngine(
         AppShortcut.RESIZE_DOWN -> resizePane(PaneDir.DOWN)
         AppShortcut.ZOOM_PANE -> toggleZoom()
         AppShortcut.BROADCAST -> Broadcast.toggle(this)
+        AppShortcut.PREV_COMMAND -> tabById(activeId)?.terminal?.jumpCommand(-1) == true
+        AppShortcut.NEXT_COMMAND -> tabById(activeId)?.terminal?.jumpCommand(1) == true
         else -> false
     }
 

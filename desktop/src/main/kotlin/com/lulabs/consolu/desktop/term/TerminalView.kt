@@ -111,6 +111,8 @@ enum class AppShortcut {
     BROADCAST,
     // 1.2.0: reopen the tab closed last (no key by default)
     REOPEN_CLOSED,
+    // 1.6.0: jump between commands (the prompts the shell marks)
+    PREV_COMMAND, NEXT_COMMAND,
 }
 
 /**
@@ -409,6 +411,9 @@ private class TrimmingCopyPaste(private val d: com.jediterm.terminal.DefaultTerm
  * attached with [attach]. Theme and prefs changes apply live.
  */
 class TerminalView(openUrlRaw: (String) -> Unit) {
+    /** 1.6.0: where this terminal's prompts and command output are ([PromptMarks]); before [widget], which uses it. */
+    val marks = PromptMarks()
+
     /**
      * Set by the session: shows "Paste N lines?" with a preview and runs the paste on OK ([oneLine] = "Paste as one
      * line", [PasteText.oneLine]); null = paste without asking.
@@ -1026,6 +1031,13 @@ class TerminalView(openUrlRaw: (String) -> Unit) {
     }
 
     private inner class Widget(s: Settings) : JediTermWidget(80, 24, s) {
+        /** 1.6.0: a width change rewraps every line; [PromptMarks] follows its spots to the rewrapped lines. */
+        override fun createTerminal(display: com.jediterm.terminal.TerminalDisplay, buffer: TerminalTextBuffer, style: StyleState): com.jediterm.terminal.model.JediTerminal =
+            object : com.jediterm.terminal.model.JediTerminal(display, buffer, style) {
+                override fun resize(newTermSize: com.jediterm.core.util.TermSize, origin: com.jediterm.terminal.RequestOrigin) {
+                    PromptMarks.resizing(marks, buffer) { super.resize(newTermSize, origin) }
+                }
+            }
         /**
          * 0.1.20: JediTerm's own starter (same arguments as JediTermWidget's), with the user's input reported to
          * [onUserInput]: what the key handler / IME sends with userInput = true on the EDT. The emulator's answers to the
@@ -1211,7 +1223,11 @@ class TerminalView(openUrlRaw: (String) -> Unit) {
                 reconnectNote = null
                 val lead = ReconnectBreak.lead(reconnect = old != null, cursorX = col) + (note?.let { it + "\r\n" } ?: "")
                 // notify sequences (OSC 9 / 777) and command-finished marks (OSC 133) the emulator ignores
-                val watched = CursorWatch(LogTap(OscWatch(c, OscScanner { ev -> try { onShellEvent?.invoke(ev) } catch (_: Throwable) { } })) { logSink }, cursorRequests)
+                val watched0 = CursorWatch(LogTap(OscWatch(c, OscScanner { ev -> try { onShellEvent?.invoke(ev) } catch (_: Throwable) { } })) { logSink }, cursorRequests)
+                // 1.6.0: prompts and command output, measured as the emulator draws them (jump, copy output, quiet cd)
+                val watched = MarkWatch(watched0, marks, {
+                    try { MarkWatch.spot(widget.terminalTextBuffer, widget.terminal.cursorX, widget.terminal.cursorY) } catch (_: Throwable) { null }
+                }) { r -> try { widget.terminalTextBuffer.getLine(r) } catch (_: Throwable) { null } }
                 widget.setTtyConnector(if (lead.isEmpty()) watched else ReconnectBreak.Prefixed(watched, lead))
                 widget.start()
                 started = true
@@ -1346,6 +1362,48 @@ class TerminalView(openUrlRaw: (String) -> Unit) {
         val c = connector ?: return
         if (!c.isConnected) return
         try { c.write(text) } catch (_: Exception) { }
+    }
+
+    private var jumpRef: com.jediterm.terminal.model.TerminalLine? = null
+    private var jumpTop = Int.MIN_VALUE
+
+    /**
+     * 1.6.0 Jump to the previous ([dir] < 0) or next command: scrolls so that command's prompt is the top line. Past the
+     * newest one, back to the bottom. False when the shell marks no prompts (the key then does nothing special). EDT.
+     */
+    fun jumpCommand(dir: Int): Boolean {
+        val b = widget.terminalTextBuffer
+        val model = (widget.terminalPanel as? com.jediterm.terminal.ui.TerminalPanel)?.verticalScrollModel ?: return false
+        val rows: List<Int>
+        b.lock()
+        try {
+            if (b.isUsingAlternateBuffer) return false
+            rows = PromptMarks.rowsOf(marks.promptLines(), -b.historyLinesCount, b.height) { b.getLine(it) }
+        } finally { b.unlock() }
+        if (rows.isEmpty()) return false
+        val top = model.value
+        // from the bottom, the newest prompt (the one being typed at) is where we are; after a jump, the prompt we went to
+        val refRow = jumpRef?.takeIf { top == jumpTop }?.let { l -> PromptMarks.rowsOf(listOf(l), -b.historyLinesCount, b.height) { b.getLine(it) }.firstOrNull() }
+            ?: if (top >= 0) rows.last() else top
+        val target = PromptMarks.jumpTarget(rows, refRow, dir)
+        if (target == null) {
+            if (dir > 0) { model.value = 0; jumpRef = null; jumpTop = Int.MIN_VALUE; return true }
+            return true
+        }
+        val v = target.coerceIn(model.minimum, 0)
+        model.value = v
+        b.lock()
+        try { jumpRef = b.getLine(target) } finally { b.unlock() }
+        jumpTop = model.value
+        return true
+    }
+
+    /** 1.6.0: the last command's output as text (lines the terminal wrapped joined again); null when it's gone or unknown. EDT. */
+    fun lastOutputText(): String? {
+        val (from, to) = marks.lastOutput() ?: return null
+        val b = widget.terminalTextBuffer
+        b.lock()
+        try { return PromptMarks.textBetween(from, to, -b.historyLinesCount, b.height) { b.getLine(it) } } finally { b.unlock() }
     }
 
     /**

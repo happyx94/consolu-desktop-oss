@@ -1,0 +1,309 @@
+package com.lulabs.consolu.desktop.term
+
+import com.jediterm.core.util.TermSize
+import com.jediterm.terminal.CursorShape
+import com.jediterm.terminal.TerminalDisplay
+import com.jediterm.terminal.TtyBasedArrayDataStream
+import com.jediterm.terminal.TtyConnector
+import com.jediterm.terminal.emulator.JediEmulator
+import com.jediterm.terminal.model.JediTerminal
+import com.jediterm.terminal.model.StyleState
+import com.jediterm.terminal.model.TerminalSelection
+import com.jediterm.terminal.model.TerminalTextBuffer
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+
+/**
+ * 1.6.0: PromptMarks against JediTerm's real emulator (no window): the quiet cd for every prompt shape, prompt jumps
+ * and the last output. Scripted shells run everywhere; real bash and zsh (under `script`, for a real terminal) run
+ * where they are installed (the Linux CI job requires them).
+ */
+class PromptMarksTest {
+    private class NullDisplay : TerminalDisplay {
+        override fun setCursor(x: Int, y: Int) {}
+        override fun setCursorShape(s: CursorShape?) {}
+        override fun beep() {}
+        override fun scrollArea(a: Int, b: Int, c: Int) {}
+        override fun setCursorVisible(v: Boolean) {}
+        override fun useAlternateScreenBuffer(v: Boolean) {}
+        override fun getWindowTitle(): String = ""
+        override fun setWindowTitle(t: String) {}
+        override fun getSelection(): TerminalSelection? = null
+        override fun ambiguousCharsAreDoubleWidth(): Boolean = false
+        override fun terminalMouseModeSet(m: com.jediterm.terminal.emulator.mouse.MouseMode) {}
+        override fun setMouseFormat(f: com.jediterm.terminal.emulator.mouse.MouseFormat) {}
+    }
+
+    /** Output source: chunks handed to the emulator as they come; [typed] collects what the "shell" was sent. */
+    private open class Feed : TtyConnector {
+        val q = LinkedBlockingQueue<String>()
+        val typed = StringBuffer()
+        @Volatile var open = true
+        private var cur = ""
+        override fun read(buf: CharArray, offset: Int, length: Int): Int {
+            while (cur.isEmpty()) {
+                if (!open) return -1
+                cur = q.poll(50, TimeUnit.MILLISECONDS) ?: ""
+            }
+            val n = minOf(length, cur.length)
+            cur.toCharArray(buf, offset, 0, n); cur = cur.substring(n)
+            return n
+        }
+        override fun write(bytes: ByteArray) { write(String(bytes, Charsets.UTF_8)) }
+        override fun write(s: String) { typed.append(s) }
+        override fun isConnected() = open
+        override fun waitFor() = 0
+        override fun ready() = cur.isNotEmpty() || q.isNotEmpty()
+        override fun getName() = "feed"
+        override fun close() { open = false }
+    }
+
+    private class Term(cols: Int, rows: Int, src: TtyConnector) {
+        val style = StyleState()
+        val buf = TerminalTextBuffer(cols, rows, style, 500)
+        val term = JediTerminal(NullDisplay(), buf, style)
+        val marks = PromptMarks()
+        @Volatile var drained = 0L
+        init {
+            val watch = MarkWatch(src, marks, { MarkWatch.spot(buf, term.cursorX, term.cursorY) }) { r -> buf.getLine(r) }
+            val emu = JediEmulator(TtyBasedArrayDataStream(watch), term)
+            Thread({ try { while (emu.hasNext()) { emu.next(); drained = System.nanoTime() } } catch (_: Throwable) { } }, "emu").apply { isDaemon = true }.start()
+        }
+        fun screen(): List<String> { buf.lock(); try { return (0 until buf.height).map { buf.getLine(it).text.trimEnd() } } finally { buf.unlock() } }
+        fun all(): List<String> { buf.lock(); try { return (-buf.historyLinesCount until buf.height).map { buf.getLine(it).text.trimEnd() } } finally { buf.unlock() } }
+        fun lastOutput(): String? { val (a, z) = marks.lastOutput() ?: return null; buf.lock(); try { return PromptMarks.textBetween(a, z, -buf.historyLinesCount, buf.height) { buf.getLine(it) } } finally { buf.unlock() } }
+        fun promptRows(): List<Int> { buf.lock(); try { return PromptMarks.rowsOf(marks.promptLines(), -buf.historyLinesCount, buf.height) { buf.getLine(it) } } finally { buf.unlock() } }
+        fun settle(ms: Long = 300) { Thread.sleep(ms) }
+    }
+
+    private fun waitFor(ms: Long, cond: () -> Boolean): Boolean {
+        val end = System.currentTimeMillis() + ms
+        while (System.currentTimeMillis() < end) { if (cond()) return true; Thread.sleep(30) }
+        return cond()
+    }
+
+    private val esc = "\u001b"
+    private fun osc7(p: String) = "$esc]7;file://web-1$p\u0007"
+
+    /**
+     * A shell drawing [prompt] for folder p after reporting it; a cd + Enter echoes, then (as a shell does) runs and
+     * draws the next prompt. [transient] = redraw the finished prompt as "> line" first (powerlevel10k's transient
+     * prompt: up to the prompt's start, clear, a short prompt).
+     */
+    private fun scripted(prompt: (String) -> String, promptRows: Int, transient: Boolean, cols: Int = 80) {
+        val f = Feed()
+        val t = Term(cols, 12, f)
+        f.q.put("Last login: today\r\nkeep-me\r\n")
+        f.q.put(osc7("/home/ci") + prompt("/home/ci"))
+        t.settle()
+        assertTrue(t.marks.armTidy("/srv/app 1"))
+        val line = " cd '/srv/app 1'"
+        f.q.put(line)                                   // the shell's echo of the typed line
+        f.q.put("\r\n")
+        if (transient) f.q.put((if (promptRows > 1) "$esc[${promptRows}A" else "$esc[1A") + "\r$esc[J> $line\r\n")
+        f.q.put(osc7("/srv/app 1") + prompt("/srv/app 1"))
+        t.settle()
+        val s = t.screen()
+        assertTrue(s.toString(), s.contains("keep-me") && (cols < 20 || s.contains("Last login: today")))
+        assertTrue("cd line gone: $s", s.none { "cd '" in it })
+        assertTrue("old prompt gone: $s", s.none { "/home/ci" in it })
+        assertEquals(s.toString(), 1, s.count { "/srv/app 1" in it })
+        // the new prompt sits right under the lines above, no gap
+        val k = s.indexOf("keep-me")
+        assertEquals(s.toString(), prompt("/srv/app 1").replace("\r\n", "\n").split('\n').first().trimEnd(), s[k + 1])
+        // nothing more to tidy: a later report of the same folder leaves the screen alone
+        f.q.put("\r\n" + osc7("/srv/app 1") + prompt("/srv/app 1"))
+        t.settle()
+        assertEquals(2, t.screen().count { "/srv/app 1" in it })
+        f.close()
+    }
+
+    @Test fun oneLinePrompt() = scripted({ p -> "ci@web-1:$p\$ " }, 1, transient = false)
+    @Test fun twoLinePrompt() = scripted({ p -> "[$p]\r\n\$ " }, 2, transient = false)
+    @Test fun blankLineThenTwoLines() = scripted({ p -> "\r\n[$p] on main\r\n❯ " }, 3, transient = false)
+    @Test fun transientPromptRedrawsShorter() = scripted({ p -> "\r\n[$p]\r\n❯ " }, 3, transient = true)
+    @Test fun wrappedCdLineOnANarrowPane() = scripted({ p -> "[$p]\r\n\$ " }, 2, transient = false, cols = 12)
+
+    @Test fun aFailedCdLeavesEverything() {
+        val f = Feed(); val t = Term(80, 12, f)
+        f.q.put("keep-me\r\n" + osc7("/home/ci") + "\$ "); t.settle()
+        t.marks.armTidy("/gone")
+        f.q.put(" cd '/gone'\r\nbash: cd: /gone: No such file or directory\r\n" + osc7("/home/ci") + "\$ "); t.settle()
+        val s = t.screen()
+        assertTrue(s.toString(), s.any { "No such file" in it } && s.any { "cd '/gone'" in it })
+        f.close()
+    }
+
+    @Test fun aPromptNotAtTheLeftEdgeIsNotTidied() {
+        val f = Feed(); val t = Term(80, 12, f)
+        f.q.put("keep-me" + osc7("/home/ci") + "\$ "); t.settle()      // no line break before the report
+        t.marks.armTidy("/srv")
+        f.q.put(" cd '/srv'\r\n" + osc7("/srv") + "\$ "); t.settle()
+        assertTrue(t.screen().toString(), t.screen().any { it.startsWith("keep-me") })
+        assertTrue(t.screen().any { "cd '/srv'" in it })
+        f.close()
+    }
+
+    @Test fun scrolledScreenStillTidiesTheRightRows() {
+        val f = Feed(); val t = Term(40, 6, f)
+        f.q.put((1..10).joinToString("") { "line$it\r\n" } + osc7("/home/ci") + "[/home/ci]\r\n\$ "); t.settle()
+        t.marks.armTidy("/srv")
+        f.q.put(" cd '/srv'\r\n" + osc7("/srv") + "[/srv]\r\n\$ "); t.settle()
+        val all = t.all()
+        assertTrue(all.toString(), all.contains("line10") && all.none { "/home/ci" in it } && all.none { "cd '" in it })
+        assertEquals(all.toString(), "[/srv]", all[all.indexOf("line10") + 1])
+        f.close()
+    }
+
+    @Test fun promptsAndTheLastOutput() {
+        val f = Feed(); val t = Term(30, 8, f)
+        fun cmd(c: String, out: String) {
+            f.q.put("$c\r\n$esc]133;C\u0007$out$esc]133;D;0\u0007" + osc7("/srv") + "\$ ")
+        }
+        f.q.put(osc7("/srv") + "\$ ")
+        cmd("ls", "a\r\nb\r\n")
+        cmd("echo long", "x".repeat(45) + "\r\n")          // wraps on 30 columns: joined again
+        for (i in 1..6) cmd("n$i", "o$i\r\n")             // scrolls the first prompts into the scrollback
+        cmd("true", "")
+        t.settle()
+        // the last command printed nothing
+        assertEquals("", t.lastOutput())
+        cmd("printf", "first\r\n  second  \r\n")
+        t.settle()
+        assertEquals("first\n  second", t.lastOutput())
+        val rows = t.promptRows()
+        assertEquals(rows.toString(), 11, rows.size)       // one per prompt, scrolled ones included
+        assertTrue(rows.first() < 0)                        // in the scrollback
+        assertEquals(rows[rows.size - 2], PromptMarks.jumpTarget(rows, rows.last(), -1))
+        assertNull(PromptMarks.jumpTarget(rows, rows.last(), 1))
+        assertNull(PromptMarks.jumpTarget(rows, rows.first(), -1))
+        f.close()
+    }
+
+    /** A width change rewraps every line into new ones: the prompts and the last output follow (a split does this). */
+    @Test fun afterAResize() {
+        val f = Feed(); val t = Term(40, 8, f)
+        fun cmd(c: String, out: String) = f.q.put("$c\r\n$esc]133;C\u0007$out$esc]133;D;0\u0007" + osc7("/srv") + "\$ ")
+        f.q.put(osc7("/srv") + "\$ ")
+        for (i in 1..12) cmd("n$i", "o$i\r\n")
+        cmd("long", "z".repeat(50) + "\r\nend\r\n")
+        t.settle()
+        for ((w, h) in listOf(30 to 8, 25 to 6, 60 to 10)) {
+            PromptMarks.resizing(t.marks, t.buf) { t.term.resize(TermSize(w, h), com.jediterm.terminal.RequestOrigin.User) }
+            val all = t.all()
+            val rows = t.promptRows()
+            assertEquals("$w columns: $all", 14, rows.size)
+            for (r in rows) assertTrue(all.toString(), all[r + t.buf.historyLinesCount].startsWith("\$"))
+            assertEquals("z".repeat(50) + "\nend", t.lastOutput())
+        }
+        cmd("again", "fresh\r\n"); t.settle()
+        assertEquals("fresh", t.lastOutput())
+        assertEquals(15, t.promptRows().size)
+        f.close()
+    }
+
+    @Test fun wrappedOutputJoins() {
+        val f = Feed(); val t = Term(30, 8, f)
+        f.q.put(osc7("/srv") + "\$ echo\r\n$esc]133;C\u0007" + "y".repeat(45) + "\r\n$esc]133;D;0\u0007" + osc7("/srv") + "\$ ")
+        t.settle()
+        assertEquals("y".repeat(45), t.lastOutput())
+        f.close()
+    }
+
+    @Test fun tidyTextNeedsTheSpotOnScreen() {
+        val a = com.jediterm.terminal.model.TerminalLine(); val b = com.jediterm.terminal.model.TerminalLine()
+        val from = PromptMarks.Spot(a, 3, 0, 80)
+        assertEquals("$esc[2A\r$esc[J", PromptMarks.tidyText(from, PromptMarks.Spot(b, 5, 0, 80)) { r -> if (r == 3) a else null })
+        assertEquals("", PromptMarks.tidyText(from, PromptMarks.Spot(b, 5, 0, 80)) { null })                  // gone
+        assertEquals("", PromptMarks.tidyText(from, PromptMarks.Spot(b, 5, 0, 60)) { a })                     // width changed
+        assertEquals("", PromptMarks.tidyText(PromptMarks.Spot(a, 3, 4, 80), PromptMarks.Spot(b, 5, 0, 80)) { a })
+        assertEquals("", PromptMarks.tidyText(from, PromptMarks.Spot(b, 40, 0, 80)) { r -> if (r == 3) a else null }) // too far up
+    }
+
+    // ------------------------------------------------------------------------------------------- real shells
+
+    /** A real shell in a real terminal (`script` gives it a pty), its output into the emulator. */
+    private class ShellFeed(cmd: List<String>, env: Map<String, String>) : Feed() {
+        val p: Process = ProcessBuilder(cmd).redirectErrorStream(true).apply { environment().putAll(env) }.start()
+        init {
+            Thread({
+                val r = p.inputStream.reader(Charsets.UTF_8)
+                val b = CharArray(4096)
+                try { while (true) { val n = r.read(b); if (n < 0) break; q.put(String(b, 0, n)) } } catch (_: Exception) { }
+                open = false
+            }, "sh-out").apply { isDaemon = true }.start()
+        }
+        override fun write(s: String) { super.write(s); p.outputStream.write(s.toByteArray(Charsets.UTF_8)); p.outputStream.flush() }
+        override fun close() { super.close(); p.destroyForcibly() }
+    }
+
+    private fun exe(name: String): File? {
+        if (System.getProperty("os.name").lowercase().contains("win")) return null
+        val dirs = listOf("/bin", "/usr/bin") + System.getenv("PATH").orEmpty().split(File.pathSeparator)
+        val f = dirs.filter { it.isNotEmpty() }.map { File(it, name) }.firstOrNull { it.canExecute() }
+        if (f == null) check(System.getenv("CONSOLU_REQUIRE_SHELLS") != "1") { "$name is missing" }
+        return f
+    }
+
+    /**
+     * [shell] reads [rc] (the Settings → Terminal lines plus a prompt), then Consolu's quiet cd runs exactly as in the
+     * app: wait for the report + a quiet prompt, arm, type the cd and Run on connect.
+     */
+    private fun realShell(shell: String, rcBody: String, args: (File) -> List<String>, env: Map<String, String> = emptyMap()) {
+        val sh = exe(shell) ?: return
+        val script = exe("script") ?: return
+        val dir = File(System.getProperty("java.io.tmpdir"), "consolu-marks-" + System.nanoTime()).apply { mkdirs() }
+        val target = File(dir, "app one").apply { mkdirs() }
+        val home = File(dir, "home").apply { mkdirs() }
+        try {
+            val rc = File(home, if (shell == "zsh") ".zshrc" else ".bashrc")
+            rc.writeText("stty cols 80 rows 24 2>/dev/null\n" + ShellSetup.snippet(shell) + rcBody + "\necho keep-me\n")
+            val f = ShellFeed(listOf(script.path, "-qfec", args(rc).joinToString(" ") { "'$it'" }.let { "${sh.path} $it" }, "/dev/null"),
+                mapOf("HOME" to home.path, "TERM" to "xterm-256color", "ZDOTDIR" to home.path, "HISTFILE" to File(home, "hist").path) + env)
+            val t = Term(80, 24, f)
+            assertTrue("prompt: ${t.screen()}", waitFor(10_000) { t.screen().any { it.contains("keep-me") } && t.screen().any { it.contains(home.name) || it.contains("~") } })
+            Thread.sleep(600)
+            assertTrue(t.marks.armTidy(target.path))
+            f.write(" cd '${target.path}'\recho started-here\r")
+            assertTrue("after cd: ${t.screen()}", waitFor(10_000) { t.screen().count { it.trimEnd() == "started-here" } == 1 && t.screen().last { it.isNotBlank() }.let { l -> !l.contains("started-here") } })
+            Thread.sleep(500)
+            val s = t.screen()
+            assertTrue("$shell: lines above kept: $s", s.contains("keep-me"))
+            assertTrue("$shell: no cd line: $s", s.none { "cd '" in it })
+            assertTrue("$shell: old prompt gone: $s", s.none { it.contains("[~]") || it.contains("[${home.path}]") })
+            // new prompt right under keep-me (blank first line of the prompt allowed)
+            val k = s.indexOf("keep-me")
+            val next = s.drop(k + 1).first { it.isNotBlank() }
+            // (with a transient prompt, the new prompt has already been redrawn short for the command typed into it)
+            assertTrue("$shell: prompt under keep-me: $s", next.contains("app one") || next.startsWith(">"))
+            // the last output and the prompts, from the same real shell
+            f.write("printf 'one\\ntwo\\n'\r")
+            assertTrue("printf: ${t.screen()}", waitFor(10_000) { t.lastOutput() == "one\ntwo" })
+            assertTrue(t.promptRows().size >= 3)
+            f.write("exit\r")
+            f.close()
+        } finally { dir.deleteRecursively() }
+    }
+
+    private val twoLineBash = "PS1='\\n[\\w]\\n\$ '\n"
+    private val twoLineZsh = "PROMPT=\$'\\n[%~]\\n\$ '\n"
+
+    @Test fun realBashTwoLinePrompt() = realShell("bash", twoLineBash, { rc -> listOf("--noprofile", "--rcfile", rc.path, "-i") })
+
+    /** bash has no transient prompt; PS0 (printed after Enter) redrawing the finished prompt shorter does the same. */
+    @Test fun realBashShorterRedraw() = realShell("bash", twoLineBash + "PS0='\\e[3A\\r\\e[J> ran\\n'\"\${PS0-}\"\n",
+        { rc -> listOf("--noprofile", "--rcfile", rc.path, "-i") })
+
+    // (NO_GLOBAL_RCS: the system-wide zshrc of the distribution stays out of it; only the lines above count)
+    @Test fun realZshTwoLinePrompt() = realShell("zsh", twoLineZsh, { _ -> listOf("-o", "NO_GLOBAL_RCS", "-i") })
+
+    /** The transient prompt powerlevel10k and others use: the finished prompt is redrawn short with zle reset-prompt. */
+    @Test fun realZshTransientPrompt() = realShell("zsh", twoLineZsh +
+        "zle-line-finish() { PROMPT='> '; zle reset-prompt }\nzle -N zle-line-finish\n" +
+        "__p2() { PROMPT=\$'\\n[%~]\\n\$ ' }\nautoload -Uz add-zsh-hook && add-zsh-hook precmd __p2\n", { _ -> listOf("-o", "NO_GLOBAL_RCS", "-i") })
+}

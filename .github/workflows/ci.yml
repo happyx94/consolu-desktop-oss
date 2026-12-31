@@ -35,7 +35,7 @@ jobs:
         run: ./gradlew --no-daemon :shared:test
       - name: Shell setup lines in real bash and zsh
         env: { CONSOLU_REQUIRE_SHELLS: '1' }
-        run: ./gradlew --no-daemon :desktop:test --tests '*ShellSetupTest*' --tests '*Osc7DecodeTest*'
+        run: ./gradlew --no-daemon :desktop:test --tests '*ShellSetupTest*' --tests '*Osc7DecodeTest*' --tests '*PromptMarksTest*'
       - if: always()
         uses: actions/upload-artifact@v7
         with:

@@ -126,6 +126,8 @@ class OscScanner(private val clock: () -> Long = System::currentTimeMillis, priv
          */
         data class Cwd(val path: String, val fromTitle: Boolean = false, val host: String? = null) : Event()
     }
+    /** 1.6.0: OSC 133 A / B / C / D (prompt start, command start, output start, output end), for [PromptMarks]. */
+    var onMark: ((Char) -> Unit)? = null
     private enum class S { TEXT, ESC, OSC, OSC_ESC }
     private var s = S.TEXT
     private val buf = StringBuilder()
@@ -172,7 +174,7 @@ class OscScanner(private val clock: () -> Long = System::currentTimeMillis, priv
                     if (title != null || body.isNotBlank()) onEvent(Event.Notify(title, body))
                 }
             }
-            "133" -> when (rest.substringBefore(';')) {
+            "133" -> when (rest.substringBefore(';').also { k -> if (k.length == 1) onMark?.invoke(k[0]) }) {
                 "C" -> cmdStart = clock()
                 "D" -> if (cmdStart >= 0) {
                     val exit = rest.substringAfter(';', "").substringBefore(';').toIntOrNull()
