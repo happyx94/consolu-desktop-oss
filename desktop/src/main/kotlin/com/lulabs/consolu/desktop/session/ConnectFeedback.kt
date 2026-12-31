@@ -38,6 +38,8 @@ data class ConnectTarget(
     val auth: AuthKindLite, val saved: Boolean,
     /** False when the tab dials route 2+ of the host: its address / port / Access fields live under "More ways". */
     val primaryRoute: Boolean = true,
+    /** 1.13.0: the route dials [host] itself (no jump host, no Access), so a name lookup is this host's. */
+    val direct: Boolean = false,
 ) {
     val hostPort: String get() = if (host.contains(':')) "[$host]:$port" else "$host:$port"
 }
@@ -68,12 +70,15 @@ object ConnectFeedback {
             auth = when (auth) { is HostAuth.Key -> AuthKindLite.KEY; is HostAuth.Password -> AuthKindLite.PASSWORD; else -> AuthKindLite.ASK },
             saved = !host.id.startsWith(HostGoneGuard.QUICK_PREFIX),
             primaryRoute = opt == null || opt.id == host.routes.firstOrNull()?.id,
+            direct = route is Route.Direct,
         )
     }
 
     /** The connecting line for [stage]; [hostKeyPrompt] = the trust-this-server window is up for this tab. */
     fun stageText(stage: ConnectStage?, t: ConnectTarget, hostKeyPrompt: Boolean = false): String = when (stage) {
-        null, ConnectStage.DNS, ConnectStage.TCP, ConnectStage.ACCESS ->
+        // 1.13.0: a slow name lookup says so (with the seconds, like every stage), instead of looking like the server is slow
+        ConnectStage.DNS -> if (t.direct && t.access == null && !isIpLiteral(t.host)) tr("stage.dns", t.host) else stageText(null, t, hostKeyPrompt)
+        null, ConnectStage.TCP, ConnectStage.ACCESS ->
             if (t.access != null) tr("stage.access", t.access) else tr("stage.connecting", t.hostPort)
         ConnectStage.SSH -> if (hostKeyPrompt) tr("stage.hostkey") else tr("stage.verifying")
         ConnectStage.AUTH -> if (t.user.isBlank()) tr("stage.signing_in") else tr("stage.signing_in_as", t.user)

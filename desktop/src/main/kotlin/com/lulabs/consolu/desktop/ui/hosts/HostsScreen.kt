@@ -147,11 +147,18 @@ fun HostGlyph(h: Host, size: Int) {
     }
 }
 
+/**
+ * Search: every word of [q] has to appear somewhere on the host (name, user@address, group, tags, route names), in any
+ * order, so "prod db" finds "db-1" in the group "prod" (1.13.0; before, the whole text had to appear in one field).
+ */
 fun matches(h: Host, q: String): Boolean {
     if (q.isBlank()) return true
-    val s = q.trim().lowercase()
-    return h.displayName.lowercase().contains(s) || h.address.lowercase().contains(s) || (h.group?.lowercase()?.contains(s) == true) ||
-        h.tags.any { it.lowercase().contains(s) } || h.routes.any { it.hostname.lowercase().contains(s) || it.label.lowercase().contains(s) }
+    val words = q.trim().lowercase().split(' ', '\t').filter { it.isNotEmpty() }
+    val fields = buildList {
+        add(h.displayName); add(h.address); h.group?.let(::add); addAll(h.tags)
+        for (r in h.routes) { add(r.hostname); add(r.label) }
+    }.map { it.lowercase() }
+    return words.all { w -> fields.any { it.contains(w) } }
 }
 
 /** How often a host card's "N min ago" is recomputed while Hosts is open. */
@@ -169,12 +176,13 @@ fun HostsScreen(app: AppState) {
         while (true) { kotlinx.coroutines.delay(LAST_USED_TICK_MS); value = System.currentTimeMillis() }
     }
     val prefs = app.desktopPrefs
-    val all = HostOrder.sort(app.stores.hosts.sorted(), prefs.hostSort)
+    // 1.13.0: sorted and searched once per change, not on every redraw (typing stays instant with hundreds of hosts)
+    val all = remember(app.hostsRev, prefs.hostSort) { HostOrder.sort(app.stores.hosts.sorted(), prefs.hostSort) }
     val collapsed = prefs.collapsedGroups
     var query by remember { mutableStateOf("") }
     var selected by remember { mutableIntStateOf(0) }
     val groupOrder = compareBy<String> { it.isEmpty() }.thenBy { it.lowercase() }
-    val filtered = all.filter { matches(it, query) }
+    val filtered = remember(all, query) { all.filter { matches(it, query) } }
     // Display order (grouped sections flattened), so arrow keys and the highlight follow what's on screen.
     // folded groups drop out of the keyboard order too (a search shows every match, folded or not)
     val list = if (filtered.any { it.group != null }) filtered.groupBy { it.group ?: "" }.toSortedMap(groupOrder)
@@ -184,6 +192,9 @@ fun HostsScreen(app: AppState) {
     val searchFocus = remember { FocusRequester() }
     val listState = rememberLazyListState()
     LaunchedEffect(query) { selected = 0 }
+    if (com.lulabs.consolu.desktop.ui.common.UiProbe.enabled) androidx.compose.runtime.SideEffect {
+        com.lulabs.consolu.desktop.ui.common.UiProbe.texts["hosts-shown"] = list.joinToString("|") { it.displayName }
+    }
 
     Column(Modifier.fillMaxSize()) {
         ScreenHeader(tr("hosts.title"), subtitle = if (all.isEmpty()) null else hostsSubtitle(all.size, openCount)) {
@@ -214,7 +225,7 @@ fun HostsScreen(app: AppState) {
                 BasicTextField(
                     value = query, onValueChange = { query = it }, singleLine = true, cursorBrush = SolidColor(t.accent),
                     textStyle = TextStyle(color = t.text, fontSize = 13.5.sp),
-                    modifier = Modifier.fillMaxWidth().focusRequester(searchFocus).semantics { contentDescription = tr("hosts.search") }.onPreviewKeyEvent { e ->
+                    modifier = Modifier.fillMaxWidth().probe("hosts-search").focusRequester(searchFocus).semantics { contentDescription = tr("hosts.search") }.onPreviewKeyEvent { e ->
                         if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                         when (e.key) {
                             Key.DirectionDown -> { if (list.isNotEmpty()) selected = (selected + 1).coerceAtMost(list.size - 1); true }
@@ -372,6 +383,7 @@ private fun HostRow(app: AppState, h: Host, selected: Boolean, now: Long, onSele
             if (h.isMultiRoute) for (r in h.routes) add(ContextMenuItem(tr("hosts.menu.connect_via", routeName(r))) { app.connect(h, r.id) })
             add(ContextMenuItem(tr("hosts.menu.edit")) { openHostEditor(app, h.id) })
             add(ContextMenuItem(tr("hosts.menu.duplicate")) { duplicateHost(app, h) })
+            add(ContextMenuItem(tr("hosts.menu.copy_ssh")) { copySshCommand(app, h) })
             add(ContextMenuItem(if (h.pinned) tr("hosts.menu.unpin") else tr("hosts.menu.pin")) { app.stores.hosts.setPinned(h.id, !h.pinned) })
             add(ContextMenuItem(tr("hosts.menu.delete")) { deleteHost(app, h) })
         }
@@ -444,11 +456,12 @@ private fun HostRow(app: AppState, h: Host, selected: Boolean, now: Long, onSele
                             Row(horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                                 Box(Modifier.probe("host-connect:" + h.displayName)) { SmallAction(tr("hosts.menu.connect"), primary = true, icon = Icons.Outlined.PlayArrow) { app.connect(h) } }
                                 IconAction(Icons.Outlined.Edit, tr("ui.edit")) { openHostEditor(app, h.id) }
-                                Box {
+                                Box(Modifier.probe("host-more:" + h.id)) {
                                     IconAction(Icons.Outlined.MoreHoriz, tr("ui.more")) { menu = true }
                                     AppMenu(menu, onDismissRequest = { menu = false }) {
                                         if (h.isMultiRoute) for (r in h.routes) DropdownMenuItem({ Text(tr("hosts.menu.connect_via", routeName(r))) }, onClick = { menu = false; app.connect(h, r.id) })
                                         DropdownMenuItem({ Text(tr("hosts.menu.duplicate")) }, onClick = { menu = false; duplicateHost(app, h) })
+                                        DropdownMenuItem({ Text(tr("hosts.menu.copy_ssh")) }, onClick = { menu = false; copySshCommand(app, h) }, modifier = Modifier.probe("host-copy-ssh:" + h.id))
                                         DropdownMenuItem({ Text(if (h.pinned) tr("hosts.menu.unpin") else tr("hosts.menu.pin")) }, onClick = { menu = false; app.stores.hosts.setPinned(h.id, !h.pinned) })
                                         DropdownMenuItem({ Text(tr("hosts.menu.delete"), color = t.err) }, onClick = { menu = false; deleteHost(app, h) })
                                     }
@@ -474,6 +487,13 @@ private fun HostRow(app: AppState, h: Host, selected: Boolean, now: Long, onSele
             }
         }
     }
+}
+
+/** 1.13.0: the host's OpenSSH command line ([com.lulabs.consolu.desktop.ssh.SshCommand]) on the clipboard. */
+fun copySshCommand(app: AppState, h: Host) {
+    val cmd = com.lulabs.consolu.desktop.ssh.SshCommand.of(h) { id -> try { app.stores.hosts.get(id) } catch (_: Exception) { null } }
+    com.lulabs.consolu.desktop.platform.Platform.copyToClipboard(cmd)
+    app.toast(tr("hosts.copied_ssh", cmd))
 }
 
 fun duplicateHost(app: AppState, h: Host) {

@@ -160,7 +160,9 @@ private class World(forwards: List<ForwardSpec>, budget: ConnectionBudget = Conn
         val settings = SettingsStore(File(dir, "settings.json"), Notifier.DIRECT)
         val cf = CfIdentityStore(File(dir, "cf_identities.json"), Notifier.DIRECT, vault, clock)
         reg = SessionRegistry({ connector }, hosts, keys, known, settings, cf, vault, mainNotifier, pool, sched, clock, promptTimeoutMs = 5_000)
-        fm = ForwardManager(reg, { id -> hosts.get(id) }, pool, mainNotifier, { line -> log.add(line) }, budget = budget)
+        // a pane's copy of a host ("h1~2") maps back to the saved host, as the desktop's split panes do
+        fm = ForwardManager(reg, { id -> hosts.get(id) ?: hosts.get(id.substringBefore('~'))?.copy(id = id) }, pool, mainNotifier, { line -> log.add(line) },
+            budget = budget, ownerId = { id -> id.substringBefore('~') })
         reg.addListener(fm)
         fm.addListener { sid -> changed.add(sid) }
         host = Host(id = "h1", name = "box", hostname = "box.example", username = "ubuntu", forwards = forwards)
@@ -178,8 +180,10 @@ private class World(forwards: List<ForwardSpec>, budget: ConnectionBudget = Conn
         @Suppress("UNCHECKED_CAST") return r.get() as R
     }
 
-    fun connect(): String {
-        val id = onMain { reg.open(host) }.id
+    fun connect(pane: Int = 0): String {
+        // a pane's copy is stored like any host (the registry dials stored hosts); ownerId maps it back to "h1"
+        val h = if (pane == 0) host else host.copy(id = host.id + "~" + pane).also { hosts.save(it) }
+        val id = onMain { reg.open(h) }.id
         waitFor("CONNECTED") { reg.session(id)?.state == SessionState.CONNECTED }
         return id
     }
@@ -345,6 +349,58 @@ fun forwardManagerTests() {
             waitFor("DISCONNECTED once the last forward is off") { w.reg.session(sid)?.state == SessionState.DISCONNECTED }
             waitFor("closed") { !c.open }
         } finally { w.close() }
+    }
+    T.check("fm.sharedAutoStart(1.13.0: two sessions of one host share it; the other picks it up when the first ends)") {
+        val p = freePort()
+        val a = ForwardSpec("a", ForwardKind.LOCAL, p, "consolu-testbed-echo", 7777, autoStart = true)
+        val w = World(listOf(a))
+        try {
+            val s1 = w.connect()
+            waitFor("s1 LISTENING") { w.state(s1, "a") == ForwardState.LISTENING }
+            val s2 = w.connect(pane = 2)
+            expect(s2 != s1) { "a second session" }
+            Thread.sleep(300)
+            expectEq(ForwardState.STOPPED, w.state(s2, "a"), "the second session leaves it be (was FAILED, port in use)")
+            expectEq(null, w.list(s2)[0].errorCode, "no error on the second session")
+            expectEq(s1, w.onMain { w.fm.holder(s2, "a") }, "holder names the first session")
+            expectEq(null, w.onMain { w.fm.holder(s1, "a") }, "negative control: the holder itself has none")
+            expect(w.log.any { it.startsWith("fwd autostart sid=$s2 n=0 shared=1") }) { "log: ${w.log}" }
+            expectEq(1, w.fm.listeningCount(), "one listener for the host")
+            w.onMain { w.reg.close(s1) }
+            waitFor("s2 picks it up") { w.state(s2, "a") == ForwardState.LISTENING }
+            expectEq("moved", echoOnce(p, "moved"), "echo rides the second session now")
+            expectEq(1, w.connector.connections[1].requests.size, "on s2's connection")
+            expect(w.log.any { it.startsWith("fwd handover sid=$s1 to=$s2 n=1") }) { "handover logged: ${w.log}" }
+            // switched off by hand on the heir: a third session doesn't take it over, and nothing restarts it
+            w.onMain { w.fm.stop(s2, "a") }
+            waitFor("port free") { portFree(p) }
+            val s3 = w.connect(pane = 3)
+            Thread.sleep(300)
+            expectEq(ForwardState.LISTENING, w.state(s3, "a"), "a new session starts it again (not held anywhere)")
+            w.onMain { w.reg.close(s3) }
+            Thread.sleep(400)
+            expectEq(ForwardState.STOPPED, w.state(s2, "a"), "negative control: the heir that switched it off by hand doesn't take it over")
+        } finally { w.close() }
+    }
+    T.check("fm.oneOffFailed(1.13.0: an unsaved forward that failed stays listed until dismissed or started again)") {
+        val w = World(emptyList())
+        val taken = ServerSocket(); taken.bind(InetSocketAddress(LO4, 0))
+        try {
+            val sid = w.connect()
+            val c = ForwardSpec("c", ForwardKind.DYNAMIC, taken.localPort)
+            expectEq(ForwardState.FAILED, w.start(sid, c).state, "fails")
+            waitFor("listed as failed") { w.list(sid).singleOrNull()?.state == ForwardState.FAILED }
+            expectEq(ForwardErrors.PORT_IN_USE, w.list(sid).single().errorCode, "with its reason")
+            val n = w.changed.size
+            w.onMain { w.fm.stop(sid, "c") }
+            waitFor("dismissed") { w.list(sid).isEmpty() }
+            waitFor("listeners told") { w.changed.size > n }
+            taken.close()
+            expectEq(ForwardState.LISTENING, w.start(sid, c).state, "started again once the port is free")
+            expectEq(1, w.list(sid).size, "listed again")
+            w.onMain { w.fm.stop(sid, "c") }
+            waitFor("a stopped one-off isn't listed") { w.list(sid).isEmpty() }
+        } finally { taken.close(); w.close() }
     }
     T.check("exec.cap(fake engine: cut + truncated + exitCode null)") {
         val w = World(emptyList())

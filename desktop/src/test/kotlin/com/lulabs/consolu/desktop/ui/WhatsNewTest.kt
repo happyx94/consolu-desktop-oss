@@ -23,9 +23,11 @@ class WhatsNewTest {
         assertEquals(Decision.SHOW, WhatsNew.decide("0.1.20", "0.1.21", hadData = true, card = "1.0.0"))       // testers on this build
         assertEquals(Decision.SHOW, WhatsNew.decide("1.0.0", "1.1.0", hadData = true, card = "1.1.0")) // a new card
         assertEquals(Decision.SHOW, WhatsNew.decide("1.8.0", "1.9.0", hadData = true, card = "1.9.0"))
-        assertEquals("1.12.0", WhatsNew.WHATS_NEW_VERSION)
-        assertEquals(Decision.SHOW, WhatsNew.decide("1.11.0", "1.12.0", hadData = true))       // 1.11.0 → 1.12.0: the new card, once
-        assertEquals(Decision.RECORD_ONLY, WhatsNew.decide("1.12.0", "1.12.1", hadData = true))
+        assertEquals("1.13.0", WhatsNew.WHATS_NEW_VERSION)
+        assertEquals(Decision.SHOW, WhatsNew.decide("1.12.0", "1.13.0", hadData = true))       // 1.12.0 → 1.13.0: the new card, once
+        assertEquals(Decision.RECORD_ONLY, WhatsNew.decide("1.13.0", "1.13.1", hadData = true))
+        assertEquals(Decision.SHOW, WhatsNew.decide("1.11.0", "1.12.0", hadData = true, card = "1.12.0"))       // 1.11.0 → 1.12.0: the new card, once
+        assertEquals(Decision.RECORD_ONLY, WhatsNew.decide("1.12.0", "1.12.1", hadData = true, card = "1.12.0"))
         assertEquals(Decision.SHOW, WhatsNew.decide("1.10.0", "1.11.0", hadData = true, card = "1.11.0"))       // 1.10.0 → 1.11.0: the new card, once
         assertEquals(Decision.RECORD_ONLY, WhatsNew.decide("1.11.0", "1.11.1", hadData = true, card = "1.11.0"))
         // 1.10.0: two-digit minor versions compare as numbers, not text ("1.10.0" sorts before "1.9.0" as a string)
@@ -85,7 +87,7 @@ class WhatsNewTest {
                 assertEquals("missing in $l", emptyList<String>(), keys.filterNot { I18n.has(it, l) })
             }
             assertEquals(3, WhatsNew.HIGHLIGHTS.size)
-            assertEquals("1.11.0", WhatsNew.SINCE)
+            assertEquals("1.12.0", WhatsNew.SINCE)
             I18n.lang = I18n.Lang.ZH_TW
             assertEquals("Consolu 1.0.0 新功能", com.lulabs.consolu.desktop.i18n.tr("wn.title", "1.0.0"))
         } finally { I18n.lang = prev }

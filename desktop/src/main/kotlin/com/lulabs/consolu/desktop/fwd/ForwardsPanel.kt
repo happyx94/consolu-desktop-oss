@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Delete
 import com.lulabs.consolu.desktop.ui.common.Button
 import androidx.compose.material3.Checkbox
@@ -101,8 +102,11 @@ fun ForwardsPanel(engine: SessionEngine, tab: Tab) {
     }
     // byte counters move without listener calls: refresh while visible
     LaunchedEffect(sid) { while (true) { delay(1000); tick++ } }
-    val rows = remember(sids, tick, tab.host) { panes.flatMap { p -> p.sessionId?.let { s -> engine.forwards.list(s).map { p to it } }.orEmpty() } }
+    val rows = remember(sids, tick, tab.host) { ForwardGlance.shown(panes.flatMap { p -> p.sessionId?.let { s -> engine.forwards.list(s).map { p to it } }.orEmpty() }) }
     val list = rows.filter { it.first === tab }.map { it.second }
+    if (com.lulabs.consolu.desktop.ui.common.UiProbe.enabled) androidx.compose.runtime.SideEffect {
+        com.lulabs.consolu.desktop.ui.common.UiProbe.texts["fwd-rows"] = rows.joinToString("|") { it.second.spec.id + "=" + it.second.state }
+    }
 
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().height(44.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -137,11 +141,14 @@ private fun ForwardRow(engine: SessionEngine, tab: Tab, sid: String, st: Forward
             if (st.spec.label.isNotBlank()) Text(st.spec.label, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (paneLabel != null) Text(tr("fwd.on_pane", paneLabel), style = MaterialTheme.typography.labelSmall, color = cs.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(forwardLabel(st.spec), style = MaterialTheme.typography.bodySmall, fontFamily = com.lulabs.consolu.desktop.ui.theme.UiFonts.mono, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            // 1.13.0: a saved forward that starts on connect and is already on in another tab of this host says so
+            val elsewhere = st.state == ForwardState.STOPPED && saved && engine.forwards.holder(sid, st.spec.id) != null
             val extra = buildString {
-                append(forwardStateText(st))
+                append(if (elsewhere) tr("fwd.state.elsewhere") else forwardStateText(st))
                 if (st.totalConnections > 0) append(" · ↑ ${human(st.bytesUp)} ↓ ${human(st.bytesDown)}")
                 if (saved) append(" · ").append(tr(if (st.spec.autoStart) "fwd.savedAuto" else "fwd.saved"))
             }
+            if (com.lulabs.consolu.desktop.ui.common.UiProbe.enabled) androidx.compose.runtime.SideEffect { com.lulabs.consolu.desktop.ui.common.UiProbe.texts["fwd-extra:" + st.spec.id] = extra }
             Text(extra, style = MaterialTheme.typography.labelSmall, color = if (st.state == ForwardState.FAILED) cs.error else cs.onSurfaceVariant, maxLines = 2)
         }
         Spacer(Modifier.width(8.dp)) // a long address never runs into the switch
@@ -151,6 +158,9 @@ private fun ForwardRow(engine: SessionEngine, tab: Tab, sid: String, st: Forward
             else engine.forwards.stop(sid, st.spec.id)
             changed()
         }, modifier = Modifier.probe("fwd-switch:" + st.spec.id), colors = SwitchDefaults.colors(checkedTrackColor = tk.accent, checkedThumbColor = tk.onAccent, uncheckedThumbColor = tk.muted, uncheckedBorderColor = tk.muted)) // the app's switch colours (off: a visible thumb on dark)
+        // 1.13.0: a one-off forward that failed stays listed (with why) until it's dismissed here or switched on again
+        if (!saved && st.state == ForwardState.FAILED) IconButton(onClick = { engine.forwards.stop(sid, st.spec.id); changed() },
+            modifier = Modifier.probe("fwd-dismiss:" + st.spec.id)) { Icon(Icons.Outlined.Close, tr("fwd.dismiss"), tint = cs.onSurfaceVariant) }
         if (saved) IconButton(onClick = {
             engine.forwards.stop(sid, st.spec.id)
             engine.saveHostChange(tab) { h -> h.copy(forwards = h.forwards.filterNot { it.id == st.spec.id }) }

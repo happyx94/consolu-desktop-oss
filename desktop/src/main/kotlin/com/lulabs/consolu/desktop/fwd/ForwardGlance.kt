@@ -28,6 +28,18 @@ object ForwardGlance {
         return Summary(on, failed)
     }
 
+    /**
+     * 1.13.0: the panel's rows for a split tab without the duplicates: a saved forward that is on in one pane is listed
+     * once, not again as off (or as failed on its port) in each sibling pane of the same host.
+     */
+    fun <P> shown(rows: List<Pair<P, ForwardStatus>>): List<Pair<P, ForwardStatus>> {
+        val on = rows.filter { it.second.state == ForwardState.LISTENING || it.second.state == ForwardState.STARTING }.map { it.second.spec.id }.toSet()
+        return rows.filter { (_, st) ->
+            st.spec.id !in on || st.state == ForwardState.LISTENING || st.state == ForwardState.STARTING ||
+                !(st.state == ForwardState.STOPPED || (st.state == ForwardState.FAILED && st.errorCode == com.lulabs.consolu.core.fwd.ForwardErrors.PORT_IN_USE))
+        }
+    }
+
     /** ":8080 :5432 listening · :3000 failed", or null when nothing is on or failed. */
     fun text(s: Summary): String? {
         if (s.isEmpty) return null

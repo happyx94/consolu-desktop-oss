@@ -1,29 +1,35 @@
-# Consolu for Windows 1.12.0
+# Consolu for Windows 1.13.0
 
-See whether your port forwards are up without opening the panel, and split panes that behave the way you'd expect.
+Split panes that share a host's forwards instead of fighting over the port, a host search that understands more than one word, and the ssh command for any host one click away.
 
 ## New
 
-- **Port forwards at a glance.** The Port forwards button above the terminal shows how many forwards are listening, or a red **!** when one failed (its port was taken, say). Hover it to see the ports: ":5432 :8080 listening · :3000 failed". A split tab counts the forwards of all its panes, like the panel does.
-- **Move a pane to its own tab.** Right-click the tab, or use the command palette, and pick **Move pane to new tab**. The pane's session keeps running as it is. Nothing reconnects, the pane left behind takes the space, and the new tab gets its own number ("lab (2)") so you can tell them apart.
+- **Copy SSH command.** A host's **⋯** menu (and the command palette, for the tab you're in) copies the ssh command that reaches it, for example `ssh -p 2222 -J ops@bastion.example.com deploy@db.internal`. It uses the route Consolu would use (the pinned one, else the first), turns jump hosts into `-J`, a Cloudflare Access route into a `cloudflared` ProxyCommand, and forwards that start on connect into `-L` / `-D`. Handy for WSL, a script or a README. Keys stay in Consolu; ssh uses its own keys or agent.
+
+## Fixed
+
+- **Split panes and start-on-connect forwards.** Opening a second pane or tab of a host used to try to open that host's start-on-connect forwards again, and fail because the first pane already had the port. Now the panes share them: the first one holds the forward, the panel lists it once, and a second tab says "On in another tab of this host". Close the pane that holds it and another connected pane of the same host picks it up by itself.
+- **One-off forwards that fail stay visible.** A forward you start from the panel without saving it used to disappear when it failed, leaving only a passing notice. It now stays in the panel with the reason, and the Port forwards button shows the red **!**, until you switch it on again or dismiss it with the **✕**.
 
 ## Improved
 
-- **Alt+Arrow on a zoomed tab.** With a pane zoomed (Ctrl+Shift+Z), Alt+Arrow now moves the zoom to the next pane in that direction. Before, it did nothing. The opposite arrow takes you straight back to the pane you came from.
-- **You can see when a pane is zoomed.** The split mark on the tab turns into a full-size mark while one pane is zoomed, and the tab's hover hint tells you how to show all panes again.
-- **Double-click a divider to even it out.** Double-click the line between two panes and they share the space evenly again.
-- **Clearer key names.** The Alt+Shift+Arrow keys are now called "Move divider left/right/up/down" in Settings → Keyboard, which is what they do. The old "Grow pane" names were wrong for the pane on the other side.
-- **Shorter .ssh line on the welcome screen.** Keys that need a passphrase now show as "1 locked", so the line no longer wraps.
+- **Host search by any words.** Every word you type has to match somewhere on the host (name, address, group, tags or another route), in any order. "prod db" finds db-1 in the prod group, and so does "db prod". The host list also stops re-sorting on every keystroke, which you'll notice with a long list.
+- **A slow name lookup says so.** When finding a host's address takes a while, the tab says "Looking up db.example.com… · 5 s" instead of "Connecting to…", so you can tell a DNS problem from a slow server.
+
+## Checked, no change needed
+
+A pass over what a daily user leans on turned these up as already sound: keep-alive (every 30 s by default, dropped after 3 missed replies, Off/15/30/60 in Settings and per host), name lookups (time out, then each address is tried in turn), long sessions (scrollback capped at the Settings value, command marks capped, closed tabs free their memory), and the "server's key changed" screen (old and new fingerprints side by side, a plain warning, and a separate Replace key and connect button).
 
 ## Tested on every build
 
-On top of the 1.11.0 checks, each build now also goes through:
+On top of the 1.12.0 checks, each build now also goes through:
 
-- a three-pane tab: zoom one, then Alt+Right and Alt+Down move the zoom along (and stop at the edge)
-- a single click on a divider leaving the split alone, and a double-click evening it out
-- a click followed at once by a drag on a divider moving it, without snapping back to even
-- Move pane to new tab from the tab menu: same session, no reconnect, its own tab right after the old one, and Reopen tabs on start seeing both tabs
-- a port forward turning the button's badge to 1, a forward whose port is taken turning it to !, the hint naming both ports in English and 繁體中文, and the ! clearing as soon as the failed forward is removed
+- a host with a start-on-connect forward: connect, split, and the port opens once, the split pane doesn't fail on it, the badge says 1 and the panel lists it once
+- a second tab of the same host saying the forward is on in the other tab
+- closing the pane that holds the forward: the other pane takes it over and the port still answers
+- a one-off forward on a taken port: badge !, listed as failed, gone after Dismiss
+- 60 extra hosts: two-word searches in either order, a word that doesn't fit showing nothing, and a tag plus a group finding the right 15
+- Copy SSH command from the host's ⋯ menu putting the right command on the clipboard, with every new string checked in 繁體中文
 
 ## Known issues
 
@@ -32,30 +38,38 @@ On top of the 1.11.0 checks, each build now also goes through:
 - Scrollbar marks, command times, Jump and Copy last output only know about commands run since the tab opened, and need the shell to mark them (see Settings → Terminal).
 - Copying a wrapped line where a wide character (Chinese, Japanese, Korean) didn't fit in the last column adds a space before it. The terminal stores that empty cell as an ordinary space, so it can't be told apart from one you typed.
 
-# Consolu for Windows 1.12.0（繁體中文）
+# Consolu for Windows 1.13.0（繁體中文）
 
-不用打開面板就知道連接埠轉送有沒有在運作，分割窗格也更順手。
+分割窗格會共用主機的轉送，不再搶同一個連接埠；主機搜尋看得懂多個字詞；任何主機的 ssh 指令一鍵就能複製。
 
 ## 新功能
 
-- **一眼看出連接埠轉送狀態。** 終端機上方的「連接埠轉送」按鈕會顯示有幾個轉送正在監聽；有轉送失敗時（例如連接埠被佔用）會顯示紅色的 **!**。滑鼠移上去就會列出連接埠，例如「:5432 :8080 監聽中 · :3000 失敗」。分割的分頁會把所有窗格的轉送一起算，和面板一樣。
-- **把窗格移到自己的分頁。** 在分頁上按右鍵，或用命令面板，選「**把窗格移到新分頁**」。窗格的工作階段照常執行，不會重新連線；留下來的窗格會占滿空出的位置，新分頁也會有自己的編號（例如「lab (2)」），方便區分。
+- **複製 SSH 指令。** 主機的 **⋯** 選單（以及命令面板，針對目前的分頁）可以複製連到這台主機的 ssh 指令，例如 `ssh -p 2222 -J ops@bastion.example.com deploy@db.internal`。它會用 Consolu 實際會走的路線（有固定的就用固定的，否則用第一條），跳板主機會變成 `-J`，Cloudflare Access 路線會變成 `cloudflared` 的 ProxyCommand，連線時自動開啟的轉送會變成 `-L`／`-D`。貼到 WSL、腳本或 README 都方便。金鑰仍留在 Consolu 裡，ssh 會用它自己的金鑰或 agent。
+
+## 修正
+
+- **分割窗格與連線時自動開啟的轉送。** 以前開同一台主機的第二個窗格或分頁時，會再開一次那台主機的自動轉送，結果因為第一個窗格已經佔用連接埠而失敗。現在窗格會共用：由第一個窗格負責轉送，面板只列一次，另一個分頁會顯示「已在此主機的另一個分頁開啟」。關掉負責轉送的窗格後，同一台主機其他已連線的窗格會自動接手。
+- **失敗的臨時轉送不會消失。** 從面板開啟但沒有儲存的轉送，以前失敗後就從列表消失，只留下一則一閃而過的通知。現在它會留在面板上並顯示原因，「連接埠轉送」按鈕也會顯示紅色的 **!**，直到你重新開啟它或按 **✕** 移除。
 
 ## 改進
 
-- **放大時按 Alt+方向鍵。** 放大一個窗格（Ctrl+Shift+Z）後，Alt+方向鍵會把放大移到那個方向的下一個窗格。以前按了沒有反應。按反方向鍵會直接回到剛才的窗格。
-- **看得出有窗格放大了。** 有窗格放大時，分頁上的分割標記會變成放大標記，滑鼠移到分頁上也會提示怎麼顯示全部窗格。
-- **雙擊分隔線平分空間。** 在兩個窗格之間的分隔線上雙擊，兩邊就會平分空間。
-- **按鍵名稱更清楚。** Alt+Shift+方向鍵在「設定 → 鍵盤」裡改叫「分隔線向左／右／上／下移」，這才是它實際做的事。舊的「窗格加大」名稱對另一邊的窗格來說是錯的。
+- **用任何字詞找主機。** 你輸入的每個字詞都要出現在主機的某個欄位（名稱、位址、群組、標籤或其他路線），順序不拘。「prod db」能找到 prod 群組裡的 db-1，「db prod」也可以。主機列表也不會在每次按鍵時重新排序，主機多的時候會感覺得到。
+- **查詢位址太久會說明。** 查詢主機位址花比較久時，分頁會顯示「正在查詢 db.example.com 的位址… · 5 秒」，而不是「正在連線到…」，讓你分得出是 DNS 的問題還是伺服器慢。
+
+## 檢查過、不需要更動
+
+這次把每天會用到的部分檢查了一遍，以下都已經沒問題：保持連線（預設每 30 秒一次，連續 3 次沒回應就判定中斷，「設定」和每台主機都能選 關閉／15／30／60）、位址查詢（會逾時，並依序嘗試每個位址）、長時間的工作階段（捲動緩衝依設定上限、指令標記有上限、關閉的分頁會釋放記憶體），以及「伺服器金鑰已變更」畫面（新舊指紋並排、清楚的警告、獨立的「取代金鑰並連線」按鈕）。
 
 ## 每個版本都會測試
 
-除了 1.11.0 的檢查，每個版本現在還會測試：
+除了 1.12.0 的檢查，每個版本現在還會測試：
 
-- 三個窗格的分頁：放大其中一個後，Alt+右和 Alt+下會讓放大跟著移動（到邊緣就停）
-- 在分隔線上按一下不會改變分割，雙擊才會平分；按一下後馬上拖曳，分隔線會跟著移動，不會彈回平分
-- 從分頁選單「把窗格移到新分頁」：同一個工作階段、不重新連線、新分頁緊接在原分頁後面，而且「啟動時重新開啟分頁」會記得兩個分頁
-- 轉送在監聽時按鈕標記顯示 1，連接埠被佔用的轉送讓標記變成 !，提示會列出兩個連接埠（英文和繁體中文都測），移除失敗的轉送後 ! 會立刻消失
+- 有自動轉送的主機：連線、分割後連接埠只開一次，分割出的窗格不會因此失敗，標記顯示 1，面板只列一次
+- 同一台主機的第二個分頁會顯示轉送已在另一個分頁開啟
+- 關掉負責轉送的窗格：另一個窗格接手，連接埠照常回應
+- 佔用中連接埠上的臨時轉送：標記變成 !、列為失敗、按「移除」後消失
+- 多 60 台主機：兩個字詞不論順序都能搜到、不符合的字詞什麼都不顯示、標籤加群組剛好找到那 15 台
+- 從主機的 ⋯ 選單「複製 SSH 指令」會把正確的指令放到剪貼簿，所有新字串都以繁體中文檢查過
 
 ## 已知問題
 

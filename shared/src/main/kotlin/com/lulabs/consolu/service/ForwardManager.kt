@@ -27,6 +27,11 @@ import java.util.concurrent.RejectedExecutionException
  *    window are closed at once (SOCKS: reply 0x01) and the next ones ride the new connection — open connections ended with
  *    the old one;
  *  - a session ends (closed, FAILED, DISCONNECTED, removed): every forward stops, its lease is released.
+ * Several sessions of one saved host (split panes, duplicated tabs) share its autoStart forwards (1.13.0): the first
+ * one to connect starts them, the others leave them be (the port is taken anyway), and when that session ends a sibling
+ * that is still connected picks them up, unless they were switched off by hand there.
+ * A one-off forward (not saved on the host) that failed stays listed as FAILED until it's started again or dismissed
+ * with [stop] (1.13.0; before, it vanished and only a notice said why).
  * Channels are opened with [SessionRegistry.openRawNow] (direct-tcpip on the session's current connection; with jump hosts,
  * on the final hop's session). While a forward is on the session holds a [SessionLease] ("forwards").
  */
@@ -45,6 +50,11 @@ class ForwardManager(
     val budget: ConnectionBudget = ConnectionBudget(),
     /** TESTS ONLY: allow bindPort 0 (ephemeral). Production never sets it (review sec-0.4 F-2). */
     private val allowEphemeralPort: Boolean = false,
+    /**
+     * 1.13.0: the saved host a session's host id belongs to. A split pane or duplicated tab runs on a copy of the host
+     * with its own id; the desktop maps that copy back to the host it came from, so its sessions share forwards.
+     */
+    private val ownerId: (String) -> String = { it },
 ) : ForwardControl, SessionListener {
 
     private val openerFor: (String) -> ChannelOpener = openerFor ?: { sid -> registryOpener(sid) }
@@ -53,12 +63,16 @@ class ForwardManager(
         var fw: Forwarder? = null
         /** Switched off by hand in this session: autoStart doesn't bring it back on a reconnect. */
         var userStopped = false
+        /** Started from the panel while not saved on the host: a failure stays listed (1.13.0). */
+        var oneOff = false
         var last: ForwardStatus = ForwardStatus.stopped(spec)
         fun status(): ForwardStatus = fw?.status() ?: last
     }
 
     private class Sess(val id: String) {
         val entries = LinkedHashMap<String, Entry>()
+        /** The saved host this session belongs to (a split pane's copy maps to it through [hostById]). */
+        var savedHostId: String? = null
         var lease: SessionLease? = null
         var state: SessionState? = null
     }
@@ -85,7 +99,10 @@ class ForwardManager(
                 if (!ids.add(spec.id)) continue
                 out.add(s?.entries?.get(spec.id)?.status() ?: ForwardStatus.stopped(spec))
             }
-            s?.entries?.values?.forEach { e -> if (e.spec.id !in ids && e.fw != null) out.add(e.status()) }
+            s?.entries?.values?.forEach { e ->
+                if (e.spec.id in ids) return@forEach
+                if (e.fw != null || (e.oneOff && e.last.state == ForwardState.FAILED && !e.userStopped)) out.add(e.status())
+            }
             return out
         }
     }
@@ -100,7 +117,10 @@ class ForwardManager(
             post { done(ForwardStatus.failed(spec, ForwardErrors.BAD_SPEC, "invalid forward")) }
             return
         }
+        val savedHost = hostById(info.host.id) ?: info.host
+        val oneOff = savedHost.forwards.none { it.id == spec.id }
         val s = synchronized(lock) { sessions.getOrPut(sessionId) { Sess(sessionId).also { it.state = SessionState.CONNECTED } } }
+        if (s.savedHostId == null) s.savedHostId = ownerId(info.host.id)
         val running = synchronized(lock) {
             val e = s.entries[spec.id]
             val fw = e?.fw
@@ -108,15 +128,17 @@ class ForwardManager(
             else null
         }
         if (running != null) { post { done(running) }; return }
-        launch(s, spec, done)
+        launch(s, spec, done, oneOff)
     }
 
     override fun stop(sessionId: String, forwardId: String) {
         val s = synchronized(lock) { sessions[sessionId] } ?: return
         val fw = synchronized(lock) {
             val e = s.entries[forwardId] ?: return
+            val wasShown = e.fw == null && !e.userStopped && e.oneOff && e.last.state == ForwardState.FAILED
             e.userStopped = true
-            val f = e.fw ?: return
+            val f = e.fw
+            if (f == null) { if (wasShown) notifyListeners(s.id); return }
             e.fw = null
             e.last = stoppedFrom(f.status(), null, null)
             f
@@ -138,6 +160,15 @@ class ForwardManager(
     /** Forwards LISTENING on [sessionId]. */
     fun listeningCount(sessionId: String): Int = synchronized(lock) {
         sessions[sessionId]?.entries?.values?.count { it.fw?.state == ForwardState.LISTENING } ?: 0
+    }
+
+    /**
+     * 1.13.0: the other live session of [sessionId]'s saved host that has forward [forwardId] on (a split pane or a second
+     * tab of the same host), or null. The panel says the forward is on there instead of showing it as off.
+     */
+    fun holder(sessionId: String, forwardId: String): String? = synchronized(lock) {
+        val s = sessions[sessionId] ?: return null
+        holderOf(s, forwardId)?.id
     }
 
     /** Stops everything (process teardown / tests). */
@@ -189,30 +220,65 @@ class ForwardManager(
     /** First connect / back after a reconnect: the host's autoStart specs that aren't on (running ones simply stay on, D9). */
     private fun onConnected(s: Sess, info: SessionInfo) {
         val host = hostById(info.host.id) ?: info.host
+        s.savedHostId = ownerId(info.host.id)
+        autoStart(s, host)
+    }
+
+    /**
+     * [host]'s autoStart specs that aren't on in [s] nor in another live session of the same saved host (1.13.0: a split
+     * pane no longer tries to bind the port its sibling already holds), minus ones switched off by hand in [s].
+     */
+    private fun autoStart(s: Sess, host: Host) {
         val toStart = ArrayList<ForwardSpec>()
+        var shared = 0
         synchronized(lock) {
             for (spec in host.forwards) {
+                if (!spec.autoStart) continue
                 val e = s.entries[spec.id]
-                val on = e?.fw?.state.let { it == ForwardState.LISTENING || it == ForwardState.STARTING }
-                if (on) continue
-                if (spec.autoStart && e?.userStopped != true) toStart.add(spec)
+                if (e?.fw.isOn() || e?.userStopped == true) continue
+                if (holderOf(s, spec.id) != null) { shared++; continue }
+                toStart.add(spec)
             }
         }
-        if (toStart.isNotEmpty()) log("fwd autostart sid=${s.id} n=${toStart.size}")
+        if (toStart.isNotEmpty() || shared > 0) log("fwd autostart sid=${s.id} n=${toStart.size} shared=$shared")
         for (spec in toStart) launch(s, spec, null)
+    }
+
+    /** A forwarder still held in an entry is on or starting (a failed or stopped one is taken out of its entry). */
+    private fun Forwarder?.isOn() = this != null && state != ForwardState.FAILED
+
+    /** Under [lock]: another live session of [s]'s saved host that has forward [forwardId] on (or starting). */
+    private fun holderOf(s: Sess, forwardId: String): Sess? {
+        val owner = s.savedHostId ?: return null
+        return sessions.values.firstOrNull { o -> o !== s && o.savedHostId == owner && o.entries[forwardId]?.fw.isOn() }
+    }
+
+    /** [ended] (a session of a saved host) is gone: a connected sibling picks up the autoStart forwards it held. */
+    private fun handOver(ended: Sess, held: Set<String>) {
+        val owner = ended.savedHostId ?: return
+        if (held.isEmpty()) return
+        val heir = synchronized(lock) { sessions.values.firstOrNull { it.savedHostId == owner && it.state == SessionState.CONNECTED } } ?: return
+        val host = hostById(owner) ?: return
+        log("fwd handover sid=${ended.id} to=${heir.id} n=${held.size}")
+        autoStart(heir, host.copy(forwards = host.forwards.filter { it.id in held }))
     }
 
     /** The session ended for good: stop all, release the lease, forget it. */
     private fun end(s: Sess) {
+        var held: Set<String> = emptySet()
         val fws = synchronized(lock) {
             if (sessions[s.id] !== s) return
             sessions.remove(s.id)
+            held = s.entries.filter { (_, e) -> e.spec.autoStart && e.fw.isOn() }.keys.toSet()
             s.entries.values.mapNotNull { e -> e.fw?.also { f -> e.fw = null; e.last = stoppedFrom(f.status(), ForwardErrors.SESSION_ENDED, "session ended") } }
         }
-        for (f in fws) {
-            log("fwd stop ${tag(s.id, f.spec)} by=session_end ${counts(f)}")
-            async { f.stop(ForwardErrors.SESSION_ENDED, "session ended") }
+        for (f in fws) log("fwd stop ${tag(s.id, f.spec)} by=session_end ${counts(f)}")
+        // one worker job stops them all, then (the ports free again) a sibling session picks up the shared ones
+        val ok = async {
+            for (f in fws) f.stop(ForwardErrors.SESSION_ENDED, "session ended")
+            if (held.isNotEmpty()) post { handOver(s, held) }
         }
+        if (!ok) for (f in fws) try { f.stop(ForwardErrors.SESSION_ENDED, "session ended") } catch (_: RuntimeException) {}
         val lease = synchronized(lock) { s.lease.also { s.lease = null } }
         lease?.release()
         if (fws.isNotEmpty()) notifyListeners(s.id)
@@ -220,10 +286,10 @@ class ForwardManager(
 
     // ------------------------------------------------------------------------------------------------ internals
 
-    private fun launch(s: Sess, spec: ForwardSpec, done: ((ForwardStatus) -> Unit)?) {
+    private fun launch(s: Sess, spec: ForwardSpec, done: ((ForwardStatus) -> Unit)?, oneOff: Boolean = false) {
         if (!ensureLease(s)) {
             val st = ForwardStatus.failed(spec, ForwardErrors.SESSION_ENDED, "not connected")
-            synchronized(lock) { s.entries.getOrPut(spec.id) { Entry(spec) }.also { it.spec = spec; it.last = st } }
+            synchronized(lock) { s.entries.getOrPut(spec.id) { Entry(spec) }.also { it.spec = spec; it.last = st; it.oneOff = oneOff } }
             notifyListeners(s.id)
             if (done != null) post { done(st) }
             return
@@ -234,6 +300,7 @@ class ForwardManager(
             val o = e.fw
             e.spec = spec
             e.userStopped = false
+            e.oneOff = oneOff
             e.fw = fw
             o
         }

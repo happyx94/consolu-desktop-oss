@@ -1340,6 +1340,7 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     goToFolderCheck(app, engine, lab, w, out, dir)
     closedTabsFreedCheck(app, engine, lab)
     panesAndForwardsCheck(app, engine, lab, w, out, echoPort)
+    batch113Check(app, engine, lab, w, out, echoPort)
     setClip("")
 }
 
@@ -1474,6 +1475,124 @@ private fun panesAndForwardsCheck(app: AppState, engine: SessionEngine, lab: Hos
     ck("forwards glance: with the forward stopped the badge goes", waitUntil(5_000) { UiProbe.texts["fwd-button-badge"] == "" })
     sw { engine.closeTabs(engine.tabObjects.map { it.id }) }
     waitUntil(5_000) { engine.tabObjects.isEmpty() }
+}
+
+/**
+ * 1.13.0: a split pane shares its host's start-on-connect forward (one listener, handed over when the first pane
+ * closes), a second tab says the forward is on elsewhere, a one-off forward that failed is listed until dismissed,
+ * word-by-word host search over 60 hosts, and Copy SSH command from a host's menu.
+ */
+private fun batch113Check(app: AppState, engine: SessionEngine, lab: Host, w: java.awt.Window, out: File, echoPort: Int) {
+    val tr = { k: String -> com.lulabs.consolu.desktop.i18n.tr(k) }
+    val saved = engine.stores.hosts.get(lab.id)!!
+    val bind = ServerSocket(0).use { it.localPort }
+    val auto = ForwardSpec(id = newId(), kind = ForwardKind.LOCAL, bindPort = bind, destHost = "127.0.0.1", destPort = echoPort, label = "shared", autoStart = true)
+    sw { engine.stores.hosts.save(saved.copy(forwards = listOf(auto))) }
+    fun echoes(): Boolean = try {
+        Socket("127.0.0.1", bind).use { s -> s.soTimeout = 3_000; s.getOutputStream().write("ping\n".toByteArray()); s.getOutputStream().flush()
+            val b = ByteArray(5); var n = 0; while (n < 5) { val r = s.getInputStream().read(b, n, 5 - n); if (r < 0) break; n += r }; String(b) == "ping\n" }
+    } catch (_: Exception) { false }
+    try {
+        sw { app.connect(engine.stores.hosts.get(lab.id)!!); app.nav = Nav.SESSIONS }
+        val p1 = engine.tabObjects.firstOrNull { it.host.id == lab.id }
+        ck("fwd share: tab connects", waitUntil(40_000) { live(p1) })
+        ck("fwd share: its start-on-connect forward listens", waitUntil(8_000) { engine.forwards.list(p1!!.sessionId!!).any { it.spec.id == auto.id && it.state == ForwardState.LISTENING } })
+        var p2: Tab? = null
+        sw { p2 = engine.split(p1!!.id, com.lulabs.consolu.desktop.session.SplitDir.RIGHT) }
+        ck("fwd share: split pane connects", waitUntil(40_000) { live(p2) })
+        Thread.sleep(1_500) // give a wrong second bind time to fail
+        val st2 = engine.forwards.list(p2!!.sessionId!!).firstOrNull { it.spec.id == auto.id }
+        ck("fwd share: the split pane didn't try to bind it again (${st2?.state} ${st2?.errorCode})", st2 != null && st2.state == ForwardState.STOPPED)
+        ck("fwd share: the split pane knows the first pane holds it", engine.forwards.holder(p2!!.sessionId!!, auto.id) == p1!!.sessionId)
+        ck("fwd share: the badge says 1, no ! (${UiProbe.texts["fwd-button-badge"]})", waitUntil(4_000) { UiProbe.texts["fwd-button-badge"] == "1" })
+        ck("fwd share: the port answers", echoes())
+        UiProbe.texts.remove("fwd-rows")
+        clickUntil(w, "fwd-button") { UiProbe.texts["fwd-rows"] != null }
+        ck("fwd share: the panel lists the forward once (${UiProbe.texts["fwd-rows"]})", waitUntil(3_000) { UiProbe.texts["fwd-rows"] == "${auto.id}=LISTENING" })
+        shot(w, File(out, "54-shared-forward.png"), 300)
+        // a second tab of the same host (not a split): its row says the forward is on in the other tab
+        var d: Tab? = null
+        sw { d = engine.duplicate(p2!!.id) }
+        ck("fwd share: a second tab of the host connects", waitUntil(40_000) { live(d) })
+        Thread.sleep(800)
+        UiProbe.texts.remove("fwd-extra:" + auto.id)
+        sw { engine.activate(d!!.id) }
+        if (!waitUntil(2_000) { UiProbe.texts["fwd-extra:" + auto.id] != null }) clickUntil(w, "fwd-button") { UiProbe.texts["fwd-extra:" + auto.id] != null }
+        ck("fwd share: the second tab knows the first tab holds it", engine.forwards.holder(d!!.sessionId!!, auto.id) == p1!!.sessionId)
+        ck("fwd share: the second tab says it's on in another tab (${UiProbe.texts["fwd-extra:" + auto.id]})",
+            waitUntil(4_000) { UiProbe.texts["fwd-extra:" + auto.id]?.startsWith(tr("fwd.state.elsewhere")) == true })
+        sw { engine.closeTabs(listOf(d!!.id)) }
+        waitUntil(5_000) { engine.tabObjects.none { it === d } }
+        // close the first pane: the split pane picks the forward up by itself
+        sw { engine.closeTabs(listOf(p1!!.id)) }
+        ck("fwd share: closing the first pane hands the forward over", waitUntil(8_000) { engine.forwards.list(p2!!.sessionId!!).any { it.spec.id == auto.id && it.state == ForwardState.LISTENING } })
+        ck("fwd share: … the port still answers", waitUntil(4_000) { echoes() })
+        sw { engine.activate(p2!!.id) }
+        ck("fwd share: … and the badge still says 1", waitUntil(4_000) { UiProbe.texts["fwd-button-badge"] == "1" })
+        // a one-off forward (never saved) that can't open its port: listed with why, badge !, Dismiss clears both
+        val busy = ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))
+        try {
+            val once = ForwardSpec(id = newId(), kind = ForwardKind.LOCAL, bindPort = busy.localPort, destHost = "127.0.0.1", destPort = echoPort, label = "once")
+            sw { engine.forwards.start(p2!!.sessionId!!, once) { } }
+            ck("one-off failed: the badge turns to !", waitUntil(5_000) { UiProbe.texts["fwd-button-badge"] == "!" })
+            ck("one-off failed: the panel lists it as failed (${UiProbe.texts["fwd-rows"]})", waitUntil(4_000) { UiProbe.texts["fwd-rows"]?.contains("${once.id}=FAILED") == true })
+            ck("one-off failed: … with a Dismiss button on screen", waitUntil(3_000) { UiProbe.rects["fwd-dismiss:" + once.id] != null } && inside(w, "fwd-dismiss:" + once.id))
+            shot(w, File(out, "55-oneoff-failed.png"), 300)
+            clickUntil(w, "fwd-dismiss:" + once.id) { UiProbe.texts["fwd-rows"]?.contains(once.id) == false }
+            ck("one-off failed: Dismiss takes it off the list (${UiProbe.texts["fwd-rows"]})", waitUntil(3_000) { UiProbe.texts["fwd-rows"] == "${auto.id}=LISTENING" })
+            ck("one-off failed: … and the badge is back to 1", waitUntil(3_000) { UiProbe.texts["fwd-button-badge"] == "1" })
+        } finally { busy.close() }
+        sw { app.setLanguage("zh_TW") }
+        ck("[zh_TW] forward strings are in Chinese", listOf("fwd.state.elsewhere", "fwd.dismiss", "stage.dns").all { k -> tr(k).any { it.code > 0x2E80 } })
+        sw { app.setLanguage("en") }
+        sw { engine.closeTabs(engine.tabObjects.map { it.id }) }
+        waitUntil(5_000) { engine.tabObjects.isEmpty() }
+        ck("fwd share: with every tab closed the port is free", waitUntil(5_000) { try { ServerSocket(bind, 1, java.net.InetAddress.getByName("127.0.0.1")).close(); true } catch (_: Exception) { false } })
+    } finally {
+        sw { engine.stores.hosts.save(engine.stores.hosts.get(lab.id)!!.copy(forwards = saved.forwards)) }
+    }
+
+    // many hosts: 60 more, search by two words in any order, then Copy SSH command from the match's menu
+    val many = (1..30).flatMap { i -> listOf(
+        Host(id = newId(), name = "qa-db-$i", hostname = "10.9.0.$i", port = 2200 + i, username = "ops", group = if (i % 2 == 0) "qprod" else "qstage"),
+        Host(id = newId(), name = "qa-web-$i", hostname = "10.9.1.$i", username = "deploy", group = if (i % 2 == 0) "qprod" else "qstage", tags = listOf("nginx"))) }
+    sw { engine.stores.hosts.saveAll(many) }
+    try {
+        sw { app.nav = Nav.HOSTS }
+        ck("host search: the search box is on screen", waitUntil(4_000) { UiProbe.rects["hosts-search"] != null } && inside(w, "hosts-search"))
+        clickUntil(w, "hosts-search") { true }
+        Thread.sleep(300)
+        typeKeys("qprod db-8")
+        val t0 = System.currentTimeMillis()
+        ck("host search: \"qprod db-8\" finds just qa-db-8 (${UiProbe.texts["hosts-shown"]})", waitUntil(3_000) { UiProbe.texts["hosts-shown"] == "qa-db-8" })
+        note("host search: list settled ${System.currentTimeMillis() - t0} ms after the last key", System.currentTimeMillis() - t0 < 1_000)
+        chord(KeyEvent.VK_CONTROL, KeyEvent.VK_A); typeKeys("db-8 qprod")
+        ck("host search: the words in the other order find it too", waitUntil(3_000) { UiProbe.texts["hosts-shown"] == "qa-db-8" })
+        chord(KeyEvent.VK_CONTROL, KeyEvent.VK_A); typeKeys("qstage db-8")
+        ck("negative control: a word that doesn't fit shows nothing (${UiProbe.texts["hosts-shown"]})", waitUntil(3_000) { UiProbe.texts["hosts-shown"] == "" })
+        chord(KeyEvent.VK_CONTROL, KeyEvent.VK_A); typeKeys("nginx qprod")
+        ck("host search: a tag and a group find the 15 prod web hosts (${UiProbe.texts["hosts-shown"]?.split('|')?.size})",
+            waitUntil(3_000) { UiProbe.texts["hosts-shown"]?.split('|')?.let { l -> l.size == 15 && l.all { it.startsWith("qa-web-") } } == true })
+        chord(KeyEvent.VK_CONTROL, KeyEvent.VK_A); typeKeys("qprod db-8")
+        waitUntil(3_000) { UiProbe.texts["hosts-shown"] == "qa-db-8" }
+        val h = many.first { it.name == "qa-db-8" }
+        at(w, "host:qa-db-8")?.let { move(it) }
+        ck("copy ssh: the host's More button is on screen", waitUntil(3_000) { UiProbe.rects["host-more:" + h.id] != null } && inside(w, "host-more:" + h.id))
+        setClip(""); sw { app.toast("") }
+        clickUntil(w, "host-more:" + h.id) { UiProbe.rects["host-copy-ssh:" + h.id] != null }
+        ck("copy ssh: the menu offers Copy SSH command", UiProbe.rects["host-copy-ssh:" + h.id] != null)
+        clickUntil(w, "host-copy-ssh:" + h.id) { clip() == "ssh -p 2208 ops@10.9.0.8" }
+        ck("copy ssh: the command is on the clipboard (${clip()})", clip() == "ssh -p 2208 ops@10.9.0.8")
+        ck("copy ssh: … and it says so (${app.snack})", waitUntil(3_000) { app.snack == com.lulabs.consolu.desktop.i18n.tr("hosts.copied_ssh", "ssh -p 2208 ops@10.9.0.8") })
+        shot(w, File(out, "56-host-search-copy-ssh.png"), 300)
+        sw { app.setLanguage("zh_TW") }
+        ck("[zh_TW] Copy SSH command and its notice are in Chinese", listOf("hosts.menu.copy_ssh", "hosts.copied_ssh", "palette.act.copy_ssh", "wn.copyssh", "wn.fwdshare", "wn.hostsearch").all { k -> tr(k).any { it.code > 0x2E80 } })
+        sw { app.setLanguage("en"); app.toast("") }
+        chord(KeyEvent.VK_ESCAPE)
+    } finally {
+        sw { engine.stores.hosts.removeAll(many.map { it.id }) }
+        setClip("")
+    }
 }
 
 /** 1.9.0: Enter on a pane whose session ended reconnects it; the Enter that ended the shell doesn't. */

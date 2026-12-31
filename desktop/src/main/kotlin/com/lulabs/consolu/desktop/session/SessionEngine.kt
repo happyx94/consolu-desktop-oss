@@ -189,6 +189,8 @@ class SessionEngine(
     val forwards = ForwardManager(
         registry = registry,
         hostById = { id -> try { stores.hosts.get(id) ?: savedHostOfCopy(id) } catch (_: Exception) { null } },
+        // 1.13.0: a split pane or duplicated tab (a copy of the host) shares the saved host's forwards
+        ownerId = { id -> tabList.toList().firstOrNull { it.host.id == id }?.originHostId ?: id },
         worker = worker, notifier = notifier, log = { eventLog(it) },
         bindAddress = ForwardAddress.LOOPBACK_V4,
         budget = ConnectionBudget(ConnectionBudget.DEFAULT_MAX),
