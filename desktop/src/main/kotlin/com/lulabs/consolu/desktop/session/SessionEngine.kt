@@ -98,6 +98,9 @@ class Tab internal constructor(override val id: String, host: Host, routeId: Str
     internal var cwdHost: String? = null
     /** 1.4.0: the folder the first shell of this tab goes to (Duplicate / Split of a pane, a reopened tab); see [StartIn]. */
     internal var startDir: String? = null
+    /** 1.4.0: what this tab's new shell still waits to type ([StartIn.Pending]) and the connector it is for. */
+    internal var typing: StartIn.Pending? = null
+    internal var typingFor: SshTtyConnector? = null
     /** 1.4.0: the folder to go back to, when the shell reported one exactly (null otherwise). */
     internal val exactFolder: String? get() = shellCwd?.takeIf { exactCwd }
 
@@ -299,8 +302,10 @@ class SessionEngine(
         tab.lastExit = null
         tab.shellAttached = true
         // 1.4.0: back to the folder (Duplicate / Split / reopened / reconnected), then the host's Run on connect line
-        val startTyped = StartIn.text(tab.startDir ?: tab.exactFolder, tab.host.startupCommand,
-            tmux = tab.host.effectiveTmux(stores.settings.get()), sameFolder = TerminalPrefs.get().values.sameFolder)
+        tab.typing = StartIn.pending(tab.startDir ?: tab.exactFolder, tab.host.startupCommand,
+            tmux = tab.host.effectiveTmux(stores.settings.get()), sameFolder = TerminalPrefs.get().values.sameFolder,
+            now = System.currentTimeMillis())
+        tab.typingFor = c
         tab.startDir = null
         // 0.1.20 (c20b review B1/B2): a session back on its own leaves Type into all tabs; a new one joins "all", said aloud
         if (tab.dropped) Broadcast.leaveOutReconnected(this, tab) else Broadcast.announceJoined(this, tab)
@@ -334,14 +339,35 @@ class SessionEngine(
             view.attach(c)
             if (tab.id == activeId) view.focus()
         }
-        if (startTyped.isNotEmpty()) try { c.write(startTyped) } catch (_: Exception) { }
+        if (tab.typing != null && !typingClock.isRunning) typingClock.start()
         onShell?.invoke(tab, c)
+    }
+
+    /** 1.4.0: types what a new shell waited for ([StartIn]) into [tab], when it's still that shell. */
+    private fun typeNow(tab: Tab, step: StartIn.Step) {
+        val c = tab.typingFor
+        tab.typing = step.next
+        if (step.next == null) tab.typingFor = null
+        if (step.type.isNotEmpty() && c != null && tab.connector === c) try { c.write(step.type) } catch (_: Exception) { }
+    }
+
+    private val typingClock: javax.swing.Timer = javax.swing.Timer(100) {
+        val now = System.currentTimeMillis()
+        for (t in tabList.toList()) {
+            val p = t.typing ?: continue
+            val c = t.typingFor
+            if (c == null || t.connector !== c) { t.typing = null; t.typingFor = null; continue }
+            typeNow(t, StartIn.onTick(p, now, c.lastOutputAt))
+        }
+        if (tabList.none { it.typing != null }) (it.source as javax.swing.Timer).stop()
     }
 
     // --------------------------------------------------------------------------------------------------- Sessions
     override fun open(host: Host, routeId: String?) {
         val existing = tabList.firstOrNull { it.host.id == host.id && it.originHostId == null }
         if (existing != null) {
+            // another machine now: the folder the old one reported means nothing there
+            if (existing.host.hostname != host.hostname) { existing.exactCwd = false; existing.cwdHost = null }
             existing.host = host
             existing.routeId = routeId
             if (existing.sessionId == null || existing.state == TabState.FAILED || existing.state == TabState.DISCONNECTED) reconnect(existing.id)
@@ -1107,6 +1133,7 @@ class SessionEngine(
                     if (ev.host != null && tab.cwdHost == null) tab.cwdHost = ev.host
                     tab.exactCwd = true
                     tab.shellCwd = ev.path
+                    tab.typing?.let { typeNow(tab, StartIn.onReport(it, ev.path)) }
                 }
                 !tab.exactCwd -> tab.shellCwd = ev.path
             }
@@ -1119,8 +1146,15 @@ class SessionEngine(
      */
     fun dropUpload(tab: Tab, dropped: List<java.io.File>): Boolean {
         if (dropped.isEmpty()) return false
+        // 1.4.0: a copied file deleted since (or a Recent entry for one): say so, and don't open Files for nothing
+        val there = dropped.filter { it.exists() }
+        if (there.isEmpty()) {
+            shell.notify(if (dropped.size == 1) tr("upload.gone.one", dropped[0].name) else tr("upload.gone.all"))
+            return false
+        }
         if (tab.state != TabState.CONNECTED || files(tab) == null) { shell.notify(tr("sftp.notConnected")); return false }
-        tab.pendingUpload = dropped
+        if (there.size < dropped.size) shell.notify(tr("upload.gone.some", dropped.size - there.size))
+        tab.pendingUpload = there
         tab.panel = SidePanel.FILES
         return true
     }

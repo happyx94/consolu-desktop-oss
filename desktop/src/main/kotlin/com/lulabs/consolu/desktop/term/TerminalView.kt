@@ -712,7 +712,9 @@ class TerminalView(openUrlRaw: (String) -> Unit) {
             } catch (_: Throwable) { null }
             if (files.isNullOrEmpty()) return
             val ask = this@TerminalView.confirmFileUpload
-            try { if (ask != null && PasteUpload.needsAsk(files)) ask(files) { up(files) } else up(files) } catch (_: Throwable) { }
+            // files that are gone skip the ask card: the session says they're gone (1.4.0)
+            val there = files.filter { it.exists() }
+            try { if (ask != null && there.isNotEmpty() && PasteUpload.needsAsk(there)) ask(files) { up(files) } else up(files) } catch (_: Throwable) { }
         }
 
         fun sendPaste(text: String) {

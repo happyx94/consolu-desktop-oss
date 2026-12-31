@@ -35,6 +35,9 @@ class SshTtyConnector(
     /** OSC 52 copies seen on this connection (whether or not the setting let them through). */
     val remoteCopies: Int get() = osc52.copies
     private val raw = CharArray(8192)
+    /** 1.4.0: when the shell last printed (ms; 0 = not yet), so Run on connect can wait for a quiet prompt. */
+    @Volatile var lastOutputAt = 0L
+        private set
 
     init {
         transport.setClosedListener { e ->
@@ -49,6 +52,7 @@ class SshTtyConnector(
         if (length <= 0) return 0
         while (pending.isEmpty()) {
             val n = try { reader.read(raw, 0, minOf(raw.size, maxOf(length, 1024))) } catch (e: java.io.IOException) { if (closed.get()) -1 else throw e }
+            if (n > 0) lastOutputAt = System.currentTimeMillis()
             if (n < 0) {
                 val held = osc52.flush()
                 if (held.isNotEmpty()) { pending = held; break }

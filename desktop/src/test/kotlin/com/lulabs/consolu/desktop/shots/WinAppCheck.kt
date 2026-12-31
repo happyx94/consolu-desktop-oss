@@ -111,8 +111,11 @@ private class LineShell : Command, Runnable {
     private fun w(s: String) { out.write(s.toByteArray(Charsets.UTF_8)); out.flush() }
     override fun run() {
         val line = java.io.ByteArrayOutputStream()
+        // 1.4.0: like a shell with integration, each prompt reports the folder (OSC 7)
+        var cwd = "/home/ci"
+        fun prompt() = w("\u001b]7;file://localhost" + cwd.replace(" ", "%20") + "\u0007$ ")
         try {
-            w("ready\r\n$ ")
+            w("ready\r\n"); prompt()
             while (open) {
                 val b = inp.read(); if (b < 0) break
                 when (b) {
@@ -130,15 +133,16 @@ private class LineShell : Command, Runnable {
                             }
                             // 1.4.0: a folder change reported the way shells with integration do (OSC 7)
                             cmd.startsWith("cd ") -> {
-                                var p = cmd.removePrefix("cd ").trim().removePrefix("-- ").trim()
+                                var p = cmd.removePrefix("cd ").trim()
                                 if (p.startsWith("'") && p.endsWith("'") && p.length >= 2) p = p.substring(1, p.length - 1).replace("'\\''", "'")
-                                w("\u001b]7;file://localhost" + p.replace(" ", "%20") + "\u0007cwd=" + p + "\r\n")
+                                cwd = p
+                                w("cwd=" + p + "\r\n")
                             }
                             cmd.startsWith("echo ") -> w(cmd.removePrefix("echo ") + "\r\n")
                             cmd.isEmpty() -> {}
                             else -> w("$cmd: done\r\n")
                         }
-                        w("$ ")
+                        prompt()
                     }
                     127, 8 -> if (line.size() > 0) { val a = line.toByteArray(); line.reset(); line.write(a, 0, a.size - 1); w("\b \b") }
                     27 -> {}
@@ -860,7 +864,35 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     Thread.sleep(1_500)
     ck("negative control: … and nothing was uploaded", !File(File(dir, "sftp-root"), "paste-folder").exists())
     sw { engine.closeFiles(oc!!) }
+    // 1.4.0: a copied file deleted since: a clear message, Files stays shut, nothing typed
+    val gone = File(dir, "gone-file.txt").apply { writeText("x") }
+    sw { java.awt.Toolkit.getDefaultToolkit().systemClipboard.setContents(FileListSelection(listOf(gone)), null) }
+    gone.delete(); Thread.sleep(300)
+    ck("paste gone file: Files is closed before", waitUntil(3_000) { oc?.panel?.name != "FILES" })
+    sw { app.toast("") }
+    sw { oc!!.terminal!!.focus() }; Thread.sleep(300)
+    chord(KeyEvent.VK_CONTROL, KeyEvent.VK_V)
+    ck("paste gone file: says the file isn't there (${app.snack})", waitUntil(4_000) { app.snack?.contains("gone-file.txt") == true })
+    Thread.sleep(800)
+    ck("paste gone file: no ask card", app.modals.isEmpty())
+    ck("negative control: … and Files didn't open", oc?.panel?.name != "FILES")
+    ck("paste gone file: nothing typed into the shell", !screenOf(oc).contains("gone-file"))
+    shot(w, File(out, "22-paste-gone-file.png"), 200)
     setClip("")
+
+    // 1.4.0: the show/hide choice row stays put when another choice is picked (the bold label used to widen it)
+    run {
+        val gk = com.lulabs.consolu.desktop.platform.GlobalHotkey
+        sw { app.nav = Nav.SETTINGS; app.settingsJump = SettingsSection.KEYBOARD }
+        ck("settings: the show/hide choices show", waitUntil(5_000) { UiProbe.rects["keys-summon"] != null })
+        Thread.sleep(600)
+        val r0 = UiProbe.rects["keys-summon"]
+        sw { app.updatePrefs { it.copy(summonKey = gk.CTRL_ALT) } }; Thread.sleep(900)
+        val r1 = UiProbe.rects["keys-summon"]
+        sw { app.updatePrefs { it.copy(summonKey = gk.OFF) } }; Thread.sleep(900)
+        val r2 = UiProbe.rects["keys-summon"]
+        ck("settings: picking Ctrl+Alt keeps the choices in place ($r0 / $r1 / $r2)", r0 != null && r0 == r1 && r1 == r2)
+    }
 
     // ================================================================ 21. the show / hide key (Windows; NOTE lines while it settles in)
     if (System.getProperty("os.name").lowercase().contains("win")) {
@@ -893,7 +925,7 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     sw { app.connect(boot); app.nav = Nav.SESSIONS }
     val b1 = engine.tabObjects.firstOrNull { it.host.id == boot.id }
     ck("run on connect: tab connects", waitUntil(40_000) { live(b1) })
-    ck("run on connect: the line ran in the new shell", waitUntil(5_000) { lines(b1, "started-by-host") == 1 })
+    ck("run on connect: the line ran in the new shell", waitUntil(10_000) { lines(b1, "started-by-host") == 1 })
     content(w).let { c -> move(java.awt.Point(c.x + c.width * 2 / 3, c.y + c.height / 2)) }
     press(InputEvent.BUTTON1_DOWN_MASK)
     sw { b1!!.terminal!!.focus() }; Thread.sleep(400)
@@ -907,23 +939,25 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     var dup: Tab? = null
     sw { dup = engine.duplicate(b1!!.id) }
     ck("same folder: the duplicate connects", waitUntil(40_000) { live(dup) })
-    ck("same folder: the duplicate went to /srv/app-1, then ran the host's line", waitUntil(5_000) { cwdThenStart(dup) })
+    ck("same folder: the duplicate went to /srv/app-1, then ran the host's line", waitUntil(10_000) { cwdThenStart(dup) })
     ck("same folder: the folder line stays one line", lines(dup, "cwd=/srv/app-1") == 1)
     shot(w, File(out, "20-same-folder-duplicate.png"), 300)
     var sp: Tab? = null
     sw { sp = engine.split(b1!!.id, com.lulabs.consolu.desktop.session.SplitDir.RIGHT) }
     ck("same folder: the split pane connects", waitUntil(40_000) { live(sp) })
-    ck("same folder: the split pane went to /srv/app-1 too", waitUntil(5_000) { cwdThenStart(sp) })
+    ck("same folder: the split pane went to /srv/app-1 too", waitUntil(10_000) { cwdThenStart(sp) })
     // a reopened tab: what Reopen tabs on start saves carries the folder
     val st = com.lulabs.consolu.desktop.session.TabRestore.capture(engine, true, onlyGroup = dup!!.group)
     ck("same folder: the saved tab remembers the folder (${st.tabs.firstOrNull()?.dir})", st.tabs.firstOrNull()?.dir == "/srv/app-1")
     sw { engine.closeTabs(engine.tabObjects.map { it.id }) }
     waitUntil(5_000) { engine.tabObjects.isEmpty() }
     var reopened = 0
-    sw { reopened = engine.restore(st) }
+    var st2: com.lulabs.consolu.desktop.session.TabRestore.State? = null
+    sw { reopened = engine.restore(st); st2 = com.lulabs.consolu.desktop.session.TabRestore.capture(engine, true) }
+    ck("same folder: a reopened tab not connected yet still remembers its folder", st2?.tabs?.firstOrNull()?.dir == "/srv/app-1")
     val rt = engine.tabObjects.firstOrNull()
     ck("same folder: the reopened tab connects", reopened == 1 && waitUntil(40_000) { live(rt) })
-    ck("same folder: the reopened tab went back to /srv/app-1", waitUntil(5_000) { cwdThenStart(rt) })
+    ck("same folder: the reopened tab went back to /srv/app-1", waitUntil(10_000) { cwdThenStart(rt) })
     // Settings off: Duplicate opens in the home folder (negative control); Run on connect still runs
     sw { com.lulabs.consolu.desktop.term.TerminalPrefs.get().update { it.copy(sameFolder = false) } }
     var d2: Tab? = null
@@ -931,7 +965,7 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     ck("same folder off: the duplicate connects", waitUntil(40_000) { live(d2) })
     ck("same folder off: the host's line still runs", waitUntil(5_000) { lines(d2, "started-by-host") == 1 })
     Thread.sleep(800)
-    ck("negative control: … and no folder change was typed", lines(d2, "cwd=/srv/app-1") == 0 && !screenOf(d2).contains("cd --"))
+    ck("negative control: … and no folder change was typed", lines(d2, "cwd=/srv/app-1") == 0 && !screenOf(d2).contains("cd '/srv"))
     sw { com.lulabs.consolu.desktop.term.TerminalPrefs.get().update { it.copy(sameFolder = true) } }
     sw { engine.closeTabs(engine.tabObjects.map { it.id }) }
     waitUntil(5_000) { engine.tabObjects.isEmpty() }

@@ -11,7 +11,7 @@ class StartInTest {
     @Test fun quotesForPosixShells() {
         assertEquals("'/srv/app'", StartIn.quote("/srv/app"))
         assertEquals("'/srv/it'\\''s here'", StartIn.quote("/srv/it's here"))
-        assertEquals(" cd -- '/a b/\$HOME;rm'", StartIn.cdLine("/a b/\$HOME;rm"))
+        assertEquals(" cd '/a b/\$HOME;rm'", StartIn.cdLine("/a b/\$HOME;rm"))
     }
 
     @Test fun onlyPlainAbsolutePathsAreTyped() {
@@ -21,23 +21,45 @@ class StartInTest {
         assertNull(StartIn.cdLine("/tmp/x\ny"))
         assertNull(StartIn.cdLine("/tmp/\u001b[2J"))
         assertNull(StartIn.cdLine("/" + "a".repeat(StartIn.MAX_PATH)))
-        assertEquals(" cd -- '/'", StartIn.cdLine("/"))
-        assertEquals(" cd -- '/home/ci/中文'", StartIn.cdLine("/home/ci/中文"))
+        assertEquals(" cd '/'", StartIn.cdLine("/"))
+        assertEquals(" cd '/home/ci/中文'", StartIn.cdLine("/home/ci/中文"))
     }
 
     @Test fun folderFirstThenRunOnConnect() {
-        assertEquals(" cd -- '/srv'\rhtop\r", StartIn.text("/srv", "htop", tmux = false, sameFolder = true))
-        assertEquals("htop\r", StartIn.text("/srv", "htop", tmux = false, sameFolder = false))
-        assertEquals(" cd -- '/srv'\r", StartIn.text("/srv", "   ", tmux = false, sameFolder = true))
-        assertEquals("", StartIn.text(null, null, tmux = false, sameFolder = true))
+        val p = StartIn.pending("/srv", "htop", tmux = false, sameFolder = true, now = 0)!!
+        // nothing is typed until the shell reports its folder
+        assertEquals(StartIn.Step("", p), StartIn.onTick(p, 1_000, 500))
+        assertEquals(StartIn.Step(" cd '/srv'\rhtop\r", null), StartIn.onReport(p, "/home/ci"))
+        // already there: no cd
+        assertEquals(StartIn.Step("htop\r", null), StartIn.onReport(p, "/srv"))
+        assertNull(StartIn.pending(null, "  ", tmux = false, sameFolder = true, now = 0))
+        assertNull(StartIn.pending("/srv", null, tmux = false, sameFolder = false, now = 0))
+        assertNull(StartIn.pending("rel/dir", null, tmux = false, sameFolder = true, now = 0))
+    }
+
+    @Test fun noReportMeansNoFolderChange() {
+        val p = StartIn.pending("/srv", "htop", tmux = false, sameFolder = true, now = 0)!!
+        val s = StartIn.onTick(p, StartIn.CD_WAIT_MS, 100)
+        assertEquals("", s.type); assertNull(s.next!!.dir)
+        // the shell has been quiet since 100: Run on connect goes now
+        assertEquals(StartIn.Step("htop\r", null), StartIn.onTick(s.next!!, StartIn.CD_WAIT_MS + 1, 100))
+    }
+
+    @Test fun runOnConnectWaitsForAQuietPrompt() {
+        val p = StartIn.pending(null, "htop", tmux = false, sameFolder = true, now = 0)!!
+        assertEquals(StartIn.Step("", p), StartIn.onTick(p, 200, 0))          // nothing printed yet
+        assertEquals(StartIn.Step("", p), StartIn.onTick(p, 400, 300))        // still printing
+        assertEquals(StartIn.Step("htop\r", null), StartIn.onTick(p, 700, 300))
+        assertEquals(StartIn.Step("htop\r", null), StartIn.onTick(p, StartIn.RUN_CAP_MS, 0)) // silent shell: cap
     }
 
     @Test fun nothingIsTypedUnderTmuxAutoAttach() {
-        assertEquals("", StartIn.text("/srv", "htop", tmux = true, sameFolder = true))
+        assertNull(StartIn.pending("/srv", "htop", tmux = true, sameFolder = true, now = 0))
     }
 
     @Test fun runOnConnectIsOneCleanLine() {
-        assertEquals("echo a echo b", cleanStartupCommand("echo a\r\necho b"))
+        assertEquals("echo a; echo b", cleanStartupCommand("echo a\r\n\necho b\n"))
+        assertEquals("cd /x; ls", com.lulabs.consolu.core.model.joinStartupLines("cd /x\nls"))
         assertEquals("ls", cleanStartupCommand("  ls\u0007 "))
         assertNull(cleanStartupCommand("  \n "))
         assertNull(cleanStartupCommand(null))

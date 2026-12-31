@@ -590,7 +590,7 @@ fun HostEditor(app: AppState, hostId: String?, close: () -> Unit, focus: HostFoc
             com.lulabs.consolu.desktop.session.TmuxSessionField(d.tmux, d.tmuxSession) { d.tmuxSession = it }
             // 1.4.0: Run on connect
             val tmuxOn = d.tmux ?: app.stores.settings.get().tmuxDefault
-            Field(d.startup, { v -> d.startup = v.replace("\r", "").replace("\n", " ").take(500) }, tr("editor.startup"),
+            Field(d.startup, { v -> d.startup = com.lulabs.consolu.core.model.joinStartupLines(v).take(500) }, tr("editor.startup"),
                 placeholder = tr("editor.startup_hint"), mono = true,
                 helper = tr(if (tmuxOn) "editor.startup_tmux" else "editor.startup_help"), inputModifier = Modifier.probe("editor-startup"))
             // 0.1.20: auto-reconnect after a drop (on by default)

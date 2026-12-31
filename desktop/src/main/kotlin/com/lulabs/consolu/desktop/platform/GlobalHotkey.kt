@@ -55,7 +55,7 @@ object GlobalHotkey {
         for (k in intArrayOf(0x11, 0x12, 0xA2, 0xA5)) state[k] = 0x80.toByte() // CONTROL, MENU, LCONTROL, RMENU
         val out = CharArray(8)
         // flag 4: don't change the keyboard state (dead keys) while asking
-        u.ToUnicodeEx(vk(), SCAN_LEFT_OF_1, state, out, out.size, 4, u.GetKeyboardLayout(0)) > 0
+        u.ToUnicodeEx(vk(), SCAN_LEFT_OF_1, state, out, out.size, 4, layout()) > 0
     } catch (_: Throwable) { false }
 
     /** The virtual key the running hot key was registered with (0 = none). */
@@ -112,15 +112,25 @@ object GlobalHotkey {
     /** The virtual key in the place left of 1 on the current keyboard layout (VK_OEM_3 when Windows can't say). */
     private fun vk(): Int = try {
         val u = com.sun.jna.platform.win32.User32.INSTANCE
-        val hkl = u.GetKeyboardLayout(0)
-        u.MapVirtualKeyEx(SCAN_LEFT_OF_1, 1 /* MAPVK_VSC_TO_VK */, hkl).takeIf { it != 0 } ?: VK_OEM_3
+        u.MapVirtualKeyEx(SCAN_LEFT_OF_1, 1 /* MAPVK_VSC_TO_VK */, layout()).takeIf { it != 0 } ?: VK_OEM_3
     } catch (_: Throwable) { VK_OEM_3 }
+
+    /**
+     * The keyboard layout in use: the one of the window in front (ours, when this runs on focus). GetKeyboardLayout(0)
+     * would ask about the calling thread, and the thread this runs on owns no window, so it never sees a layout switch.
+     */
+    private fun layout(): com.sun.jna.platform.win32.WinDef.HKL {
+        val u = com.sun.jna.platform.win32.User32.INSTANCE
+        val fg = u.GetForegroundWindow() ?: return u.GetKeyboardLayout(0)
+        val tid = u.GetWindowThreadProcessId(fg, null)
+        return if (tid != 0) u.GetKeyboardLayout(tid) else u.GetKeyboardLayout(0)
+    }
 
     private fun keyLabel(): String {
         if (!Platform.isWindows) return "`"
         return try {
             val u = com.sun.jna.platform.win32.User32.INSTANCE
-            val ch = u.MapVirtualKeyEx(vk(), 2 /* MAPVK_VK_TO_CHAR */, u.GetKeyboardLayout(0)) and 0xFFFF
+            val ch = u.MapVirtualKeyEx(vk(), 2 /* MAPVK_VK_TO_CHAR */, layout()) and 0xFFFF
             if (ch in 0x21..0xFFFF && !Character.isISOControl(ch)) ch.toChar().toString() else "`"
         } catch (_: Throwable) { "`" }
     }

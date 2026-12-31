@@ -53,6 +53,7 @@ import com.lulabs.consolu.desktop.ui.theme.LocalTokens
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.clearAndSetSemantics
 
 @Composable
 fun ScreenHeader(title: String, subtitle: String?, actions: @Composable RowScope.() -> Unit = {}) {
@@ -157,7 +158,12 @@ fun <T> Segmented(options: List<Pair<T, String>>, selected: T, onSelect: (T) -> 
                     .semantics { this.selected = on }
                     .padding(horizontal = 14.dp, vertical = 7.dp),
                 contentAlignment = Alignment.Center,
-            ) { Text(label, color = if (on) t.onAccent else t.text, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal, fontSize = 13.5.sp, maxLines = 1) }
+            ) {
+                // 1.4.0: an invisible bold copy holds the width, so picking a choice doesn't move the others
+                Text(label, color = Color.Transparent, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp, maxLines = 1,
+                    modifier = Modifier.clearAndSetSemantics { })
+                Text(label, color = if (on) t.onAccent else t.text, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal, fontSize = 13.5.sp, maxLines = 1)
+            }
         }
     }
 }

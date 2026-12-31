@@ -935,10 +935,20 @@ enum class SnippetProblem(val en: String, val zhTW: String) {
     BODY_TOO_LONG("The command is too long (16 KB max)", "指令太長（最多 16 KB）"),
 }
 
-/** A tmux session name safe inside a single-quoted shell word and for tmux targets; null when nothing usable is left. */
+/**
+ * Desktop 1.4.0: several pasted lines as one "Run on connect" line, joined with "; " so they still run one after the
+ * other (`cd /x` + `ls` → `cd /x; ls`); blank lines are dropped.
+ */
+fun joinStartupLines(raw: String): String {
+    val parts = raw.split("\r\n", "\r", "\n")
+    if (parts.size == 1) return raw
+    return parts.map { it.trim() }.filter { it.isNotEmpty() }.joinToString("; ")
+}
+
 /** Desktop 1.4.0: a "Run on connect" line as stored: one line, no control characters, trimmed, at most 500 chars; null = none. */
 fun cleanStartupCommand(raw: String?): String? =
-    raw?.replace("\r\n", " ")?.replace('\r', ' ')?.replace('\n', ' ')?.filter { !it.isISOControl() }?.trim()?.take(500)?.trim()?.ifEmpty { null }
+    raw?.let { joinStartupLines(it) }?.filter { !it.isISOControl() }?.trim()?.take(500)?.trim()?.ifEmpty { null }
 
+/** A tmux session name safe inside a single-quoted shell word and for tmux targets; null when nothing usable is left. */
 fun cleanTmuxName(raw: String?): String? =
     raw?.trim()?.filter { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '.' || it == '_' || it == '-' }?.take(32)?.ifEmpty { null }

@@ -102,7 +102,7 @@ object TabRestore {
                 hostId = id, routeId = t.routeId, title = t.customTitle, duplicate = !seen.add(id),
                 tmuxSession = t.host.takeIf { it.tmuxAutoAttach == true }?.tmuxSessionName,
                 split = split, joinPrev = tree != null && start != null,
-                dir = t.exactFolder,
+                dir = t.exactFolder ?: t.startDir,
             )
         }
         return State(true, tabs, list.indexOfFirst { it.id == engine.activeId })
