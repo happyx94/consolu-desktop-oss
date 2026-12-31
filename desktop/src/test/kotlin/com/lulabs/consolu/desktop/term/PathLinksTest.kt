@@ -127,4 +127,13 @@ class PathLinksTest {
         assertNull("another machine", osc8.apply("file://laptop/var/log/"))
         assertNull(PathFilter { target }.apply("see https://example.com/etc/hosts"))
     }
+
+    @Test fun otherUsersHomeAndPunctuationRunsStayPlain() {
+        assertTrue(PathLinks.find("see ~bob/notes.txt", "/home/ci").isEmpty())
+        val junk = (".:".repeat(500) + " ").repeat(8)
+        val t0 = System.nanoTime()
+        assertTrue(PathLinks.find(junk, "/home/ci").isEmpty())
+        assertTrue("linear on punctuation runs", System.nanoTime() - t0 < 500_000_000L)
+        assertEquals("/etc/hosts", PathLinks.find("edit /etc/hosts...:", null).single().path)
+    }
 }

@@ -1332,13 +1332,13 @@ class SessionEngine(
     fun openPath(tab: Tab, path: String, reveal: Boolean = false) {
         if (!javax.swing.SwingUtilities.isEventDispatchThread()) { javax.swing.SwingUtilities.invokeLater { openPath(tab, path, reveal) }; return }
         val s = if (tab.state == TabState.CONNECTED && tabList.any { it === tab }) files(tab) else null
-        if (s == null) { shell.notify(tr("sftp.notConnected")); return }
-        s.probe(path) { abs, folder, err ->
+        if (s == null) { tab.revealPath = null; shell.notify(tr("sftp.notConnected")); return }
+        s.probe(path) { abs, folder, plain, err ->
             when {
                 tabList.none { it === tab } -> Unit
                 err != null -> shell.notify(err)
                 folder == null -> shell.notify(tr("termx.path.missing", abs))
-                folder || reveal -> showInFiles(tab, abs)
+                folder || reveal || !plain -> showInFiles(tab, abs) // a pipe, socket or device: shown, never read
                 else -> openEditor(tab, abs)
             }
         }

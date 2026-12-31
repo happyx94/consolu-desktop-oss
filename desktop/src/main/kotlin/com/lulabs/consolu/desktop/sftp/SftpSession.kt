@@ -137,8 +137,8 @@ class SftpSession(
         try { fs?.close() } catch (_: Exception) { }
         val raw = registry.openRawNow(sessionId, RawChannelRequest.Subsystem("sftp"))
         val c = SftpClient.start(raw)
+        home = try { c.home() } catch (_: Exception) { "/" } // before fs: probe() reads home as soon as fs is set
         fs = c
-        home = try { c.home() } catch (_: Exception) { "/" }
     }
 
     private fun reopen() = worker.execute {
@@ -211,18 +211,19 @@ class SftpSession(
      * 1.15.0: a path Ctrl+clicked in the terminal ([typed]: absolute or `~/…`). Off the UI thread, once the client is up:
      * [done] (UI thread) gets the absolute path and whether it's a folder; folder = null with no error = it isn't there.
      */
-    fun probe(typed: String, done: (abs: String, folder: Boolean?, error: String?) -> Unit) {
+    fun probe(typed: String, done: (abs: String, folder: Boolean?, plainFile: Boolean, error: String?) -> Unit) {
         worker.execute {
             val t0 = System.currentTimeMillis()
             while (fs == null && phase == Phase.OPENING && System.currentTimeMillis() - t0 < 10_000) Thread.sleep(50)
             val abs = GoToFolder.resolve(typed, "", home) ?: typed
             try {
-                val f = fs ?: throw FsException(FsError.CONNECTION_LOST, abs, tr("sftp.err.noSession"))
+                val f = fs ?: throw FsException(FsError.CONNECTION_LOST, abs, error ?: tr("sftp.err.noSession"))
                 val e = f.stat(abs)
-                post { done(abs, e.isDirectoryLike, null) }
+                val plain = e.type == EntryType.FILE || (e.type == EntryType.SYMLINK && e.linkTargetType == EntryType.FILE)
+                post { done(abs, e.isDirectoryLike, plain, null) }
             } catch (x: FsException) {
-                post { if (x.error == FsError.NO_SUCH_FILE) done(abs, null, null) else done(abs, null, message(x)) }
-            } catch (x: Exception) { post { done(abs, null, message(x)) } }
+                post { if (x.error == FsError.NO_SUCH_FILE) done(abs, null, false, null) else done(abs, null, false, message(x)) }
+            } catch (x: Exception) { post { done(abs, null, false, message(x)) } }
         }
     }
 

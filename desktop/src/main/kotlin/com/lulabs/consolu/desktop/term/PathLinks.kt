@@ -57,8 +57,7 @@ object PathLinks {
     /** The link in one word: (length of the linked text from the word's start, path), or null. */
     internal fun token(word: String, cwd: String?): Pair<Int, String>? {
         // trailing punctuation that ends a sentence or a list ("see /etc/hosts.", "/etc/hosts:")
-        var t = word
-        while (t.isNotEmpty() && t.last() in ".,;:!?") t = t.dropLast(1)
+        val t = word.trimEnd { it in ".,;:!?" }
         withLine.find(t)?.let { m ->
             val body = m.groupValues[1]
             if ('/' !in body && body.substringAfterLast('.', "").lowercase() in hostEnds) return null
@@ -92,6 +91,7 @@ object PathLinks {
                 }
                 return normalize(text)
             }
+            text.startsWith("~") -> return null // ~user/…: another user's home, not known here
             else -> {
                 val base = cwd?.trim()?.takeIf { it == "~" || it.startsWith("~/") || it.startsWith("/") } ?: return null
                 if (!segmentsOk(text)) return null

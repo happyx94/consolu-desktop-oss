@@ -218,6 +218,8 @@ fun FilesPanel(engine: SessionEngine, tab: Tab) {
     // It counts as following the shell's current folder, so Follow doesn't move the panel straight back.
     LaunchedEffect(s, tab.revealPath, s.phase, s.busy) {
         val p = tab.revealPath ?: return@LaunchedEffect
+        // a Files session that failed or closed drops the jump (it'd fire much later, after a reconnect)
+        if (s.phase == SftpSession.Phase.FAILED || s.phase == SftpSession.Phase.CLOSED) { tab.revealPath = null; return@LaunchedEffect }
         if (s.phase != SftpSession.Phase.READY || s.busy) return@LaunchedEffect
         tab.revealPath = null
         followed = tab.shellCwd

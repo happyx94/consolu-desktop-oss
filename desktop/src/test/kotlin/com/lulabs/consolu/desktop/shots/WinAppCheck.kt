@@ -1643,8 +1643,10 @@ private fun batch114Check(app: AppState, engine: SessionEngine, lab: Host, w: ja
         gate.countDown()
         ck("fwd retry: the first pane's start fails (port taken)", waitUntil(8_000) {
             engine.forwards.list(p1!!.sessionId!!).any { it.spec.id == auto.id && it.state == ForwardState.FAILED && it.errorCode == com.lulabs.consolu.core.fwd.ForwardErrors.PORT_IN_USE } })
-        val v2 = engine.forwards.list(p2!!.sessionId!!).firstOrNull { it.spec.id == auto.id }
-        ck("fwd retry: the split pane shows the failure, not Stopped (${v2?.state} ${v2?.errorCode})", v2?.state == ForwardState.FAILED && v2.errorCode == com.lulabs.consolu.core.fwd.ForwardErrors.PORT_IN_USE)
+        // the first pane's forward reads FAILED a moment before its entry is cleared and the host repainted: wait for that
+        fun v2() = engine.forwards.list(p2!!.sessionId!!).firstOrNull { it.spec.id == auto.id }
+        val v2ok = waitUntil(4_000) { v2().let { it?.state == ForwardState.FAILED && it.errorCode == com.lulabs.consolu.core.fwd.ForwardErrors.PORT_IN_USE } }
+        ck("fwd retry: the split pane shows the failure, not Stopped (${v2()?.state} ${v2()?.errorCode})", v2ok)
         // the split tab: one row (the pane that tried), badge !
         sw { engine.activate(p1!!.id) }
         ck("fwd retry: the split tab's badge is ! (${UiProbe.texts["fwd-button-badge"]})", waitUntil(4_000) { UiProbe.texts["fwd-button-badge"] == "!" })
