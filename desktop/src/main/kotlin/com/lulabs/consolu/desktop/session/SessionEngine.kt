@@ -357,7 +357,11 @@ class SessionEngine(
             val p = t.typing ?: continue
             val c = t.typingFor
             if (c == null || t.connector !== c) { t.typing = null; t.typingFor = null; continue }
-            typeNow(t, StartIn.onTick(p, now, c.lastOutputAt))
+            // 1.5.0: where the prompt ends, so the cd line can be taken off the screen again (StartIn.cdTyped)
+            val jt = t.terminal?.widget
+            val col = try { jt?.terminal?.cursorX?.minus(1) ?: -1 } catch (_: Throwable) { -1 }
+            val cols = try { jt?.terminalTextBuffer?.width ?: 0 } catch (_: Throwable) { 0 }
+            typeNow(t, StartIn.onTick(p, now, c.lastOutputAt, col, cols))
         }
         if (tabList.none { it.typing != null }) (it.source as javax.swing.Timer).stop()
     }
@@ -1133,7 +1137,8 @@ class SessionEngine(
                     if (ev.host != null && tab.cwdHost == null) tab.cwdHost = ev.host
                     tab.exactCwd = true
                     tab.shellCwd = ev.path
-                    tab.typing?.let { typeNow(tab, StartIn.onReport(it, ev.path)) }
+                    tab.typing?.let { typeNow(tab, StartIn.onReport(it, ev.path, System.currentTimeMillis()))
+                        if (tab.typing != null && !typingClock.isRunning) typingClock.start() }
                 }
                 !tab.exactCwd -> tab.shellCwd = ev.path
             }

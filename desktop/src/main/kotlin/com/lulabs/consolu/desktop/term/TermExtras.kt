@@ -220,15 +220,22 @@ class OscScanner(private val clock: () -> Long = System::currentTimeMillis, priv
             return home == null || r == short(home)
         }
 
-        private fun percentDecode(s: String): String {
+        /**
+         * `%XX` → that byte, then UTF-8 (1.5.0: a `%XX` at the very end too, and a `%` not followed by two hex digits
+         * stays as it is instead of dropping the whole report). Internal for FollowFolderTest.
+         */
+        internal fun percentDecode(s: String): String {
             if ('%' !in s) return s
             val out = java.io.ByteArrayOutputStream()
             var i = 0
             while (i < s.length) {
                 val c = s[i]
-                if (c == '%' && i + 2 < s.length) {
-                    out.write(s.substring(i + 1, i + 3).toInt(16)); i += 3
-                } else { out.write(c.toString().toByteArray(Charsets.UTF_8)); i++ }
+                val hi = if (c == '%' && i + 2 <= s.length - 1) Character.digit(s[i + 1], 16) else -1
+                val lo = if (hi >= 0) Character.digit(s[i + 2], 16) else -1
+                if (hi >= 0 && lo >= 0) { out.write(hi * 16 + lo); i += 3; continue }
+                val cp = s.codePointAt(i)
+                out.write(String(Character.toChars(cp)).toByteArray(Charsets.UTF_8))
+                i += Character.charCount(cp)
             }
             return out.toString(Charsets.UTF_8)
         }

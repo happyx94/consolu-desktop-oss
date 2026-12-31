@@ -22,11 +22,11 @@ class WhatsNewTest {
         assertEquals(Decision.SHOW, WhatsNew.decide("0.1.21", "1.0.1", hadData = true, card = "1.0.0"))        // skipped 1.0.0: still once
         assertEquals(Decision.SHOW, WhatsNew.decide("0.1.20", "0.1.21", hadData = true, card = "1.0.0"))       // testers on this build
         assertEquals(Decision.SHOW, WhatsNew.decide("1.0.0", "1.1.0", hadData = true, card = "1.1.0")) // a new card
-        assertEquals("1.4.0", WhatsNew.WHATS_NEW_VERSION)
-        assertEquals(Decision.SHOW, WhatsNew.decide("1.3.0", "1.4.0", hadData = true))        // 1.3.0 → 1.4.0: the new card, once
-        assertEquals(Decision.SHOW, WhatsNew.decide("1.1.0", "1.4.0", hadData = true))        // skipped 1.3.0: still once
-        assertEquals(Decision.NOTHING, WhatsNew.decide("1.4.0", "1.4.0", hadData = true))     // the next start: not again
-        assertEquals(Decision.RECORD_ONLY, WhatsNew.decide("1.4.0", "1.4.1", hadData = true))
+        assertEquals("1.5.0", WhatsNew.WHATS_NEW_VERSION)
+        assertEquals(Decision.SHOW, WhatsNew.decide("1.4.0", "1.5.0", hadData = true))        // 1.4.0 → 1.5.0: the new card, once
+        assertEquals(Decision.SHOW, WhatsNew.decide("1.2.0", "1.5.0", hadData = true))        // skipped 1.4.0: still once
+        assertEquals(Decision.NOTHING, WhatsNew.decide("1.5.0", "1.5.0", hadData = true))     // the next start: not again
+        assertEquals(Decision.RECORD_ONLY, WhatsNew.decide("1.5.0", "1.5.1", hadData = true))
         assertEquals(Decision.NOTHING, WhatsNew.decide("1.0.1", "1.0.0", hadData = true, card = "1.0.0"))  // downgrade
         assertTrue(WhatsNew.compare("0.1.21", "1.0.0") < 0); assertTrue(WhatsNew.compare("0.1.10", "0.1.9") > 0)
         assertEquals(0, WhatsNew.compare("1.0", "1.0.0"))
@@ -57,7 +57,7 @@ class WhatsNewTest {
                 assertEquals("missing in $l", emptyList<String>(), keys.filterNot { I18n.has(it, l) })
             }
             assertEquals(3, WhatsNew.HIGHLIGHTS.size)
-            assertEquals("1.3.0", WhatsNew.SINCE)
+            assertEquals("1.4.0", WhatsNew.SINCE)
             I18n.lang = I18n.Lang.ZH_TW
             assertEquals("Consolu 1.0.0 新功能", com.lulabs.consolu.desktop.i18n.tr("wn.title", "1.0.0"))
         } finally { I18n.lang = prev }

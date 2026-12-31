@@ -52,4 +52,11 @@ class GlobalHotkeyTest {
             assertEquals(GlobalHotkey.Status.OFF, GlobalHotkey.status)
         }
     }
+
+    @Test fun recheckRunsAtMostOncePerGap() {
+        assertEquals(true, GlobalHotkey.recheckDue(10_000, 0))                    // never ran
+        assertEquals(false, GlobalHotkey.recheckDue(10_050, 10_000))              // the second focus event of the same switch
+        assertEquals(true, GlobalHotkey.recheckDue(10_000 + GlobalHotkey.RECHECK_GAP_MS, 10_000))
+        assertEquals(true, GlobalHotkey.recheckDue(5_000, 10_000))                // clock went back
+    }
 }

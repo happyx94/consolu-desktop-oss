@@ -1,57 +1,61 @@
-# Consolu for Windows 1.4.0
+# Consolu for Windows 1.5.0
 
-Run a command on connect, new panes that open where you were, and a show/hide key that keeps up with your keyboard layout.
+One-click shell setup, new panes that open without leaving a `cd` behind, and file transfers on the taskbar.
 
 ## New
 
-- **Run on connect.** Give a host one line to run in each new shell, like `cd /srv/app`, `htop` or `source venv/bin/activate`. It's under **Connection options** in the host editor and runs after every connect and reconnect, after the shell settles at its prompt, so login prompts don't swallow it. Pasting several lines joins them with `;` so they still run in order. It isn't used while **Attach to tmux** is on, since tmux brings back its own windows.
-- **New panes open in the same folder.** **Duplicate**, **Split**, **Reopen closed tab**, tabs reopened at start and sessions that reconnect go back to the folder you were in. This needs a shell that reports its folder (OSC 7: fish does by default; bash and zsh do once shell integration is set up); without that report nothing is typed. Turn it off in **Settings → Terminal**.
-- **The show/hide key follows your keyboard layout.** After you switch layouts with Win+Space, the show/hide key moves back onto the key left of 1 as soon as you return to Consolu.
+- **One-click shell setup.** **Settings → Terminal** now has **Copy for bash** and **Copy for zsh**. Each copies a few lines that make the server's shell report its folder and when commands finish. Paste them at the end of `~/.bashrc` or `~/.zshrc` on the server and open a new tab: new panes in the same folder, **Follow terminal folder** in Files and finished-command notices then work. Consolu only copies the lines; it never changes files on the server.
+- **New panes open quietly.** **Duplicate**, **Split** and reopened tabs still go back to the folder you were in, but the `cd` line is taken off the screen right after it runs. It also waits until the prompt has finished drawing, so it no longer lands in the middle of a slow login banner.
+- **Transfers on the taskbar.** Uploads and downloads show a progress bar on Consolu's taskbar button, so you can keep an eye on a big one from another app. It turns yellow while a transfer waits for the connection to come back.
+- **Copy folder path.** When the shell has reported its folder, the tab's right-click menu has **Copy folder path**, handy for `scp`, Explorer or a chat.
 
 ## Fixed
 
-- Pressing **Ctrl+V** (or dropping) a copied file that has since been deleted now says so, instead of opening Files with nothing to upload.
-- The **Off / Win+` / Ctrl+Alt+`** choice in **Settings → Keyboard** no longer shifts when you change it.
+- Folder names ending in an encoded character (like a trailing space) are now read correctly, and a stray `%` in a folder name no longer stops Consolu from following it.
+- Switching back to Consolu no longer takes the show/hide key twice in a row.
 
 ## Tested on every build
 
-On top of the 1.3.0 checks, each Windows build now also goes through:
+On top of the 1.4.0 checks, each Windows build now also goes through:
 
-- a host's Run on connect line running in a new shell, also when Same folder is off
-- Duplicate, Split and a reopened tab going back to the shell's folder before Run on connect, with nothing typed once Same folder is off
-- Ctrl+V of a file that no longer exists showing a message and leaving Files closed
-- the Run on connect field fitting in the host editor in English and Traditional Chinese, and the Settings → Keyboard choices staying in place
+- the `cd` line of a duplicated, split or reopened tab being gone from the screen once it ran
+- the show/hide key checks as real checks (they were notes while they settled in)
+- Copy for bash and Copy for zsh putting their lines on the clipboard, in English and Traditional Chinese
+- Copy folder path from the tab menu
+- an upload putting a progress bar on the taskbar button and taking it away when done
 
 ## Known issues
 
 - The installer is not code-signed yet, so Windows SmartScreen may warn on first install. Choose **More info → Run anyway** to continue.
-- Same folder types a short `cd` line into the new shell, which shows in the terminal.
+- When the terminal is very narrow or the `cd` line would take more than three rows, the line stays on screen as before.
 
-# Consolu for Windows 1.4.0（繁體中文）
+# Consolu for Windows 1.5.0（繁體中文）
 
-連線後自動執行指令、新窗格回到你原本所在的資料夾，顯示／隱藏快速鍵也會跟著鍵盤配置。
+一鍵設定 Shell、新窗格開啟時不再留下 `cd` 那一行，檔案傳輸也會顯示在工作列上。
 
 ## 新功能
 
-- **連線後執行。** 為主機設定一行指令，每個新的 Shell 都會執行，例如 `cd /srv/app`、`htop` 或 `source venv/bin/activate`。在主機編輯器的「連線選項」裡，每次連線和重新連線、Shell 出現提示字元後才會執行，不會被登入提示吃掉。貼上多行時會用 `;` 串起來，依序執行。開啟「附加到 tmux」時不會執行，因為 tmux 會帶回它自己的視窗。
-- **新窗格在同一個資料夾開啟。** 「複製分頁」、「分割」、「重新開啟關閉的分頁」、啟動時重新開啟的分頁，以及重新連線的工作階段，都會回到你原本所在的資料夾。需要會回報目前資料夾的 Shell（OSC 7：fish 預設就會；bash 和 zsh 需要先設定 Shell 整合）；沒有回報時不會輸入任何內容。可以在「設定 → 終端機」關閉。
-- **顯示／隱藏快速鍵跟著鍵盤配置。** 用 Win+Space 切換鍵盤配置後，只要回到 Consolu，顯示／隱藏快速鍵就會回到數字 1 左邊那個鍵。
+- **一鍵設定 Shell。** 「設定 → 終端機」新增「複製 bash 版」和「複製 zsh 版」。會複製幾行設定，讓伺服器的 Shell 回報目前的資料夾和指令何時結束。貼到伺服器上 `~/.bashrc` 或 `~/.zshrc` 的最後面，再開一個新分頁，新窗格回到同一個資料夾、檔案面板的「跟隨終端機資料夾」和指令完成通知就能使用。Consolu 只負責複製，不會改動伺服器上的檔案。
+- **新窗格安靜地開啟。** 「複製分頁」、「分割」和重新開啟的分頁一樣會回到你原本的資料夾，但那行 `cd` 執行後就會從畫面上清掉。它也會等提示字元畫完才輸入，不會再插進很慢的登入訊息中間。
+- **工作列顯示傳輸進度。** 上傳和下載會在 Consolu 的工作列按鈕上顯示進度條，切到其他程式也看得到大檔案的進度。傳輸在等待重新連線時會變成黃色。
+- **複製資料夾路徑。** Shell 回報了目前資料夾時，分頁的右鍵選單會有「複製資料夾路徑」，方便用在 `scp`、檔案總管或聊天訊息裡。
 
 ## 修正
 
-- 對已經刪除的檔案按 **Ctrl+V**（或拖曳）時，現在會顯示提示，不會再打開沒有東西可上傳的檔案面板。
-- 「設定 → 鍵盤」裡的 **關閉 / Win+` / Ctrl+Alt+`** 選項切換時不會再位移。
+- 資料夾名稱結尾是編碼字元（例如結尾有空白）時，現在能正確讀取；資料夾名稱裡單獨的 `%` 也不會再讓 Consolu 停止跟隨。
+- 切回 Consolu 時，不會再連續兩次重新註冊顯示／隱藏快速鍵。
 
-## 每次建置都會測試
+## 每個版本都會測試
 
-除了 1.3.0 的檢查，每次 Windows 建置還會檢查：
+除了 1.4.0 的檢查，每個 Windows 版本現在還會測試：
 
-- 主機的「連線後執行」會在新的 Shell 裡執行，關閉「同一個資料夾」時也一樣
-- 複製分頁、分割和重新開啟的分頁會先回到 Shell 的資料夾，再執行「連線後執行」；關閉設定後不會輸入任何內容
-- 對已不存在的檔案按 Ctrl+V 會顯示提示，檔案面板保持關閉
-- 「連線後執行」欄位在英文和繁體中文的主機編輯器裡都放得下，「設定 → 鍵盤」的選項不會位移
+- 複製、分割或重新開啟的分頁執行完 `cd` 後，畫面上不再留下那一行
+- 顯示／隱藏快速鍵的檢查改為正式檢查（之前觀察期間只是註記）
+- 「複製 bash 版」和「複製 zsh 版」把設定放到剪貼簿，英文和繁體中文都測
+- 從分頁選單「複製資料夾路徑」
+- 上傳時工作列按鈕出現進度條，完成後消失
 
 ## 已知問題
 
-- 安裝程式尚未進行程式碼簽署，第一次安裝時 Windows SmartScreen 可能會警告。請選擇「其他資訊 → 仍要執行」。
-- 「同一個資料夾」會在新的 Shell 裡輸入一行簡短的 `cd`，會顯示在終端機上。
+- 安裝程式尚未程式碼簽章，第一次安裝時 Windows SmartScreen 可能會警告。請選「其他資訊 → 仍要執行」繼續。
+- 終端機很窄，或那行 `cd` 會超過三行時，它會像以前一樣留在畫面上。

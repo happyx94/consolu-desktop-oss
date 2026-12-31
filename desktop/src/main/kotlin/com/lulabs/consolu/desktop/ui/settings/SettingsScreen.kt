@@ -136,7 +136,7 @@ fun SettingsScreen(app: AppState) {
                         Segmented(listOf("system" to tr("set.lang.system"), "en" to "English", "zh_TW" to "繁體中文"), prefs.language, { app.setLanguage(it) })
                     }
                 }
-                TerminalCard(mark(SettingsSection.TERMINAL))
+                TerminalCard(mark(SettingsSection.TERMINAL)) { msg -> app.toast(msg) }
                 Card(tr("kbd.title"), mark(SettingsSection.KEYBOARD).probe("settings-keyboard")) { KeyboardSettings(app) }
                 Card(tr("set.sec.connection"), mark(SettingsSection.CONNECTIONS)) {
                     Line(tr("set.keepalive")) {
@@ -209,7 +209,7 @@ fun SizeStepper(value: Int, min: Int, max: Int, onChange: (Int) -> Unit) {
 
 /** Terminal settings = [TerminalPrefs] (desktop only; open terminals apply every change but scrollback at once). */
 @Composable
-private fun TerminalCard(modifier: Modifier = Modifier) {
+private fun TerminalCard(modifier: Modifier = Modifier, toast: (String) -> Unit = {}) {
     val t = LocalTokens.current
     val tp = remember { TerminalPrefs.get() }
     val v = tp.values
@@ -257,6 +257,25 @@ private fun TerminalCard(modifier: Modifier = Modifier) {
         }
         Line(tr("set.same_folder")) {
             Segmented(listOf(true to tr("common.on"), false to tr("common.off")), v.sameFolder, { on -> tp.update { it.copy(sameFolder = on) } }, Modifier.probe("set-same-folder"))
+        }
+        // 1.5.0: the lines a server's shell needs for Same folder, Follow terminal folder and finished-command notices;
+        // copied only (Consolu never edits files on the server)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(tr("shset.label"), color = t.text, fontSize = 14.sp)
+                MutedText(tr("shset.d"))
+            }
+            Spacer(Modifier.width(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (sh in listOf(com.lulabs.consolu.desktop.term.ShellSetup.BASH, com.lulabs.consolu.desktop.term.ShellSetup.ZSH)) {
+                    Box(Modifier.probe("set-shell-$sh")) {
+                        com.lulabs.consolu.desktop.ui.common.SecondaryButton(tr("shset.copy_$sh")) {
+                            Platform.copyToClipboard(com.lulabs.consolu.desktop.term.ShellSetup.snippet(sh))
+                            toast(tr("shset.copied", com.lulabs.consolu.desktop.term.ShellSetup.rcFile(sh)))
+                        }
+                    }
+                }
+            }
         }
         Line(tr("uic.set.right_click")) {
             Segmented(listOf(TerminalPrefs.RIGHT_MENU to tr("uic.set.right_click.menu"), TerminalPrefs.RIGHT_PASTE to tr("uic.set.right_click.paste")), v.rightClick,

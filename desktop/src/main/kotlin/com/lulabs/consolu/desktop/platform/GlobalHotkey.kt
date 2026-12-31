@@ -84,11 +84,22 @@ object GlobalHotkey {
         val cb = lastOnPress ?: return
         val c = current
         if (c == OFF || !Platform.isWindows) return
+        // 1.5.0: Windows sends focus twice when the window comes back (activate + focus); the status of the first take
+        // lands a moment later, so the second used to take the key again for nothing
+        val now = System.currentTimeMillis()
+        if (!recheckDue(now, lastRecheck)) return
+        lastRecheck = now
         if (needsReapply(c, status, registeredVk, vk(), c == CTRL_ALT && altGrTypes())) {
             AppLog.info("show/hide key: taken again (${status.name.lowercase()}, keyboard layout may have changed)")
             apply(c, force = true, onPress = cb)
         }
     }
+
+    @Volatile private var lastRecheck = 0L
+    const val RECHECK_GAP_MS = 1_000L
+
+    /** At most one recheck per [RECHECK_GAP_MS]. Pure (GlobalHotkeyTest). */
+    fun recheckDue(now: Long, last: Long): Boolean = last <= 0L || now - last >= RECHECK_GAP_MS || now < last
 
     /** Older name kept for callers. */
     fun retryIfBusy() = recheck()

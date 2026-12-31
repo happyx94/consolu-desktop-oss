@@ -14,7 +14,7 @@ import javax.swing.KeyStroke
 import javax.swing.SwingUtilities
 
 /**
- * The tab's right-click menu: Rename · Duplicate · Close others · Close. Swing, heavyweight (a Compose popup would be
+ * The tab's right-click menu: Rename · Duplicate · Copy folder path · split, log, save, Type into all tabs · Close others · Close. Swing, heavyweight (a Compose popup would be
  * drawn under the terminal's heavyweight panel), styled with the app tokens.
  */
 object TabMenu {
@@ -22,6 +22,8 @@ object TabMenu {
     fun entries(engine: SessionEngine, tab: Tab): List<Pair<String, Boolean>> = listOfNotNull(
         "uic.tab.rename" to true,
         "uic.tab.duplicate" to true,
+        // 1.5.0: the folder the shell reported (OSC 7), for scp, Explorer or a chat; only when it's known
+        if (tab.exactFolder != null) "dir.copy" to true else null,
         // 0.1.19: split panes (the tab's focused pane splits)
         "pane.split_right" to true,
         "pane.split_down" to true,
@@ -74,6 +76,10 @@ object TabMenu {
                 engine.renameRequest = tab.id
             }
             "uic.tab.duplicate" -> engine.duplicate(tab.id)
+            "dir.copy" -> tab.exactFolder?.let { d ->
+                com.lulabs.consolu.desktop.platform.Platform.copyToClipboard(d)
+                engine.shell.notify(tr("dir.copied", d))
+            }
             "pane.split_right" -> { engine.activate(tab.id); engine.split(tab.id, SplitDir.RIGHT) }
             "pane.split_down" -> { engine.activate(tab.id); engine.split(tab.id, SplitDir.DOWN) }
             "pane.zoom", "pane.unzoom" -> { engine.activate(tab.id); engine.toggleZoom() }

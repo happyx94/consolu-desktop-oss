@@ -87,6 +87,11 @@ import javax.swing.SwingUtilities
  *  - Run on connect: typed into each new shell of the host; the editor field fits (English and Chinese);
  *  - Duplicate, Split and a reopened tab go back to the folder the shell reported, before Run on connect; with Settings
  *    off they don't (negative control).
+ * 1.5.0 adds:
+ *  - the cd line of a duplicated, split or reopened tab is taken off the screen again (printf after the cd);
+ *  - the show / hide key checks are real checks now (they were NOTE lines while they settled in);
+ *  - Settings → Terminal → Copy for bash / zsh puts the shell lines on the clipboard; the tab menu copies the folder;
+ *  - a file transfer puts a progress bar on the taskbar button and takes it away when done.
  * Screenshots go to the folder in args[0]. Prints `CHECK PASS|FAIL …`; exit 2 on any FAIL.
  */
 private val wr = ArrayList<String>()
@@ -133,9 +138,13 @@ private class LineShell : Command, Runnable {
                             }
                             // 1.4.0: a folder change reported the way shells with integration do (OSC 7)
                             cmd.startsWith("cd ") -> {
-                                var p = cmd.removePrefix("cd ").trim()
+                                // 1.5.0: `cd '<dir>' && printf '<escapes>'` (Same folder takes its line off the screen):
+                                // the printf part is written the way a shell's printf would (octal escapes, \r)
+                                val tail = cmd.substringAfter(" && printf '", "").removeSuffix("'")
+                                var p = cmd.removePrefix("cd ").substringBefore(" && printf '").trim()
                                 if (p.startsWith("'") && p.endsWith("'") && p.length >= 2) p = p.substring(1, p.length - 1).replace("'\\''", "'")
                                 cwd = p
+                                if (tail.isNotEmpty()) w(tail.replace("\\033", "\u001b").replace("\\r", "\r"))
                                 w("cwd=" + p + "\r\n")
                             }
                             cmd.startsWith("echo ") -> w(cmd.removePrefix("echo ") + "\r\n")
@@ -844,10 +853,16 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     if (!native) sw { java.awt.Toolkit.getDefaultToolkit().systemClipboard.setContents(FileListSelection(listOf(up)), null) }
     Thread.sleep(300)
     sw { oc!!.terminal!!.focus() }; Thread.sleep(300)
+    val barsBefore = com.lulabs.consolu.desktop.platform.TaskbarProgress.barsShown
     chord(KeyEvent.VK_CONTROL, KeyEvent.VK_V)
     ck("paste files: the Files panel opens for the upload", waitUntil(5_000) { oc?.panel?.name == "FILES" })
     val landed = File(File(dir, "sftp-root"), "paste-up.txt")
     ck("paste files: the file is uploaded", waitUntil(20_000) { landed.isFile && landed.readText() == "pasted upload\n" })
+    // 1.5.0: the transfer showed on the taskbar button, and the bar went away once it was done
+    ck("taskbar: the upload put a progress bar up (${com.lulabs.consolu.desktop.platform.TaskbarProgress.barsShown} vs $barsBefore)",
+        com.lulabs.consolu.desktop.platform.TaskbarProgress.barsShown > barsBefore)
+    ck("taskbar: … and took it down when done (${com.lulabs.consolu.desktop.platform.TaskbarProgress.last})",
+        waitUntil(4_000) { com.lulabs.consolu.desktop.platform.TaskbarProgress.last.mode == com.lulabs.consolu.desktop.platform.TaskbarProgress.Mode.OFF })
     ck("paste files: nothing typed into the shell", !screenOf(oc).contains("paste-up"))
     shot(w, File(out, "18-paste-files.png"), 500)
     // a folder asks first; Cancel uploads nothing
@@ -894,26 +909,26 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
         ck("settings: picking Ctrl+Alt keeps the choices in place ($r0 / $r1 / $r2)", r0 != null && r0 == r1 && r1 == r2)
     }
 
-    // ================================================================ 21. the show / hide key (Windows; NOTE lines while it settles in)
+    // ================================================================ 21. the show / hide key (Windows; checks since 1.5.0, green 4 runs in a row as NOTE lines)
     if (System.getProperty("os.name").lowercase().contains("win")) {
         val gk = com.lulabs.consolu.desktop.platform.GlobalHotkey
         val f = w as java.awt.Frame
         sw { app.updatePrefs { it.copy(summonKey = gk.CTRL_ALT) } }
         val on = waitUntil(4_000) { gk.status == com.lulabs.consolu.desktop.platform.GlobalHotkey.Status.ON }
-        note("show/hide key registers (${gk.status})", on)
+        ck("show/hide key registers (${gk.status})", on)
         if (on) {
             sw { f.extendedState = java.awt.Frame.ICONIFIED }
             waitUntil(3_000) { f.extendedState and java.awt.Frame.ICONIFIED != 0 }
             Thread.sleep(800)
             chord(KeyEvent.VK_CONTROL, KeyEvent.VK_ALT, KeyEvent.VK_BACK_QUOTE)
-            note("Ctrl+Alt+` brings the minimised window back to the front", waitUntil(4_000) { f.extendedState and java.awt.Frame.ICONIFIED == 0 && f.isActive })
+            ck("Ctrl+Alt+` brings the minimised window back to the front", waitUntil(4_000) { f.extendedState and java.awt.Frame.ICONIFIED == 0 && f.isActive })
             Thread.sleep(800)
             chord(KeyEvent.VK_CONTROL, KeyEvent.VK_ALT, KeyEvent.VK_BACK_QUOTE)
-            note("pressed again, it minimises", waitUntil(4_000) { f.extendedState and java.awt.Frame.ICONIFIED != 0 })
-            note("key presses seen: ${gk.presses}", gk.presses >= 2)
+            ck("pressed again, it minimises", waitUntil(4_000) { f.extendedState and java.awt.Frame.ICONIFIED != 0 })
+            ck("key presses seen: ${gk.presses}", gk.presses >= 2)
         }
         sw { app.updatePrefs { it.copy(summonKey = gk.OFF) } }
-        note("show/hide key released", waitUntil(4_000) { gk.status == com.lulabs.consolu.desktop.platform.GlobalHotkey.Status.OFF })
+        ck("show/hide key released", waitUntil(4_000) { gk.status == com.lulabs.consolu.desktop.platform.GlobalHotkey.Status.OFF })
         sw { f.extendedState = java.awt.Frame.NORMAL }; Thread.sleep(600)
         sw { com.lulabs.consolu.desktop.platform.Foreground.bring(f) }
     }
@@ -931,6 +946,13 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     sw { b1!!.terminal!!.focus() }; Thread.sleep(400)
     typeKeys("cd /srv/app-1\n")
     ck("same folder: the shell's folder is known (${b1?.shellCwd})", waitUntil(4_000) { b1?.shellCwd == "/srv/app-1" })
+    // 1.5.0: the tab menu copies that folder
+    setClip("")
+    val dirItem = tabMenuItem(w, b1!!, com.lulabs.consolu.desktop.i18n.tr("dir.copy"))
+    ck("copy folder path: the tab menu offers it", dirItem != null)
+    if (dirItem != null) { move(dirItem); press(InputEvent.BUTTON1_DOWN_MASK) }
+    ck("copy folder path: the folder is on the clipboard (${clip()})", waitUntil(3_000) { clip() == "/srv/app-1" })
+    sw { b1!!.terminal!!.focus() }; Thread.sleep(300)
     fun cwdThenStart(t: Tab?): Boolean {
         val s = screenOf(t).lines().map { it.trimEnd() }
         val a = s.indexOf("cwd=/srv/app-1"); val b = s.indexOf("started-by-host")
@@ -941,11 +963,13 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     ck("same folder: the duplicate connects", waitUntil(40_000) { live(dup) })
     ck("same folder: the duplicate went to /srv/app-1, then ran the host's line", waitUntil(10_000) { cwdThenStart(dup) })
     ck("same folder: the folder line stays one line", lines(dup, "cwd=/srv/app-1") == 1)
+    ck("same folder: the typed cd line was taken off the screen again", !screenOf(dup).contains("cd '/srv/app-1'") && !screenOf(dup).contains("printf"))
     shot(w, File(out, "20-same-folder-duplicate.png"), 300)
     var sp: Tab? = null
     sw { sp = engine.split(b1!!.id, com.lulabs.consolu.desktop.session.SplitDir.RIGHT) }
     ck("same folder: the split pane connects", waitUntil(40_000) { live(sp) })
     ck("same folder: the split pane went to /srv/app-1 too", waitUntil(10_000) { cwdThenStart(sp) })
+    ck("same folder: … with no cd line left in the narrower pane", !screenOf(sp).contains("cd '/srv/app-1'") && !screenOf(sp).contains("printf"))
     // a reopened tab: what Reopen tabs on start saves carries the folder
     val st = com.lulabs.consolu.desktop.session.TabRestore.capture(engine, true, onlyGroup = dup!!.group)
     ck("same folder: the saved tab remembers the folder (${st.tabs.firstOrNull()?.dir})", st.tabs.firstOrNull()?.dir == "/srv/app-1")
@@ -958,6 +982,7 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     val rt = engine.tabObjects.firstOrNull()
     ck("same folder: the reopened tab connects", reopened == 1 && waitUntil(40_000) { live(rt) })
     ck("same folder: the reopened tab went back to /srv/app-1", waitUntil(10_000) { cwdThenStart(rt) })
+    ck("same folder: … and no cd line shows there either", !screenOf(rt).contains("cd '/srv/app-1'"))
     // Settings off: Duplicate opens in the home folder (negative control); Run on connect still runs
     sw { com.lulabs.consolu.desktop.term.TerminalPrefs.get().update { it.copy(sameFolder = false) } }
     var d2: Tab? = null
@@ -990,6 +1015,25 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     }
     sw { app.setLanguage("en") }
     ck("run on connect: saved on the host", app.stores.hosts.get(boot.id)?.startupCommand == "echo started-by-host")
+
+    // ================================================================ 23. Settings → Terminal → shell setup (1.5.0)
+    for (lang in listOf("en", "zh_TW")) {
+        sw { app.toast(""); app.setLanguage(lang); app.nav = Nav.SETTINGS; app.settingsJump = SettingsSection.TERMINAL }
+        ck("[$lang] shell setup: the copy buttons show", waitUntil(5_000) { UiProbe.rects["set-shell-zsh"] != null })
+        Thread.sleep(1_500)
+        val mid = content(w).let { java.awt.Point(it.x + it.width * 2 / 3, it.y + it.height / 2) }
+        reveal(w, "set-shell-zsh", mid); reveal(w, "set-shell-bash", mid)
+        ck("[$lang] shell setup: both buttons are inside the window", inside(w, "set-shell-bash") && inside(w, "set-shell-zsh"))
+        shot(w, File(out, "23-shell-setup-$lang.png"), 300)
+        for (sh in listOf("bash", "zsh")) {
+            setClip(""); sw { app.toast("") }
+            click(w, "set-shell-$sh")
+            ck("[$lang] shell setup: Copy for $sh puts its lines on the clipboard", waitUntil(3_000) { clip() == com.lulabs.consolu.desktop.term.ShellSetup.snippet(sh) })
+            ck("[$lang] shell setup: … and says where to paste them (${app.snack})", waitUntil(3_000) { app.snack?.contains(com.lulabs.consolu.desktop.term.ShellSetup.rcFile(sh)) == true })
+        }
+    }
+    sw { app.setLanguage("en"); app.toast("") }
+    setClip("")
 }
 
 private fun <T> sw2(block: () -> T): T { var r: T? = null; SwingUtilities.invokeAndWait { r = block() }; @Suppress("UNCHECKED_CAST") return r as T }

@@ -19,6 +19,7 @@ import com.lulabs.consolu.core.sftp.SftpRoot
 import com.lulabs.consolu.core.ssh.RawChannelRequest
 import com.lulabs.consolu.data.Notifier
 import com.lulabs.consolu.desktop.i18n.tr
+import com.lulabs.consolu.desktop.platform.TaskbarProgress
 import com.lulabs.consolu.service.LeaseListener
 import com.lulabs.consolu.service.SessionInfo
 import com.lulabs.consolu.service.SessionLease
@@ -80,6 +81,7 @@ class SftpSession(
     var busy by mutableStateOf(false); private set
     var showHidden by mutableStateOf(false)
     val transfers = mutableStateListOf<Transfer>()
+    init { TaskbarProgress.register(this) }
 
     @Volatile var fs: RemoteFs? = null; private set
     @Volatile var home: String = "/"; private set
@@ -251,7 +253,7 @@ class SftpSession(
                 Transfer(transferNo.incrementAndGet(), SftpPaths.name(target).ifEmpty { file.name }, Dir.UP, file.length())
                     .also { it.local = file; it.remote = target; it.policy = policy }
             }
-            post { transfers.addAll(0, rows) }
+            post { transfers.addAll(0, rows); TaskbarProgress.kick() }
             for (d in dirs) try { f.mkdir(d) } catch (e: FsException) { if (e.error != FsError.ALREADY_EXISTS) post { error = message(e) } }
             val left = java.util.concurrent.atomic.AtomicInteger(rows.size)
             for (t in rows) enqueue(t) { if (left.decrementAndGet() == 0) { try { val list = listSorted(cwd); post { entries = list } } catch (_: Exception) { }; done?.let { post(it) } } }
@@ -265,6 +267,7 @@ class SftpSession(
     private val pumping = java.util.concurrent.atomic.AtomicBoolean(false)
 
     private fun enqueue(t: Transfer, after: (() -> Unit)? = null) {
+        post { TaskbarProgress.kick() }
         if (after != null) t.onSettled = after
         queue.add(t); pump()
     }
@@ -397,7 +400,7 @@ class SftpSession(
     fun downloadBlocking(e: RemoteEntry, dest: File): Boolean {
         if (fs == null) return false
         val t = Transfer(transferNo.incrementAndGet(), e.name, Dir.DOWN, e.size).also { it.local = dest; it.remote = e.path; it.autoResume = false }
-        post { transfers.add(0, t) }
+        post { transfers.add(0, t); TaskbarProgress.kick() }
         dest.parentFile?.mkdirs()
         return runTransfer(t)
     }
@@ -405,7 +408,7 @@ class SftpSession(
     /** Download [e] to [dest] through the queue (progress, speed, Cancel / Keep partial / Resume; continues after a reconnect). */
     fun download(e: RemoteEntry, dest: File, done: ((Boolean) -> Unit)? = null) {
         val t = Transfer(transferNo.incrementAndGet(), e.name, Dir.DOWN, e.size).also { it.local = dest; it.remote = e.path }
-        post { transfers.add(0, t) }
+        post { transfers.add(0, t); TaskbarProgress.kick() }
         dest.parentFile?.mkdirs()
         enqueue(t) { done?.let { cb -> post { cb(t.status == Status.DONE) } } }
     }
@@ -428,6 +431,7 @@ class SftpSession(
             for (p in parts) try { p.delete() } catch (_: Exception) { }
         }
         phase = Phase.CLOSED
+        TaskbarProgress.kick()
     }
 
     private fun post(r: () -> Unit) = ui.post(Runnable(r))
