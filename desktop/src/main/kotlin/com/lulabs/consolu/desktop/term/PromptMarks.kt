@@ -26,6 +26,12 @@ class PromptMarks {
     class Spot(val line: TerminalLine, val row: Int, val col: Int, val width: Int)
 
     private val prompts = ArrayDeque<TerminalLine>()
+    /** 1.7.0: prompts of commands that ended with a non-zero exit code (by identity) → the code. */
+    private val failed = java.util.IdentityHashMap<TerminalLine, Int>()
+    private var cmdPrompt: TerminalLine? = null
+    /** Moves on whenever the prompts or failures change (the scrollbar redraws its marks then). */
+    @Volatile var rev = 0
+        private set
     private var outStart: Spot? = null
     private var lastOutput: Pair<Spot, Spot>? = null
     private var lastReport: Spot? = null
@@ -45,15 +51,17 @@ class PromptMarks {
         data class Report(val path: String) : Hit()
         object PromptStart : Hit()
         object OutputStart : Hit()
-        object OutputEnd : Hit()
+        /** [exit] = the exit code the shell reported with it (OSC 133 ; D ; n), null when it sent none. */
+        data class OutputEnd(val exit: Int? = null) : Hit()
     }
 
     /**
      * The emulator has drawn everything up to [hit]; the cursor is at [at] (null = unknown). Returns what to hand the
      * emulator before the rest of the output ("" = nothing). Emulator thread.
      */
-    @Synchronized fun passed(hit: Hit, at: Spot?, now: Long = System.currentTimeMillis()): String {
-        if (at == null) return ""
+    @Synchronized fun passed(hit: Hit, at: Spot?, now: Long = System.currentTimeMillis(), session: Int = this.session): String {
+        // 1.7.0: an old connection still draining after a reconnect doesn't write marks into the new session
+        if (at == null || session != this.session) return ""
         return when (hit) {
             is Hit.Report -> {
                 val t = tidy
@@ -64,8 +72,14 @@ class PromptMarks {
                     lastReport = t!!.from
                     // the cd's own (empty) output isn't "the last output"
                     lastOutput = t.keep
-                    // prompts marked in the rows that are about to be cleared (133 A sent before the report) go too
-                    while (prompts.size > t.prompts) prompts.removeLast()
+                    // prompts marked in the rows that are about to be cleared (133 A sent before the report) go too,
+                    // found by the line itself (1.7.0: counting missed them at the cap or after a jump pruned the list)
+                    val gone = clearedLines(t.from, at)
+                    prompts.removeAll { it !== t.from.line && gone.containsKey(it) }
+                    failed.keys.removeIf { it !== t.from.line && gone.containsKey(it) }
+                    rev++
+                    // the new prompt's line is a prompt even if a jump pruned the old mark meanwhile
+                    addPrompt(t.from.line)
                 } else {
                     lastReport = at
                     addPrompt(at.line)
@@ -73,19 +87,35 @@ class PromptMarks {
                 out
             }
             Hit.PromptStart -> { addPrompt(at.line); "" }
-            Hit.OutputStart -> { outStart = at; tidy?.let { t -> t.outStart = at }; "" }
-            Hit.OutputEnd -> {
+            Hit.OutputStart -> { outStart = at; cmdPrompt = prompts.lastOrNull(); tidy?.let { t -> t.outStart = at }; "" }
+            is Hit.OutputEnd -> {
                 outStart?.let { lastOutput = it to at }; outStart = null
-                tidy?.let { t -> t.output = t.outStart?.let { a -> !(a.line === at.line && a.col == at.col) } }
+                // 1.7.0: a command that failed: its prompt gets a red mark on the scrollbar
+                val cp = cmdPrompt; cmdPrompt = null
+                if (cp != null && hit.exit != null && hit.exit != 0) { failed[cp] = hit.exit; rev++ }
+                tidy?.let { t -> t.output = t.outStart?.let { a -> printed(a, at) } }
                 ""
             }
         }
     }
 
+    /** The lines from the one holding [from] down to the cursor's line, which the quiet cd clears (by identity). */
+    private fun clearedLines(from: Spot, at: Spot): java.util.IdentityHashMap<TerminalLine, Boolean> {
+        val out = java.util.IdentityHashMap<TerminalLine, Boolean>()
+        val screen = screenLine ?: return out
+        var row = -1
+        for (r in at.row downTo maxOf(0, at.row - MAX_TIDY_ROWS)) if (screen(r) === from.line) { row = r; break }
+        if (row < 0) return out
+        for (r in row..at.row) screen(r)?.let { out[it] = true }
+        out[at.line] = true
+        return out
+    }
+
     private fun addPrompt(l: TerminalLine) {
         if (prompts.lastOrNull() === l) return
         prompts.addLast(l)
-        while (prompts.size > MAX_PROMPTS) prompts.removeFirst()
+        while (prompts.size > MAX_PROMPTS) failed.remove(prompts.removeFirst())
+        rev++
     }
 
     /**
@@ -117,11 +147,34 @@ class PromptMarks {
         return sb.toString().trimEnd().endsWith(t.typed)
     }
 
+    /**
+     * Whether the command printed anything between [a] (133 C) and [z] (133 D). Only blank text in between counts as
+     * nothing (1.7.0: PowerShell-style setups send C before the line break, so C and D never sit on the same spot);
+     * when either end can't be found on the screen, it counts as printed, so nothing is cleared.
+     */
+    private fun printed(a: Spot, z: Spot): Boolean {
+        if (a.line === z.line && a.col == z.col) return false
+        val screen = screenLine ?: return true
+        val text = textBetween(a, z, maxOf(0, z.row - MAX_TIDY_ROWS), z.row + 1) { r -> screen(r) } ?: return true
+        return text.isNotBlank()
+    }
+
     /** A new connection in the same terminal: what the old one started doesn't pair with the new one's marks. */
-    @Synchronized fun newSession() { outStart = null; tidy = null; lastReport = null }
+    @Synchronized fun newSession(): Int { outStart = null; tidy = null; lastReport = null; cmdPrompt = null; return ++session }
+
+    /** Which connection marks belong to now ([newSession] moves it on); a [MarkWatch] passes the one it was made for. */
+    @Volatile var session = 0
+        private set
 
     /** Forgets prompts no longer in the buffer ([present] = by identity). */
-    @Synchronized fun prunePrompts(present: (TerminalLine) -> Boolean) { prompts.retainAll { present(it) } }
+    @Synchronized fun prunePrompts(present: (TerminalLine) -> Boolean) {
+        val n = prompts.size + failed.size
+        prompts.retainAll { present(it) }; failed.keys.removeIf { !present(it) }
+        if (prompts.size + failed.size != n) rev++
+    }
+
+    /** 1.7.0: prompts of the commands that failed (EDT; looked up in the buffer by identity). */
+    @Synchronized fun failedLines(): List<TerminalLine> = failed.keys.toList()
 
     /** Prompt lines, oldest first (EDT; the caller looks them up in the buffer). */
     @Synchronized fun promptLines(): List<TerminalLine> = prompts.toList()
@@ -142,10 +195,18 @@ class PromptMarks {
             return locate(logical, off + sp.col) ?: sp
         }
         val ps = prompts.toList(); prompts.clear()
-        for (p in ps) {
+        val fs = HashMap<Int, Int>()   // index in ps → exit code (identity keys move with their prompt)
+        for ((i, p) in ps.withIndex()) failed[p]?.let { fs[i] = it }
+        failed.clear()
+        for ((i, p) in ps.withIndex()) {
             val o = map[p] ?: continue
-            locate(o.first, o.second)?.let { sp -> if (prompts.lastOrNull() !== sp.line) prompts.addLast(sp.line) }
+            locate(o.first, o.second)?.let { sp ->
+                if (prompts.lastOrNull() !== sp.line) prompts.addLast(sp.line)
+                fs[i]?.let { failed[sp.line] = it }
+            }
         }
+        cmdPrompt = cmdPrompt?.let { cp -> map[cp]?.let { o -> locate(o.first, o.second)?.line } }
+        rev++
         outStart = move(outStart)
         lastOutput = lastOutput?.let { (a, z) -> move(a)!! to move(z)!! }
         lastReport = move(lastReport)
@@ -153,7 +214,7 @@ class PromptMarks {
     }
 
     @Synchronized private fun lines(): List<TerminalLine> =
-        prompts + listOfNotNull(outStart?.line, lastOutput?.first?.line, lastOutput?.second?.line, lastReport?.line, tidy?.from?.line, tidy?.keep?.first?.line, tidy?.keep?.second?.line, tidy?.outStart?.line)
+        prompts + listOfNotNull(cmdPrompt, outStart?.line, lastOutput?.first?.line, lastOutput?.second?.line, lastReport?.line, tidy?.from?.line, tidy?.keep?.first?.line, tidy?.keep?.second?.line, tidy?.outStart?.line)
 
     companion object {
         const val MAX_PROMPTS = 2_000
@@ -170,7 +231,7 @@ class PromptMarks {
                 val oldW = b.width
                 val map = java.util.IdentityHashMap<TerminalLine, Pair<Int, Int>>()
                 // counted from the cursor's unwrapped line: a full scrollback drops lines at the top while rewrapping
-                var cursorLogical = 0
+                var cursorLogical = -1
                 if (want.isNotEmpty()) {
                     val cr = cursorRow()
                     var logical = -1; var off = 0; var prevWrapped = false
@@ -181,6 +242,8 @@ class PromptMarks {
                         if (want.containsKey(l)) map[l] = logical to off
                         prevWrapped = l.isWrapped
                     }
+                    // 1.7.0: no cursor row, no reference point: spots aren't moved (they're simply not found later)
+                    if (cursorLogical < 0) map.clear()
                     for (k in map.keys.toList()) map[k] = map[k]!!.let { (lg, o) -> (lg - cursorLogical) to o }
                 }
                 resize()
@@ -189,13 +252,14 @@ class PromptMarks {
                 val starts = ArrayList<Int>()
                 var prevWrapped = false
                 val cr = cursorRow()
-                var cursorNow = 0
+                var cursorNow = -1
                 for (r in -b.historyLinesCount until b.height) {
                     val l = b.getLine(r)
                     if (!prevWrapped) starts.add(r)
                     if (r == cr) cursorNow = starts.size - 1
                     prevWrapped = l.isWrapped
                 }
+                if (cursorNow < 0) return
                 val newW = b.width
                 marks.remap(map) { rel, chars ->
                     val logical = cursorNow + rel
@@ -291,6 +355,8 @@ class MarkWatch(
     line: (Int) -> TerminalLine?,
     private val atomically: ((() -> Unit) -> Unit)? = null,
     private val clearUp: ((Int) -> Unit)? = null,
+    /** The [PromptMarks.newSession] this connection belongs to; once a newer one started, its marks are dropped. */
+    private val session: Int = marks.session,
 ) : TtyConnector by c {
     private val buf = CharArray(8192)
     private var at = 0
@@ -301,11 +367,12 @@ class MarkWatch(
     private val scanner = OscScanner { ev ->
         if (ev is OscScanner.Event.Cwd && !ev.fromTitle) hit = PromptMarks.Hit.Report(ev.path)
     }.also { s ->
+        s.onMarkArgs = { k, args -> if (k == 'D') hit = PromptMarks.Hit.OutputEnd(args.substringBefore(';').trim().toIntOrNull()) }
         s.onMark = { k ->
             when (k) {
                 'A' -> hit = PromptMarks.Hit.PromptStart
                 'C' -> hit = PromptMarks.Hit.OutputStart
-                'D' -> hit = PromptMarks.Hit.OutputEnd
+                'D' -> {}
             }
         }
     }
@@ -319,12 +386,12 @@ class MarkWatch(
             if (h is PromptMarks.Hit.Report && atomically != null && clearUp != null) {
                 try {
                     atomically.invoke {
-                        val n = PromptMarks.rowsUp(marks.passed(h, where()))
+                        val n = PromptMarks.rowsUp(marks.passed(h, where(), session = session))
                         if (n > 0) clearUp.invoke(n)
                     }
                 } catch (_: Throwable) { }
             } else {
-                val s = try { marks.passed(h, where()) } catch (_: Throwable) { "" }
+                val s = try { marks.passed(h, where(), session = session) } catch (_: Throwable) { "" }
                 if (s.isNotEmpty()) { inject = s.toCharArray(); injectAt = 0 }
             }
         }

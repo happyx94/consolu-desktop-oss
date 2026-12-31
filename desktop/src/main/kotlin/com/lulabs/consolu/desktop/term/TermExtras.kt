@@ -128,6 +128,8 @@ class OscScanner(private val clock: () -> Long = System::currentTimeMillis, priv
     }
     /** 1.6.0: OSC 133 A / B / C / D (prompt start, command start, output start, output end), for [PromptMarks]. */
     var onMark: ((Char) -> Unit)? = null
+    /** 1.7.0: the same, with what follows the letter (for D: the exit code), e.g. ('D', "1") for OSC 133 ; D ; 1. */
+    var onMarkArgs: ((Char, String) -> Unit)? = null
     private enum class S { TEXT, ESC, OSC, OSC_ESC }
     private var s = S.TEXT
     private val buf = StringBuilder()
@@ -174,7 +176,7 @@ class OscScanner(private val clock: () -> Long = System::currentTimeMillis, priv
                     if (title != null || body.isNotBlank()) onEvent(Event.Notify(title, body))
                 }
             }
-            "133" -> when (rest.substringBefore(';').also { k -> if (k.length == 1) onMark?.invoke(k[0]) }) {
+            "133" -> when (rest.substringBefore(';').also { k -> if (k.length == 1) { onMark?.invoke(k[0]); onMarkArgs?.invoke(k[0], rest.substringAfter(';', "")) } }) {
                 "C" -> cmdStart = clock()
                 "D" -> if (cmdStart >= 0) {
                     val exit = rest.substringAfter(';', "").substringBefore(';').toIntOrNull()
@@ -319,6 +321,16 @@ object PasteText {
     const val PREVIEW_CHARS = 120
 
     fun normalize(text: String): String = text.replace("\r\n", "\r").replace('\n', '\r')
+
+    /**
+     * 1.7.0: a single line followed by line breaks (and spaces) loses them, so a pasted command waits for Enter instead
+     * of running at once. Text of two or more lines, and text with no trailing line break, stays as it is.
+     */
+    fun dropTrailingBreak(text: String): String {
+        val t = text.trimEnd('\r', '\n', ' ', '\t')
+        if (t.isEmpty() || '\n' in t || '\r' in t) return text
+        return if (text.substring(t.length).any { it == '\n' || it == '\r' }) t else text
+    }
 
     fun encode(text: String, bracketed: Boolean): String {
         val n = normalize(text)

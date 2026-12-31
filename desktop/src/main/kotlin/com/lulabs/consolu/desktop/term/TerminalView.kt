@@ -693,8 +693,10 @@ class TerminalView(openUrlRaw: (String) -> Unit) {
          * on Windows, so each line break of text copied in a Windows app was sent as two Enters.
          */
         override fun pasteChecked() {
-            val text = try { java.awt.Toolkit.getDefaultToolkit().systemClipboard.getData(java.awt.datatransfer.DataFlavor.stringFlavor) as? String } catch (_: Throwable) { null }
-            if (text.isNullOrEmpty()) { pasteFiles(); return }
+            val raw = try { java.awt.Toolkit.getDefaultToolkit().systemClipboard.getData(java.awt.datatransfer.DataFlavor.stringFlavor) as? String } catch (_: Throwable) { null }
+            if (raw.isNullOrEmpty()) { pasteFiles(); return }
+            // 1.7.0: one line copied with its line break (from a web page or a chat) waits for Enter instead of running
+            val text = PasteText.dropTrailingBreak(raw)
             val ask = confirmPaste
             val n = PasteGuard.lineCount(text)
             val elsewhere = try { pasteAlsoElsewhere?.invoke() == true } catch (_: Throwable) { false }
@@ -1010,6 +1012,44 @@ class TerminalView(openUrlRaw: (String) -> Unit) {
     @Volatile private var findBar: FindBar? = null
     private companion object { const val FIND_DEBOUNCE_MS = 160; const val FIND_DEBOUNCE_LINES = 20_000; const val FIND_REFOCUS_MS = 800L }
 
+    /** 1.7.0: the command ticks last painted on the scrollbar (y in the scrollbar, failed); for the checks. */
+    @Volatile private var paintedTicks: List<Pair<Int, Boolean>> = emptyList()
+    @Volatile private var bar: javax.swing.JScrollBar? = null
+    private var tickCache: Triple<Int, Int, Int>? = null
+    private var tickList: List<Pair<Float, Boolean>> = emptyList()
+
+    /**
+     * 1.7.0: where the marked commands sit in the whole buffer (0 = top of the scrollback, 1 = bottom of the screen) and
+     * whether each failed. Worked out again only when the marks, the scrollback length or the height changed. EDT.
+     */
+    private fun scrollTicks(): List<Pair<Float, Boolean>> {
+        val b = widget.terminalTextBuffer
+        if (!b.tryLock()) return tickList
+        try {
+            if (b.isUsingAlternateBuffer) return emptyList()
+            val key = Triple(marks.rev, b.historyLinesCount, b.height)
+            if (key == tickCache) return tickList
+            val first = -b.historyLinesCount
+            val total = (b.historyLinesCount + b.height).coerceAtLeast(1)
+            val bad = java.util.IdentityHashMap<com.jediterm.terminal.model.TerminalLine, Boolean>().apply { marks.failedLines().forEach { put(it, true) } }
+            val out = ArrayList<Pair<Float, Boolean>>()
+            for (r in PromptMarks.rowsOf(marks.promptLines(), first, b.height) { b.getLine(it) }) out.add((r - first).toFloat() / total to bad.containsKey(b.getLine(r)))
+            tickCache = key; tickList = out
+            return out
+        } finally { b.unlock() }
+    }
+
+    /** Checks: paint the scrollbar again now. EDT. */
+    fun repaintForTest() { bar?.let { it.revalidate(); it.repaint() } }
+
+    /** 1.7.0 checks: the command ticks painted on the scrollbar, as screen points (true = a failed command's). EDT. */
+    fun scrollTicksForTest(): List<Pair<java.awt.Point, Boolean>> {
+        val s = bar ?: return emptyList()
+        if (!s.isShowing) return emptyList()
+        val p = s.locationOnScreen
+        return paintedTicks.map { (y, f) -> java.awt.Point(p.x + s.width / 2, p.y + y) to f }
+    }
+
     /** Slim scrollbar in the terminal's colours (no arrow buttons). */
     private inner class ThinScrollBarUI : javax.swing.plaf.basic.BasicScrollBarUI() {
         private fun zero() = javax.swing.JButton().apply { preferredSize = java.awt.Dimension(0, 0); minimumSize = preferredSize; maximumSize = preferredSize }
@@ -1018,6 +1058,22 @@ class TerminalView(openUrlRaw: (String) -> Unit) {
         override fun getPreferredSize(c: javax.swing.JComponent?) = java.awt.Dimension(10, 10)
         override fun paintTrack(g: java.awt.Graphics, c: javax.swing.JComponent, r: java.awt.Rectangle) {
             g.color = java.awt.Color(colors.bg); g.fillRect(r.x, r.y, r.width, r.height)
+            // 1.7.0: a tick per command the shell marked, red for one that failed (under the see-through thumb)
+            val ticks = if (scrollbar.isEnabled && r.height > 0) scrollTicks() else emptyList()
+            val drawn = ArrayList<Pair<Int, Boolean>>(ticks.size)
+            if (ticks.isNotEmpty()) {
+                val fg = java.awt.Color(colors.fg)
+                val ok = java.awt.Color(fg.red, fg.green, fg.blue, 90)
+                val bad = java.awt.Color(0xE5, 0x53, 0x4B)
+                for (pass in 0..1) for ((f, failed) in ticks) {
+                    if (failed != (pass == 1)) continue
+                    val y = r.y + (f * (r.height - 3)).toInt()
+                    g.color = if (failed) bad else ok
+                    g.fillRect(r.x + 2, y, r.width - 4, if (failed) 3 else 2)
+                    drawn.add(y + 1 to failed)
+                }
+            }
+            paintedTicks = drawn
         }
         override fun paintThumb(g: java.awt.Graphics, c: javax.swing.JComponent, r: java.awt.Rectangle) {
             if (r.isEmpty || !scrollbar.isEnabled) return
@@ -1060,6 +1116,7 @@ class TerminalView(openUrlRaw: (String) -> Unit) {
         // 0.1.16: the scrollbar never keeps the keyboard (a click on it used to leave typing going nowhere)
         override fun createScrollBar(): javax.swing.JScrollBar = javax.swing.JScrollBar().apply {
             setUI(ThinScrollBarUI()); isOpaque = true; isFocusable = false
+            bar = this
             addMouseListener(object : java.awt.event.MouseAdapter() {
                 override fun mousePressed(e: java.awt.event.MouseEvent) { focusTerminal() }
             })
@@ -1225,9 +1282,9 @@ class TerminalView(openUrlRaw: (String) -> Unit) {
                 // notify sequences (OSC 9 / 777) and command-finished marks (OSC 133) the emulator ignores
                 val watched0 = CursorWatch(LogTap(OscWatch(c, OscScanner { ev -> try { onShellEvent?.invoke(ev) } catch (_: Throwable) { } })) { logSink }, cursorRequests)
                 // 1.6.0: prompts and command output, measured as the emulator draws them (jump, copy output, quiet cd)
-                marks.newSession()
+                val sid = marks.newSession()
                 val tb = widget.terminalTextBuffer
-                val watched = MarkWatch(watched0, marks,
+                val watched = MarkWatch(watched0, marks, session = sid,
                     where = { try { MarkWatch.spot(tb, widget.terminal.cursorX, widget.terminal.cursorY) } catch (_: Throwable) { null } },
                     line = { r -> try { tb.getLine(r) } catch (_: Throwable) { null } },
                     atomically = { f -> tb.lock(); try { f() } finally { tb.unlock() } },

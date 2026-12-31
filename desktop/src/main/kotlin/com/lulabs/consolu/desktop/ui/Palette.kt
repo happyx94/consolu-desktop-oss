@@ -44,6 +44,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -202,6 +203,8 @@ private fun Palette(app: AppState, initial: String, close: () -> Unit) {
         }
     }
     if (sel >= items.size) sel = (items.size - 1).coerceAtLeast(0)
+    // checks: what Enter would run now (the query as the palette really has it, not as a check typed it)
+    if (com.lulabs.consolu.desktop.ui.common.UiProbe.enabled) SideEffect { com.lulabs.consolu.desktop.ui.common.UiProbe.texts["palette-sel"] = items.getOrNull(sel)?.id ?: "" }
     LaunchedEffect(Unit) { focus.requestFocus() }
     LaunchedEffect(sel, items.size) { if (items.isNotEmpty()) list.animateScrollToItem(sel) }
 

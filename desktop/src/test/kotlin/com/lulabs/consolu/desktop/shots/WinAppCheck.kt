@@ -146,6 +146,7 @@ private class LineShell : Command, Runnable {
                         // 1.6.0: a transient prompt goes back to where the prompt began and redraws it short
                         if (mode == PromptMode.TRANSIENT) w("\u001b[2A\r\u001b[J> $cmd\r\n") else w("\r\n")
                         if (markOutput) w("\u001b]133;C\u0007")
+                        var code = 0
                         when {
                             cmd == "exit" -> { exit?.onExit(0); return }
                             cmd == "clear" -> w("\u001b[H\u001b[2J")
@@ -165,10 +166,12 @@ private class LineShell : Command, Runnable {
                             // 1.6.0: enough output to scroll
                             cmd.startsWith("rows ") -> w((1..(cmd.removePrefix("rows ").toIntOrNull() ?: 1)).joinToString("") { "row $it\r\n" })
                             cmd.startsWith("echo ") -> w(cmd.removePrefix("echo ") + "\r\n")
+                            // 1.7.0: a command that fails (exit code 1 in its OSC 133 D)
+                            cmd == "false" -> code = 1
                             cmd.isEmpty() -> {}
                             else -> w("$cmd: done\r\n")
                         }
-                        if (markOutput) w("\u001b]133;D;0\u0007")
+                        if (markOutput) w("\u001b]133;D;$code\u0007")
                         prompt()
                     }
                     127, 8 -> if (line.size() > 0) { val a = line.toByteArray(); line.reset(); line.write(a, 0, a.size - 1); w("\b \b") }
@@ -785,29 +788,35 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     ck("reopen: tab connects", waitUntil(40_000) { live(o1) })
     sw { engine.split(o1!!.id, com.lulabs.consolu.desktop.session.SplitDir.RIGHT) }
     ck("reopen: split into two panes", waitUntil(40_000) { engine.tabObjects.size == 2 && engine.tabObjects.all { live(it) } })
+    // 1.7.0: on a slow runner the new pane may still be typing its same-folder cd: let both settle before closing
+    ck("reopen: both panes settled", waitUntil(15_000) { engine.tabObjects.all { it.typing == null } } && engine.tabObjects.all { settled(it, 600, 10_000) })
     sw { engine.requestCloseTab(o1!!.id) }
     // connected: the Close card asks first; click its Close tab button
     if (waitUntil(3_000) { engine.closeAsk != null }) { Thread.sleep(600); clickUntil(w, "close-confirm", 4_000) { engine.closeAsk == null } }
-    ck("reopen: the tab closed", waitUntil(5_000) { engine.tabObjects.isEmpty() })
+    ck("reopen: the tab closed", waitUntil(15_000) { engine.tabObjects.isEmpty() })
     ck("reopen: remembered (${engine.closedTabs.size})", engine.closedTabs.size == 1 && engine.closedTabs[0].tabs.size == 2)
     sw { com.lulabs.consolu.desktop.ui.openPalette(app) }
     ck("reopen: palette opens", waitUntil(3_000) { app.modals.any { it.tag == "palette" } })
     Thread.sleep(700)
     // after a tab closes the keyboard may sit on the window: click into the search field first
     click(w, "palette-field")
+    UiProbe.texts.remove("palette-sel")
     typeKeys("reopen closed")
     ck("reopen: the palette lists Reopen closed tab", waitUntil(3_000) { UiProbe.rects["palette-field"] != null } && sw2 {
         com.lulabs.consolu.desktop.ui.PaletteModel.filter(com.lulabs.consolu.desktop.ui.paletteEntries(app, true) { }, "reopen closed").firstOrNull()?.id == "act:reopen_closed" })
+    // 1.7.0: Enter only once the palette itself has the typed query and selects that entry (keys arrive late under load)
+    ck("reopen: Reopen closed tab is selected (${UiProbe.texts["palette-sel"]})", waitUntil(15_000) { UiProbe.texts["palette-sel"] == "act:reopen_closed" })
     shot(w, File(out, "13-palette-reopen.png"), 300)
     chord(KeyEvent.VK_ENTER)
-    ck("reopen: the tab is back with both panes, split", waitUntil(5_000) { engine.tabObjects.size == 2 && engine.tabObjects.map { it.group }.distinct().size == 1 && engine.layoutOf(engine.tabObjects[0].group) != null })
+    ck("reopen: the tab is back with both panes, split", waitUntil(15_000) { engine.tabObjects.size == 2 && engine.tabObjects.map { it.group }.distinct().size == 1 && engine.layoutOf(engine.tabObjects[0].group) != null })
     ck("reopen: both panes connect", waitUntil(40_000) { engine.tabObjects.size == 2 && engine.tabObjects.all { live(it) } })
     ck("reopen: nothing left to reopen", engine.closedTabs.isEmpty())
     shot(w, File(out, "14-reopened.png"), 300)
     // a pane whose shell exits isn't a tab the user closed: not remembered
+    ck("reopen: reopened panes settled", waitUntil(15_000) { engine.tabObjects.all { it.typing == null } } && engine.tabObjects.all { settled(it, 600, 10_000) })
     sw { engine.tabObjects.last().terminal!!.focus(); engine.activate(engine.tabObjects.last().id) }; Thread.sleep(400)
     typeKeys("exit\n")
-    ck("reopen: a pane whose shell exited closes", waitUntil(5_000) { engine.tabObjects.size == 1 })
+    ck("reopen: a pane whose shell exited closes", waitUntil(15_000) { engine.tabObjects.size == 1 })
     ck("negative control: … and isn't offered for reopening", engine.closedTabs.isEmpty())
     sw { engine.closeTabs(engine.tabObjects.map { it.id }); app.modals.clear() }
     waitUntil(5_000) { engine.tabObjects.isEmpty() }
@@ -1138,6 +1147,34 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     ck("jump: … and on (${topLine(m1)})", topLine(m1).first == "$ rows 70")
     jump(true)
     ck("jump: past the newest prompt it is back at the bottom (${topLine(m1)})", topLine(m1).second == 0)
+    // 1.7.0: the scrollbar shows a tick per command, red for the one that failed
+    sw { m1!!.terminal!!.focus() }; Thread.sleep(300)
+    typeKeys("false\n"); typeKeys("rows 40\n")
+    ck("scroll marks: commands ran", waitUntil(5_000) { lines(m1, "row 40") >= 1 } && settled(m1, 400, 5_000))
+    sw { m1!!.terminal!!.repaintForTest() }; Thread.sleep(500)
+    var ticks: List<Pair<java.awt.Point, Boolean>> = emptyList()
+    val gotTicks = waitUntil(3_000) { sw { ticks = m1!!.terminal!!.scrollTicksForTest() }; ticks.count { !it.second } >= 4 }
+    ck("scroll marks: one tick per command (${ticks.count { !it.second }} plain)", gotTicks)
+    ck("scroll marks: exactly one red tick, for false (${ticks.count { it.second }})", ticks.count { it.second } == 1)
+    val red = ticks.firstOrNull { it.second }?.first
+    val px = red?.let { robot.getPixelColor(it.x, it.y) }
+    ck("scroll marks: the red tick is on the screen ($px)", px != null && px.red > 170 && px.red - px.green > 60 && px.red - px.blue > 60)
+    val grey = ticks.firstOrNull { !it.second }?.first
+    val gpx = grey?.let { robot.getPixelColor(it.x, it.y) }
+    ck("negative control: a passing command's tick isn't red ($gpx)", gpx != null && gpx.red - gpx.green < 40)
+    shot(w, File(out, "25-scroll-marks.png"), 300)
+    // 1.7.0: one line copied with its line break waits for Enter
+    setClip("echo pasted-once\n")
+    sw { m1!!.terminal!!.focus() }; Thread.sleep(300)
+    chord(KeyEvent.VK_CONTROL, KeyEvent.VK_V)
+    ck("one-line paste: no paste card", !waitUntil(1_500) { app.modals.isNotEmpty() })
+    ck("one-line paste: typed, not run yet", waitUntil(3_000) { screenOf(m1).lines().any { it.trimEnd() == "$ echo pasted-once" } } && lines(m1, "pasted-once") == 0)
+    typeKeys("\n")
+    ck("one-line paste: Enter runs it once", waitUntil(3_000) { lines(m1, "pasted-once") == 1 })
+    setClip("echo two-a\necho two-b\n")
+    chord(KeyEvent.VK_CONTROL, KeyEvent.VK_V)
+    ck("negative control: two lines still ask first", waitUntil(3_000) { app.modals.size == 1 && UiProbe.rects["paste-ok"] != null })
+    chord(KeyEvent.VK_ESCAPE); waitUntil(2_000) { app.modals.isEmpty() }
     // Copy last output: a multi-line output, from the tab menu
     sw { m1!!.terminal!!.focus() }; Thread.sleep(300)
     typeKeys("rows 3\n")

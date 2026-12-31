@@ -193,6 +193,84 @@ class PromptMarksTest {
         f.close()
     }
 
+    /** 1.7.0: marks in the cleared rows go by identity, even when a jump pruned the list after the cd was armed. */
+    @Test fun clearedMarksGoAfterAPrune() {
+        val f = Feed(); val t = Term(80, 12, f)
+        val a = "$esc]133;A\u0007"
+        f.q.put("keep-me\r\n" + a + osc7("/home/ci") + "[/home/ci]\r\n\$ "); t.settle()
+        t.marks.armTidy("/srv")
+        t.marks.prunePrompts { false }                  // what a jump does to prompts it can't find
+        f.q.put(" cd '/srv'\r\n" + a + osc7("/srv") + "[/srv]\r\n\$ "); t.settle()
+        assertTrue(t.screen().toString(), t.screen().none { "cd '" in it })
+        val all = t.all(); val rows = t.promptRows()
+        assertEquals("$rows $all", 1, rows.size)
+        assertEquals("[/srv]", all[rows.single() + t.buf.historyLinesCount])
+        f.close()
+    }
+
+    /** 1.7.0: PowerShell-style marks (output start sent before the line break) still count an empty cd as empty. */
+    @Test fun outputStartBeforeTheLineBreakStillTidies() {
+        val f = Feed(); val t = Term(80, 12, f)
+        val c = "$esc]133;C\u0007"; val d = "$esc]133;D;0\u0007"
+        f.q.put("keep-me\r\n" + osc7("/home/ci") + "PS /home/ci> "); t.settle()
+        t.marks.armTidy("/srv")
+        f.q.put(" cd '/srv'" + c + "\r\n" + d + osc7("/srv") + "PS /srv> "); t.settle()
+        val s = t.screen()
+        assertTrue(s.toString(), s.none { "cd '" in it } && s.none { "/home/ci" in it } && s[s.indexOf("keep-me") + 1] == "PS /srv>")
+        // and a cd that does print keeps its line
+        t.marks.armTidy("/opt")
+        f.q.put(" cd '/opt'" + c + "\r\nhello from direnv\r\n" + d + osc7("/opt") + "PS /opt> "); t.settle()
+        assertTrue(t.screen().toString(), t.screen().any { "cd '/opt'" in it } && t.screen().any { it == "hello from direnv" })
+        f.close()
+    }
+
+    /** 1.7.0: when the cursor row can't be found, a resize moves no spot to a wrong line. */
+    @Test fun resizeWithoutTheCursorRowMovesNothingWrong() {
+        val f = Feed(); val t = Term(40, 8, f)
+        fun cmd(c: String, out: String) = f.q.put("$c\r\n$esc]133;C\u0007$out$esc]133;D;0\u0007" + osc7("/srv") + "\$ ")
+        f.q.put(osc7("/srv") + "\$ ")
+        for (i in 1..12) cmd("n$i", "o$i " + "w".repeat(30) + "\r\n")
+        t.settle()
+        PromptMarks.resizing(t.marks, t.buf, { -100_000 }) { t.term.resize(TermSize(20, 8), com.jediterm.terminal.RequestOrigin.User) }
+        val all = t.all()
+        for (r in t.promptRows()) assertTrue("$r $all", all[r + t.buf.historyLinesCount].startsWith("\$"))
+        t.marks.lastOutput()?.let { _ -> t.lastOutput()?.let { o -> assertTrue(o, o.isEmpty() || o.startsWith("o")) } }
+        f.close()
+    }
+
+    /** 1.7.0: a command's exit code from OSC 133 D: non-zero marks its prompt as failed; the mark follows a resize. */
+    @Test fun failedCommandsAreMarked() {
+        val f = Feed(); val t = Term(40, 8, f)
+        fun cmd(c: String, out: String, code: String) = f.q.put("$c\r\n$esc]133;C\u0007$out$esc]133;D;$code\u0007" + osc7("/srv") + "\$ ")
+        f.q.put(osc7("/srv") + "\$ ")
+        cmd("true", "", "0"); cmd("false", "", "1"); cmd("ls nope", "no such file\r\n", "2"); cmd("echo ok", "ok\r\n", "0")
+        f.q.put("plain\r\n$esc]133;C\u0007x\r\n$esc]133;D\u0007" + osc7("/srv") + "\$ ")   // no code: not a failure
+        for (i in 1..8) cmd("n$i", "o$i\r\n", "0")
+        t.settle()
+        fun failedTexts(): List<String> { t.buf.lock(); try { val all = t.all(); return PromptMarks.rowsOf(t.marks.failedLines(), -t.buf.historyLinesCount, t.buf.height) { t.buf.getLine(it) }.map { all[it + t.buf.historyLinesCount] } } finally { t.buf.unlock() } }
+        assertEquals(listOf("\$ false", "\$ ls nope"), failedTexts())
+        val r0 = t.marks.rev
+        t.resize(25, 8)
+        assertEquals(listOf("\$ false", "\$ ls nope"), failedTexts())
+        assertTrue(t.marks.rev != r0)
+        // marks that left the buffer go when prompts are pruned
+        t.marks.prunePrompts { false }
+        assertTrue(t.marks.failedLines().isEmpty())
+        f.close()
+    }
+
+    /** 1.7.0: an old connection still draining after a reconnect writes no marks into the new session. */
+    @Test fun aDrainingOldConnectionWritesNoMarks() {
+        val m = PromptMarks()
+        val old = m.newSession()
+        val now = m.newSession()
+        val spot = PromptMarks.Spot(com.jediterm.terminal.model.TerminalLine(), 0, 0, 80)
+        m.passed(PromptMarks.Hit.PromptStart, spot, session = old)
+        assertTrue(m.promptLines().isEmpty())
+        m.passed(PromptMarks.Hit.PromptStart, spot, session = now)
+        assertEquals(1, m.promptLines().size)
+    }
+
     /** A new connection in the same terminal: an output start from the old one doesn't pair with the new one's end. */
     @Test fun aNewSessionForgetsHalfMarks() {
         val f = Feed(); val t = Term(80, 12, f)

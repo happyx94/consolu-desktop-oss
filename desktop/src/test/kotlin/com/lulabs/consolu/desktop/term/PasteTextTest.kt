@@ -76,4 +76,19 @@ class PasteTextTest {
         // printable text, tabs and line breaks still go through
         assertEquals(PasteText.START + "a\tb\rc" + PasteText.END, PasteText.encode("a\tb\nc", bracketed = true))
     }
+
+    /** 1.7.0: one line with its line break waits for Enter; everything else is left alone. */
+    @Test fun oneLineLosesItsTrailingBreak() {
+        assertEquals("ls -la", PasteText.dropTrailingBreak("ls -la\n"))
+        assertEquals("ls -la", PasteText.dropTrailingBreak("ls -la\r\n"))
+        assertEquals("ls -la", PasteText.dropTrailingBreak("ls -la  \r\n\r\n"))
+        assertEquals("  ls", PasteText.dropTrailingBreak("  ls\n"))
+        // no line break: kept exactly, trailing space too
+        assertEquals("ls ", PasteText.dropTrailingBreak("ls "))
+        // two lines: the paste card / bracketed paste decide, nothing changes here
+        assertEquals("a\nb\n", PasteText.dropTrailingBreak("a\nb\n"))
+        assertEquals("a\r\nb", PasteText.dropTrailingBreak("a\r\nb"))
+        // only breaks: left alone
+        assertEquals("\n", PasteText.dropTrailingBreak("\n"))
+    }
 }
