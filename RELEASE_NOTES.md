@@ -10,7 +10,7 @@ See how long a command took, and find a finished download in one click.
 ## Improved
 
 - **Keep awake only while something moves.** Transfers that are only queued behind another one no longer count toward keeping the PC awake; only the one actually moving does.
-- **Welcome screen in 繁體中文.** The quick connect hint is shorter and no longer wraps onto a second line.
+- **Shorter quick connect hint (繁體中文).** The hint on the welcome screen no longer wraps onto a second line.
 
 ## Tested on every build
 
@@ -39,7 +39,7 @@ On top of the 1.10.0 checks, each build now also goes through:
 ## 改進
 
 - **只有傳輸進行中才讓電腦保持清醒。** 只是排隊等前一個傳完的傳輸不再讓電腦保持清醒，只有真正在傳的那個才會。
-- **繁體中文歡迎畫面。** 快速連線的提示文字又能放在同一行了。
+- **快速連線提示變短了。** 歡迎畫面上的提示文字不再換成兩行。
 
 ## 每個版本都會測試
 

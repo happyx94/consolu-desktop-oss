@@ -81,8 +81,10 @@ object Platform {
     /** 1.11.0: File Explorer with [file] selected (elsewhere: its folder). False when nothing could be opened. */
     fun showInFolder(file: File): Boolean {
         showInFolderHook?.let { return it(file) }
-        if (isWindows && file.exists()) try {
-            ProcessBuilder("explorer.exe", "/select,", file.absolutePath).start()
+        // a comma without a space in the path would reach Explorer unquoted and be split there: open the folder instead
+        if (isWindows && file.exists() && (!file.absolutePath.contains(',') || file.absolutePath.contains(' '))) try {
+            ProcessBuilder("explorer.exe", "/select,", file.absolutePath)
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD).start()
             return true
         } catch (_: Throwable) { }
         return openFolder(file.parentFile ?: return false)

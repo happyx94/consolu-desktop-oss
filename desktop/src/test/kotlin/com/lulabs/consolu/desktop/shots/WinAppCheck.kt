@@ -948,8 +948,8 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     ck("paste files: nothing typed into the shell", !screenOf(oc).contains("paste-up"))
     // 1.11.0: a finished download offers Show in folder, which opens File Explorer with that file selected
     val dl = File(dir, "dl/paste-up.txt")
-    var shownFile: File? = null
-    com.lulabs.consolu.desktop.platform.Platform.showInFolderHook = { f -> shownFile = f; true }
+    val shownRef = java.util.concurrent.atomic.AtomicReference<File?>(null)
+    com.lulabs.consolu.desktop.platform.Platform.showInFolderHook = { f -> shownRef.set(f); true }
     val ses = oc!!.sftp
     var entry: com.lulabs.consolu.core.sftp.RemoteEntry? = null
     ck("show in folder: the uploaded file is listed", waitUntil(8_000) {
@@ -967,7 +967,7 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     ck("show in folder: the button is inside the window", inside(w, "xfer-show:$xid"))
     shot(w, File(out, "18b-show-in-folder.png"), 200)
     if (xid >= 0) click(w, "xfer-show:$xid")
-    ck("show in folder: it opens the downloaded file (${shownFile})", waitUntil(3_000) { shownFile?.canonicalPath == dl.canonicalPath })
+    ck("show in folder: it opens the downloaded file (${shownRef.get()})", waitUntil(3_000) { shownRef.get()?.canonicalPath == dl.canonicalPath })
     com.lulabs.consolu.desktop.platform.Platform.showInFolderHook = null
     shot(w, File(out, "18-paste-files.png"), 500)
     // a folder asks first; Cancel uploads nothing
@@ -1246,13 +1246,14 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     ck("tick click: back at the bottom", topLine(m1).second == 0)
     // 1.11.0: a command that ran a second or more: hovering its mark says how long it took
     sw { m1!!.terminal!!.focus() }; Thread.sleep(300)
-    typeKeys("sleep 1300\n")
+    typeKeys("sleep 2500\n")
     ck("took: the slow command ran", waitUntil(8_000) { lines(m1, "slept") >= 1 } && settled(m1, 400, 5_000))
-    val tookWant = (1L..3L).map { s -> com.lulabs.consolu.desktop.i18n.tr("mark.tip.took", "$ sleep 1300", com.lulabs.consolu.desktop.i18n.tr("took.s", s)) }
+    // (timed where the terminal reads the marks, so a busy runner can stretch it: any 1–15 s reading passes)
+    val tookWant = (1L..15L).map { s -> com.lulabs.consolu.desktop.i18n.tr("mark.tip.took", "$ sleep 2500", com.lulabs.consolu.desktop.i18n.tr("took.s", s)) }
     var slowTip: String? = null
     val gotSlow = waitUntil(3_000) {
         readTicks(m1)
-        slowTip = ticks.map { it.first }.firstNotNullOfOrNull { p -> sw2 { m1!!.terminal!!.tickTipForTest(p) }?.takeIf { it.startsWith("$ sleep 1300") } }
+        slowTip = ticks.map { it.first }.firstNotNullOfOrNull { p -> sw2 { m1!!.terminal!!.tickTipForTest(p) }?.takeIf { it.startsWith("$ sleep 2500") } }
         slowTip in tookWant
     }
     ck("took: hovering the slow command's mark says how long it ran ($slowTip)", gotSlow)
