@@ -10,7 +10,7 @@ class OpenInAppTest {
     @Test fun scriptsAndProgramsAreNeverOpened() {
         for (n in listOf("setup.exe", "run.BAT", "deploy.ps1", "x.vbs", "app.jar", "tool.py", "a.lnk", "evil.bat.", "evil.bat  ", "go.cmd", "k.reg", "h.hta",
                           "budget.XLSM", "letter.docm", "deck.pptm", "notes.one", "db.accdb.mdb", "server.rdp", "disk.iso", "vm.vhdx",
-                          "dark.theme", "q.search-ms", "x.appinstaller", "app.jnlp"))
+                          "dark.theme", "q.search-ms", "x.appinstaller", "app.jnlp", "kb5034.msu", "drivers.cab", "lib.DLL", "old.hlp"))
             assertTrue(n, OpenInApp.runsWhenOpened(n))
         for (n in listOf("notes.txt", "nginx.conf", "app.log", "data.csv", "photo.JPG", "report.xlsx", "Makefile", ".bashrc", "bat", "exe.txt",
                           "budget.xlsx", "letter.docx", "deck.pptx", "image.png"))
@@ -71,6 +71,28 @@ class OpenInAppTest {
             o2.sending.set(true)
             assertTrue(o2.carried().unsent)
         } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun aClosedDisconnectedTabNamesItsUnsentSavesAndClearsTheRest() {
+        val d1 = OpenInApp.newFolder(); val d2 = OpenInApp.newFolder()
+        try {
+            val clean = SftpSession.OpenedFile("/a.conf", java.io.File(d1, "a.conf").apply { writeText("v1") }, false, "h1").carried()
+            val f2 = java.io.File(d2, "b.conf").apply { writeText("v1") }
+            val held = SftpSession.OpenedFile("/b.conf", f2, false, "h1").carried()
+            // saved in the app after the tab was disconnected
+            f2.writeText("v2 edited"); f2.setLastModified(f2.lastModified() + 5_000)
+            var said: Pair<String, String>? = null
+            val named = SftpSession.dropCarried(listOf(clean, held)) { m, label, _ -> said = m to label }
+            assertEquals(listOf(held), named)
+            assertEquals(com.lulabs.consolu.desktop.i18n.tr("sftp.open_app.unsent_one", "b.conf"), said?.first)
+            assertEquals(com.lulabs.consolu.desktop.i18n.tr("sftp.show_in_folder"), said?.second)
+            assertTrue("the unsent copy stays", f2.readText() == "v2 edited")
+            assertFalse("the clean copy's folder goes", d1.exists())
+            // nothing unsent: nothing said
+            said = null
+            assertTrue(SftpSession.dropCarried(emptyList()) { m, l, _ -> said = m to l }.isEmpty())
+            assertEquals(null, said)
+        } finally { d1.deleteRecursively(); d2.deleteRecursively() }
     }
 
     @Test fun longNamesKeepTheirExtension() {

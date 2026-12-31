@@ -497,7 +497,8 @@ class SftpSession(
     /** Paths being fetched or refreshed for opening (a double-click doesn't fetch twice). */
     private val opening = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private var watch: java.util.concurrent.ScheduledFuture<*>? = null
-    @Volatile private var warned = false
+    /** Opened files already named in an unsent-save notice (each is named once; a save made after the end is named too). */
+    private val warnedFor = java.util.concurrent.ConcurrentHashMap.newKeySet<OpenedFile>()
 
     /** Files open in their programs right now. */
     fun openedFiles(): List<OpenedFile> = opened.toList()
@@ -574,7 +575,12 @@ class SftpSession(
     @Synchronized private fun stopWatch() { watch?.cancel(false); watch = null }
 
     private fun tick() {
-        if (closed || ended) return
+        if (closed) return
+        if (ended) {
+            // nothing can go now; a save made after the session ended is still named (once), not left silently on the PC
+            if (opened.any { it !in warnedFor && it.pending() }) post { warnUnsent() }
+            return
+        }
         for (o in opened) {
             if (o.sending.get()) continue
             val now = OpenInApp.Stamp.of(o.local)
@@ -629,12 +635,11 @@ class SftpSession(
         }
     }
 
-    /** Once per session end: names the opened files whose last save isn't on the server, with Show in folder. UI thread. */
+    /** Names the opened files whose last save isn't on the server (each file once), with Show in folder. UI thread. */
     private fun warnUnsent() {
-        if (warned) return
-        warned = true
-        val left = opened.filter { it.pending() }
+        val left = opened.filter { it !in warnedFor && it.pending() }
         if (left.isEmpty()) return
+        warnedFor.addAll(left)
         val first = left.first().local
         val msg = if (left.size == 1) tr("sftp.open_app.unsent_one", left.first().name) else tr("sftp.open_app.unsent_many", left.size)
         noticeAction(msg, tr("sftp.show_in_folder")) { com.lulabs.consolu.desktop.platform.Platform.showInFolder(first) }
@@ -691,6 +696,21 @@ class SftpSession(
     companion object {
         /** A base no file ever has: the next look at a carried file counts as a save to send. */
         internal val NOT_SENT = OpenInApp.Stamp(-1, -1)
+
+        /**
+         * 1.14.0: files a disconnected tab was holding for its next session, now that the tab goes away without one: saves
+         * that never reached the server are named (their copies stay, with Show in folder); clean copies are removed.
+         * Returns the files named. UI thread.
+         */
+        fun dropCarried(files: List<OpenedFile>, noticeAction: (message: String, label: String, action: () -> Unit) -> Unit): List<OpenedFile> {
+            val left = files.filter { it.pending() }
+            for (o in files) if (o !in left) try { o.local.parentFile?.deleteRecursively() } catch (_: Exception) { }
+            if (left.isEmpty()) return left
+            val first = left.first().local
+            val msg = if (left.size == 1) tr("sftp.open_app.unsent_one", left.first().name) else tr("sftp.open_app.unsent_many", left.size)
+            noticeAction(msg, tr("sftp.show_in_folder")) { com.lulabs.consolu.desktop.platform.Platform.showInFolder(first) }
+            return left
+        }
 
         /** [start] or, when it no longer exists, its nearest parent that lists (up to "/"). Other errors are thrown. */
         internal fun <T> nearestListable(start: String, list: (String) -> T): Pair<String, T> {

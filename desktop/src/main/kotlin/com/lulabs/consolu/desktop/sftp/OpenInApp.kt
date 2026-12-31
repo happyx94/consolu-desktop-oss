@@ -39,6 +39,8 @@ object OpenInApp {
         "ade", "adp",
         // disk images Windows mounts as a drive (whatever is inside then runs from there)
         "iso", "img", "vhd", "vhdx",
+        // installers and code Windows loads (update packages, cabinets, libraries, drivers, old help files)
+        "msu", "cab", "dll", "ocx", "sys", "drv", "hlp",
     )
 
     /** True for a name that would run when opened (checked on the name as it'd be saved on Windows). */

@@ -1325,7 +1325,11 @@ class SessionEngine(
         val s = tab.sftp
         if (carry && s != null) tab.openCarry = tab.openCarry + s.handOff()
         s?.close(); tab.sftp = null
-        if (!carry) tab.openCarry = emptyList()
+        if (!carry) {
+            // the tab goes for good: a save made in an app while it was disconnected is named, not dropped silently
+            if (tab.openCarry.isNotEmpty()) SftpSession.dropCarried(tab.openCarry) { m, label, action -> shell.notifyAction(m, label, action) }
+            tab.openCarry = emptyList()
+        }
     }
 
     /** Closes [tab]'s Files panel and its SFTP channel (the soak check opens / closes Files this way). */
