@@ -17,6 +17,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 class SshTtyConnector(
     private val transport: TerminalTransport,
     private val name: String,
+    /** 1.3.0: text a remote program copied with OSC 52 ([Osc52Filter]); null = such sequences are still taken out, nothing copied. */
+    onRemoteCopy: ((String) -> Unit)? = null,
     /** Called once when the channel ends (exit status, drop, or our close). */
     private val onExit: (TerminalExit) -> Unit = {},
 ) : TtyConnector {
@@ -27,6 +29,10 @@ class SshTtyConnector(
     @Volatile var exit: TerminalExit? = null
         private set
     @Volatile private var lastSize: Pair<Int, Int>? = null
+    private val osc52 = Osc52Filter { text -> onRemoteCopy?.invoke(text) }
+    /** Filtered output not yet handed to the emulator (a read can return less than one filtered chunk). */
+    private var pending = ""
+    private val raw = CharArray(8192)
 
     init {
         transport.setClosedListener { e ->
@@ -38,9 +44,17 @@ class SshTtyConnector(
     }
 
     override fun read(buf: CharArray, offset: Int, length: Int): Int {
-        val n = try { reader.read(buf, offset, length) } catch (e: java.io.IOException) { if (closed.get()) -1 else throw e }
-        if (n < 0) { closed.set(true); ended.countDown() }
-        return n
+        if (length <= 0) return 0
+        while (pending.isEmpty()) {
+            val n = try { reader.read(raw, 0, minOf(raw.size, maxOf(length, 1024))) } catch (e: java.io.IOException) { if (closed.get()) -1 else throw e }
+            if (n < 0) { closed.set(true); ended.countDown(); return n }
+            // OSC 52 copies come out here; a sequence still arriving is held back (it draws nothing until it's complete)
+            pending = osc52.filter(raw, 0, n)
+        }
+        val k = minOf(length, pending.length)
+        pending.toCharArray(buf, offset, 0, k)
+        pending = pending.substring(k)
+        return k
     }
 
     override fun write(bytes: ByteArray) {
@@ -61,7 +75,7 @@ class SshTtyConnector(
 
     override fun waitFor(): Int { ended.await(); return exit?.exitStatus ?: -1 }
 
-    override fun ready(): Boolean = try { reader.ready() } catch (_: Exception) { false }
+    override fun ready(): Boolean = pending.isNotEmpty() || try { reader.ready() } catch (_: Exception) { false }
 
     override fun getName(): String = name
 

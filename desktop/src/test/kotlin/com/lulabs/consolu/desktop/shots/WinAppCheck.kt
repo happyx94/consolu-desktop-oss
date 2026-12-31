@@ -77,6 +77,12 @@ import javax.swing.SwingUtilities
  *  - Save output writes the pane's text; Reopen closed tab (palette) brings a closed split tab back, both panes;
  *  - What's new shows once after an upgrade and not again on the next start (version read back from disk);
  *  - What's new and the paste card in Traditional Chinese, inside the window.
+ * 1.3.0 adds:
+ *  - OSC 52: a remote program's copy (sent in two pieces) lands on the clipboard, never shows in the terminal, and
+ *    nothing is copied once Settings turns it off;
+ *  - Ctrl+V of files copied in Explorer uploads them over SFTP (nothing typed into the shell);
+ *  - the show / hide key (Ctrl+Alt+`) brings a minimised window back and sends it down again (reported as NOTE lines
+ *    while it settles in; they don't fail the build).
  * Screenshots go to the folder in args[0]. Prints `CHECK PASS|FAIL …`; exit 2 on any FAIL.
  */
 private val wr = ArrayList<String>()
@@ -113,6 +119,11 @@ private class LineShell : Command, Runnable {
                         when {
                             cmd == "exit" -> { exit?.onExit(0); return }
                             cmd == "clear" -> w("\u001b[H\u001b[2J")
+                            // 1.3.0: an OSC 52 copy, written in two pieces (the terminal must put them back together)
+                            cmd.startsWith("osc52 ") -> {
+                                val b = java.util.Base64.getEncoder().encodeToString(cmd.removePrefix("osc52 ").toByteArray(Charsets.UTF_8))
+                                w("\u001b]52;c;" + b.take(5)); Thread.sleep(80); w(b.drop(5) + "\u0007copied\r\n")
+                            }
                             cmd.startsWith("echo ") -> w(cmd.removePrefix("echo ") + "\r\n")
                             cmd.isEmpty() -> {}
                             else -> w("$cmd: done\r\n")
@@ -135,6 +146,9 @@ private fun server(dir: File, name: String): SshServer = SshServer.setUpDefaultS
     publickeyAuthenticator = org.apache.sshd.server.auth.pubkey.PublickeyAuthenticator { _, _, _ -> if (slowAuth) Thread.sleep(4000); true }
     forwardingFilter = AcceptAllForwardingFilter.INSTANCE
     shellFactory = ShellFactory { LineShell() }
+    // 1.3.0: SFTP into a folder of the check's own (uploads from Ctrl+V of copied files land here)
+    subsystemFactories = listOf(org.apache.sshd.sftp.server.SftpSubsystemFactory())
+    fileSystemFactory = org.apache.sshd.common.file.virtualfs.VirtualFileSystemFactory(File(dir, "sftp-root").apply { mkdirs() }.toPath())
     addSessionListener(object : org.apache.sshd.common.session.SessionListener {
         override fun sessionCreated(session: org.apache.sshd.common.session.Session) { sessionsOpened.incrementAndGet() }
     })
@@ -215,6 +229,14 @@ private fun waitUntil(ms: Long, cond: () -> Boolean): Boolean {
     val end = System.currentTimeMillis() + ms
     while (System.currentTimeMillis() < end) { if (cond()) return true; Thread.sleep(100) }
     return cond()
+}
+/** A result that is reported but doesn't fail the run (a new check settling in on the runner). */
+private fun note(name: String, ok: Boolean) = synchronized(wr) { wr.add("NOTE ${if (ok) "PASS" else "MISS"} $name"); println(wr.last()) }
+private fun clip(): String? { var s: String? = null; sw { s = try { java.awt.Toolkit.getDefaultToolkit().systemClipboard.getData(java.awt.datatransfer.DataFlavor.stringFlavor) as? String } catch (_: Throwable) { null } }; return s }
+private class FileListSelection(val files: List<File>) : java.awt.datatransfer.Transferable {
+    override fun getTransferDataFlavors() = arrayOf(java.awt.datatransfer.DataFlavor.javaFileListFlavor)
+    override fun isDataFlavorSupported(f: java.awt.datatransfer.DataFlavor) = f == java.awt.datatransfer.DataFlavor.javaFileListFlavor
+    override fun getTransferData(f: java.awt.datatransfer.DataFlavor): Any = files
 }
 private fun ck(name: String, ok: Boolean) = synchronized(wr) {
     wr.add("CHECK ${if (ok) "PASS" else "FAIL"} $name"); println(wr.last())
@@ -768,6 +790,65 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     chord(KeyEvent.VK_ESCAPE)
     ck("[zh] Esc: nothing pasted", waitUntil(2_000) { app.modals.isEmpty() } && lines(zt, "z1") == 0)
     sw { app.setLanguage("en"); engine.closeTabs(engine.tabObjects.map { it.id }) }
+    waitUntil(5_000) { engine.tabObjects.isEmpty() }
+
+    // ================================================================ 19. OSC 52: a remote copy lands on this PC's clipboard (and can be turned off)
+    sw { app.connect(lab); app.nav = Nav.SESSIONS }
+    val oc = engine.tabObjects.firstOrNull { it.host.id == lab.id }
+    ck("osc52: tab connects", waitUntil(40_000) { live(oc) })
+    content(w).let { c -> move(java.awt.Point(c.x + c.width * 2 / 3, c.y + c.height / 2)) }
+    press(InputEvent.BUTTON1_DOWN_MASK)
+    sw { oc!!.terminal!!.focus() }; Thread.sleep(500)
+    setClip("before")
+    typeKeys("osc52 remote-copy-one\n")
+    ck("osc52: the remote copy is on the clipboard (got ${clip()})", waitUntil(5_000) { clip() == "remote-copy-one" })
+    val b64one = java.util.Base64.getEncoder().encodeToString("remote-copy-one".toByteArray())
+    ck("osc52: the sequence never shows in the terminal", waitUntil(3_000) { lines(oc, "copied") == 1 } && !screenOf(oc).contains("]52") && !screenOf(oc).contains(b64one.drop(5)))
+    shot(w, File(out, "17-osc52.png"), 300)
+    sw { com.lulabs.consolu.desktop.term.TerminalPrefs.get().update { it.copy(remoteClipboard = false) } }
+    setClip("kept")
+    sw { oc!!.terminal!!.focus() }; Thread.sleep(300)
+    typeKeys("osc52 remote-copy-two\n")
+    ck("osc52 off: the clipboard is left alone (got ${clip()})", waitUntil(4_000) { lines(oc, "copied") == 2 } && clip() == "kept")
+    sw { com.lulabs.consolu.desktop.term.TerminalPrefs.get().update { it.copy(remoteClipboard = true) } }
+
+    // ================================================================ 20. Ctrl+V of files copied in Explorer uploads them
+    val up = File(dir, "paste-up.txt").apply { writeText("pasted upload\n") }
+    sw { java.awt.Toolkit.getDefaultToolkit().systemClipboard.setContents(FileListSelection(listOf(up)), null) }; Thread.sleep(300)
+    sw { oc!!.terminal!!.focus() }; Thread.sleep(300)
+    chord(KeyEvent.VK_CONTROL, KeyEvent.VK_V)
+    ck("paste files: the Files panel opens for the upload", waitUntil(5_000) { oc?.panel?.name == "FILES" })
+    val landed = File(File(dir, "sftp-root"), "paste-up.txt")
+    ck("paste files: the file is uploaded", waitUntil(20_000) { landed.isFile && landed.readText() == "pasted upload\n" })
+    ck("paste files: nothing typed into the shell", !screenOf(oc).contains("paste-up"))
+    shot(w, File(out, "18-paste-files.png"), 500)
+    sw { engine.closeFiles(oc!!) }
+    setClip("")
+
+    // ================================================================ 21. the show / hide key (Windows; NOTE lines while it settles in)
+    if (System.getProperty("os.name").lowercase().contains("win")) {
+        val gk = com.lulabs.consolu.desktop.platform.GlobalHotkey
+        val f = w as java.awt.Frame
+        sw { app.updatePrefs { it.copy(summonKey = gk.CTRL_ALT) } }
+        val on = waitUntil(4_000) { gk.status == com.lulabs.consolu.desktop.platform.GlobalHotkey.Status.ON }
+        note("show/hide key registers (${gk.status})", on)
+        if (on) {
+            sw { f.extendedState = java.awt.Frame.ICONIFIED }
+            waitUntil(3_000) { f.extendedState and java.awt.Frame.ICONIFIED != 0 }
+            Thread.sleep(800)
+            chord(KeyEvent.VK_CONTROL, KeyEvent.VK_ALT, KeyEvent.VK_BACK_QUOTE)
+            note("Ctrl+Alt+` brings the minimised window back to the front", waitUntil(4_000) { f.extendedState and java.awt.Frame.ICONIFIED == 0 && f.isActive })
+            Thread.sleep(800)
+            chord(KeyEvent.VK_CONTROL, KeyEvent.VK_ALT, KeyEvent.VK_BACK_QUOTE)
+            note("pressed again, it minimises", waitUntil(4_000) { f.extendedState and java.awt.Frame.ICONIFIED != 0 })
+            note("key presses seen: ${gk.presses}", gk.presses >= 2)
+        }
+        sw { app.updatePrefs { it.copy(summonKey = gk.OFF) } }
+        note("show/hide key released", waitUntil(4_000) { gk.status == com.lulabs.consolu.desktop.platform.GlobalHotkey.Status.OFF })
+        sw { f.extendedState = java.awt.Frame.NORMAL }; Thread.sleep(600)
+        sw { com.lulabs.consolu.desktop.platform.Foreground.bring(f) }
+    }
+    sw { engine.closeTabs(engine.tabObjects.map { it.id }) }
 }
 
 private fun <T> sw2(block: () -> T): T { var r: T? = null; SwingUtilities.invokeAndWait { r = block() }; @Suppress("UNCHECKED_CAST") return r as T }

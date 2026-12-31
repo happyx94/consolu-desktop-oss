@@ -1,3 +1,49 @@
+# Consolu for Windows 1.3.0
+
+Copy from the server straight to Windows, paste files to upload them, and a key that brings Consolu up from anywhere.
+
+## New
+
+- **Copy from tmux and Vim straight to Windows.** Programs on the server that copy with OSC 52 (tmux with `set-clipboard on`, Neovim, Vim's osc52 plugins and many command-line tools) now put the text on your PC's clipboard, even through tmux and jump hosts. A remote program can only write to the clipboard, never read it. Turn it off in **Settings → Terminal → Let remote programs copy to this PC's clipboard**.
+- **Paste files to upload them.** Copy files in File Explorer, click into a terminal and press **Ctrl+V**: they upload to the tab's Files folder, exactly like dragging them onto the terminal (same progress and Replace-or-skip card). Nothing is typed into the shell.
+- **A key to show or hide Consolu from any app.** In **Settings → Keyboard**, pick **Win+`** or **Ctrl+Alt+`** (the key left of 1, whatever your keyboard layout). Press it in any app to bring Consolu to the front; press it again to send it back. It's off until you pick one, and Settings tells you if another app (such as Windows Terminal's quake mode) already uses that key.
+
+## Tested on every build
+
+On top of the 1.2.0 checks, each Windows build now also goes through:
+
+- an OSC 52 copy sent in two pieces landing on the clipboard, never showing in the terminal, and nothing copied once the setting is off
+- Ctrl+V of a file copied in Explorer uploading it over SFTP
+- the show / hide key restoring a minimised window and minimising it again (reported while it settles in)
+
+## Known issues
+
+- The installer is not code-signed yet, so Windows SmartScreen may warn on first install. Choose **More info → Run anyway** to continue.
+
+# Consolu for Windows 1.3.0（繁體中文）
+
+從伺服器直接複製到 Windows、貼上檔案就能上傳，還有一個在任何地方都能叫出 Consolu 的按鍵。
+
+## 新功能
+
+- **從 tmux 和 Vim 直接複製到 Windows。** 伺服器上用 OSC 52 複製的程式（開啟 `set-clipboard on` 的 tmux、Neovim、Vim 的 osc52 外掛和許多命令列工具）現在會把文字放到你電腦的剪貼簿，經過 tmux 或跳板主機也一樣。遠端程式只能寫入剪貼簿，永遠無法讀取。可以在「設定 → 終端機 → 允許遠端程式複製到這台電腦的剪貼簿」關閉。
+- **貼上檔案就能上傳。** 在檔案總管複製檔案，點一下終端機再按 **Ctrl+V**，檔案就會上傳到這個分頁的檔案資料夾，和拖曳到終端機完全一樣（同樣的進度和「取代或略過」卡片）。不會在 shell 裡輸入任何文字。
+- **在任何程式裡一鍵顯示或隱藏 Consolu。** 在「設定 → 鍵盤」選擇 **Win+`** 或 **Ctrl+Alt+`**（數字 1 左邊的鍵，不論鍵盤配置）。在任何程式裡按下就會叫出 Consolu，再按一次就收起來。選擇前預設關閉；如果其他程式（例如 Windows Terminal 的 quake 模式）已經使用這個按鍵，設定裡會提示。
+
+## 每次建置都會測試
+
+除了 1.2.0 的檢查，每次 Windows 建置還會檢查：
+
+- 分成兩段送出的 OSC 52 複製內容會進到剪貼簿、不會出現在終端機裡，關閉設定後不會複製
+- 在檔案總管複製檔案後按 Ctrl+V，會透過 SFTP 上傳
+- 顯示／隱藏按鍵能還原最小化的視窗，再按一次會最小化（先以回報方式觀察）
+
+## 已知問題
+
+- 安裝程式尚未進行程式碼簽署，第一次安裝時 Windows SmartScreen 可能會顯示警告。請選擇「其他資訊 → 仍要執行」繼續。
+
+---
+
 # Consolu for Windows 1.2.0
 
 Small things that save time every day, and split shortcuts that work on more keyboards.

@@ -41,6 +41,8 @@ class TerminalPrefs private constructor(internal val file: File?) {
         val cursorStyle: String = CURSOR_BLOCK,
         /** 0.1.19: the cursor blinks (programs can still ask for a steady / blinking cursor; a reset comes back here). */
         val cursorBlink: Boolean = true,
+        /** 1.3.0: remote programs may put text on this PC's clipboard with OSC 52 (never read it). */
+        val remoteClipboard: Boolean = true,
     )
 
     var values by mutableStateOf(load())
@@ -85,6 +87,7 @@ class TerminalPrefs private constructor(internal val file: File?) {
                 notifyBell = p.getProperty("notifyBell")?.toBoolean() ?: d.notifyBell,
                 cursorStyle = p.getProperty("cursorStyle")?.takeIf { it in CURSORS } ?: d.cursorStyle,
                 cursorBlink = p.getProperty("cursorBlink")?.toBoolean() ?: d.cursorBlink,
+                remoteClipboard = p.getProperty("remoteClipboard")?.toBoolean() ?: d.remoteClipboard,
             )
         } catch (_: Exception) { Values() }
     }
@@ -99,6 +102,7 @@ class TerminalPrefs private constructor(internal val file: File?) {
             p["ctrlDigitTabs"] = v.ctrlDigitTabs.toString(); p["warnMultiLinePaste"] = v.warnMultiLinePaste.toString()
             p["ctrlVSendsLiteral"] = v.ctrlVSendsLiteral.toString(); p["notifyBell"] = v.notifyBell.toString()
             p["cursorStyle"] = v.cursorStyle; p["cursorBlink"] = v.cursorBlink.toString()
+            p["remoteClipboard"] = v.remoteClipboard.toString()
             f.parentFile?.mkdirs()
             // File.renameTo never replaces an existing file on Windows: write through AtomicFiles like the other stores
             val text = java.io.StringWriter().also { p.store(it, "Consolu terminal") }.toString()

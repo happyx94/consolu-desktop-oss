@@ -28,6 +28,8 @@ data class DesktopPrefs(
     val findOnNetwork: Boolean = true,
     /** 1.0.0: the version "What's new" was last shown (or skipped, on a fresh install) for; "" = never. */
     val lastSeenVersion: String = "",
+    /** 1.3.0: the show / hide key from any app ([GlobalHotkey]: "off" | "win" | "ctrlalt"). */
+    val summonKey: String = "off",
 ) {
     data class WindowBounds(val x: Int, val y: Int, val width: Int, val height: Int, val maximized: Boolean)
     data class LastResult(val ok: Boolean, val atMs: Long)
@@ -84,6 +86,7 @@ class DesktopPrefsStore(dir: File) {
                 collapsedGroups = o.list("collapsed_groups").filterIsInstance<String>().toSet(),
                 findOnNetwork = o.bool("find_on_network", true),
                 lastSeenVersion = o.str("last_seen_version", ""),
+                summonKey = GlobalHotkey.normalize(o.str("summon_key", GlobalHotkey.OFF)),
             )
         } catch (_: Exception) {
             DesktopPrefs()
@@ -103,5 +106,6 @@ class DesktopPrefsStore(dir: File) {
         "collapsed_groups" to p.collapsedGroups.sorted(),
         "find_on_network" to p.findOnNetwork,
         "last_seen_version" to p.lastSeenVersion,
+        "summon_key" to p.summonKey,
     )
 }

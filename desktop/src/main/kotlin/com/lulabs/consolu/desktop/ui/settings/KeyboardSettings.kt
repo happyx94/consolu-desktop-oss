@@ -98,6 +98,24 @@ internal fun KeyboardSettings(app: AppState) {
     if (layoutNotes.isNotEmpty()) {
         Column(Modifier.fillMaxWidth().probe("keys-layout-note")) { for (n in layoutNotes) MutedText(n) }
     }
+    // 1.3.0: a key that shows / hides Consolu from any app (Windows; off by default)
+    if (com.lulabs.consolu.desktop.platform.Platform.isWindows || System.getProperty("consolu.uiprobe") == "1") {
+        val gk = com.lulabs.consolu.desktop.platform.GlobalHotkey
+        val cur = gk.normalize(app.desktopPrefs.summonKey)
+        Spacer(Modifier.height(2.dp))
+        Text(tr("kbd.summon.sec"), color = t.muted, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)
+        Row(Modifier.fillMaxWidth().probe("keys-summon-row"), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(tr("kbd.summon"), color = t.text, fontSize = 14.sp)
+                val busy = cur != gk.OFF && gk.status == com.lulabs.consolu.desktop.platform.GlobalHotkey.Status.IN_USE
+                Text(tr(if (busy) "kbd.summon.in_use" else "kbd.summon.d"), color = if (busy) t.access else t.muted, fontSize = 12.5.sp,
+                    modifier = if (busy) Modifier.probe("keys-summon-busy") else Modifier)
+            }
+            Spacer(Modifier.width(12.dp))
+            Segmented(gk.CHOICES.map { it to (if (it == gk.OFF) tr("common.off") else gk.label(it)) }, cur,
+                { v -> app.updatePrefs { it.copy(summonKey = v) } }, Modifier.probe("keys-summon"))
+        }
+    }
     for (g in KeyGroup.values()) {
         val rows = Keymap.META.filter { it.value.group == g }
         if (rows.isEmpty()) continue

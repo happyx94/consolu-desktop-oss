@@ -280,6 +280,14 @@ fun ApplicationScope.ConsoluWindow(app: AppState, instance: SingleInstance?, onE
                     }
                 }
             }
+            // 1.3.0: the show / hide key from any app (Settings → Keyboard, off by default)
+            val summonKey = app.desktopPrefs.summonKey
+            LaunchedEffect(summonKey) {
+                com.lulabs.consolu.desktop.platform.GlobalHotkey.apply(summonKey) {
+                    com.lulabs.consolu.desktop.platform.GlobalHotkey.toggle(window, { state.isMinimized }, { m -> state.isMinimized = m })
+                }
+            }
+            androidx.compose.runtime.DisposableEffect(Unit) { onDispose { com.lulabs.consolu.desktop.platform.GlobalHotkey.stop() } }
             // Remember the window as it moves / resizes / maximises (debounced), not only on a clean quit.
             LaunchedEffect(Unit) {
                 snapshotFlow { Triple(state.position, state.size, state.placement) }.drop(1).collectLatest {

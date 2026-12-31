@@ -285,7 +285,7 @@ class SessionEngine(
         }
         delayedShells.remove(sessionId)
         val tab = tabList.firstOrNull { it.sessionId == sessionId } ?: run { transport.close(); return }
-        val c = SshTtyConnector(transport, tab.title) { exit -> notifier.post(Runnable {
+        val c = SshTtyConnector(transport, tab.title, onRemoteCopy = { text -> remoteCopy(text) }) { exit -> notifier.post(Runnable {
             if (tab.connector?.exit !== exit) return@Runnable
             tab.lastExit = exit
             // 0.1.19: the shell of one pane of a split tab ended (exit, Ctrl+D): the pane closes, the others stay
@@ -1110,6 +1110,20 @@ class SessionEngine(
         tab.pendingUpload = dropped
         tab.panel = SidePanel.FILES
         return true
+    }
+
+    /**
+     * 1.3.0: a remote program copied [text] with OSC 52 (tmux, Neovim …): it goes on this PC's clipboard unless Settings
+     * → Terminal turned that off. Windows can refuse the clipboard for a moment while another app holds it: try again.
+     */
+    private fun remoteCopy(text: String) {
+        if (!TerminalPrefs.get().values.remoteClipboard) return
+        fun put(triesLeft: Int) {
+            try { java.awt.Toolkit.getDefaultToolkit().systemClipboard.setContents(java.awt.datatransfer.StringSelection(text), null) }
+            catch (_: IllegalStateException) { if (triesLeft > 0) javax.swing.Timer(150) { put(triesLeft - 1) }.apply { isRepeats = false; start() } }
+            catch (_: Throwable) { }
+        }
+        javax.swing.SwingUtilities.invokeLater { put(3) }
     }
 
     /** Opens a remote file of [tab]'s host in an editor window. */

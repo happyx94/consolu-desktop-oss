@@ -8,7 +8,7 @@ plugins {
 
 kotlin { jvmToolchain(17) }
 
-val appVersion = "1.2.0"
+val appVersion = "1.3.0"
 
 dependencies {
     implementation(project(":shared"))
@@ -23,6 +23,8 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     // winAppCheck only: two small SSH servers in the test process (a jump host and a target)
     testImplementation("org.apache.sshd:sshd-core:2.15.0")
+    // 1.3.0: SFTP on those servers (Ctrl+V of copied files uploads)
+    testImplementation("org.apache.sshd:sshd-sftp:2.15.0")
 }
 
 tasks.test {

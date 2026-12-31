@@ -687,13 +687,28 @@ class TerminalView(openUrlRaw: (String) -> Unit) {
          */
         override fun pasteChecked() {
             val text = try { java.awt.Toolkit.getDefaultToolkit().systemClipboard.getData(java.awt.datatransfer.DataFlavor.stringFlavor) as? String } catch (_: Throwable) { null }
-            if (text.isNullOrEmpty()) return
+            if (text.isNullOrEmpty()) { pasteFiles(); return }
             val ask = confirmPaste
             val n = PasteGuard.lineCount(text)
             val elsewhere = try { pasteAlsoElsewhere?.invoke() == true } catch (_: Throwable) { false }
             fun go(t: String) { sendPaste(t); try { onPasteText?.invoke(t) } catch (_: Throwable) { } }
             if (ask != null && PasteGuard.shouldAsk(n, bracketed && !elsewhere, prefs.values.warnMultiLinePaste)) ask(PasteRequest(text, n)) { one -> go(if (one) PasteText.oneLine(text) else text) }
             else go(text)
+        }
+
+        /**
+         * 1.3.0: files copied in Explorer (no text on the clipboard): Ctrl+V uploads them like a drop onto the terminal
+         * (this tab's Files folder, the same queue and Replace-or-skip card). Nothing is typed into the shell.
+         */
+        private fun pasteFiles() {
+            val up = this@TerminalView.onDropFiles ?: return
+            val files = try {
+                val cb = java.awt.Toolkit.getDefaultToolkit().systemClipboard
+                if (cb.isDataFlavorAvailable(java.awt.datatransfer.DataFlavor.javaFileListFlavor))
+                    (cb.getData(java.awt.datatransfer.DataFlavor.javaFileListFlavor) as? List<*>)?.filterIsInstance<java.io.File>()
+                else null
+            } catch (_: Throwable) { null }
+            if (!files.isNullOrEmpty()) try { up(files) } catch (_: Throwable) { }
         }
 
         fun sendPaste(text: String) {
