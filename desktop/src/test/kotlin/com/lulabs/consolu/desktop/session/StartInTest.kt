@@ -53,8 +53,8 @@ class StartInTest {
         val p = StartIn.pending("/srv/app-1", null, tmux = false, sameFolder = true, now = 0)!!
         val w = StartIn.onReport(p, "/home/ci", 100).next!!
         assertEquals(StartIn.Step(" cd '/srv/app-1'\r", null, "/srv/app-1"), StartIn.onTick(w, 400, 150))
-        // at the cap too
-        assertEquals("/srv/app-1", StartIn.onTick(w, 100 + StartIn.PROMPT_CAP_MS, 100 + StartIn.PROMPT_CAP_MS - 5).cdDir)
+        // at the cap the shell may still be printing: the cd goes, but nothing will be cleared
+        assertNull(StartIn.onTick(w, 100 + StartIn.PROMPT_CAP_MS, 100 + StartIn.PROMPT_CAP_MS - 5).cdDir)
         // Run on connect alone names no folder
         assertNull(StartIn.onTick(StartIn.pending(null, "htop", tmux = false, sameFolder = true, now = 0)!!, 700, 300).cdDir)
         assertEquals(false, StartIn.onTick(w, 400, 150).type.contains("printf"))

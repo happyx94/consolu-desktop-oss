@@ -350,7 +350,7 @@ class SessionEngine(
         if (step.next == null) tab.typingFor = null
         if (step.type.isNotEmpty() && c != null && tab.connector === c) {
             // 1.6.0: once the shell reports that folder, its old prompt and the cd line leave the screen (PromptMarks)
-            step.cdDir?.let { d -> tab.terminal?.marks?.armTidy(d) }
+            step.cdDir?.let { d -> StartIn.cdLine(d)?.let { line -> tab.terminal?.marks?.armTidy(d, line) } }
             try { c.write(step.type) } catch (_: Exception) { }
         }
     }

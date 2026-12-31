@@ -63,14 +63,17 @@ class PromptMarksTest {
         override fun close() { open = false }
     }
 
-    private class Term(cols: Int, rows: Int, src: TtyConnector) {
+    /** JediTerm's emulator wired the way TerminalView wires it (clearing done on the terminal under the buffer lock). */
+    private class Term(cols: Int, rows: Int, val src: TtyConnector, history: Int = 500) {
         val style = StyleState()
-        val buf = TerminalTextBuffer(cols, rows, style, 500)
+        val buf = TerminalTextBuffer(cols, rows, style, history)
         val term = JediTerminal(NullDisplay(), buf, style)
         val marks = PromptMarks()
         @Volatile var drained = 0L
         init {
-            val watch = MarkWatch(src, marks, { MarkWatch.spot(buf, term.cursorX, term.cursorY) }) { r -> buf.getLine(r) }
+            val watch = MarkWatch(src, marks, { MarkWatch.spot(buf, term.cursorX, term.cursorY) }, { r -> buf.getLine(r) },
+                atomically = { f -> buf.lock(); try { f() } finally { buf.unlock() } },
+                clearUp = { n -> term.cursorUp(n); term.carriageReturn(); term.eraseInDisplay(0) })
             val emu = JediEmulator(TtyBasedArrayDataStream(watch), term)
             Thread({ try { while (emu.hasNext()) { emu.next(); drained = System.nanoTime() } } catch (_: Throwable) { } }, "emu").apply { isDaemon = true }.start()
         }
@@ -78,7 +81,16 @@ class PromptMarksTest {
         fun all(): List<String> { buf.lock(); try { return (-buf.historyLinesCount until buf.height).map { buf.getLine(it).text.trimEnd() } } finally { buf.unlock() } }
         fun lastOutput(): String? { val (a, z) = marks.lastOutput() ?: return null; buf.lock(); try { return PromptMarks.textBetween(a, z, -buf.historyLinesCount, buf.height) { buf.getLine(it) } } finally { buf.unlock() } }
         fun promptRows(): List<Int> { buf.lock(); try { return PromptMarks.rowsOf(marks.promptLines(), -buf.historyLinesCount, buf.height) { buf.getLine(it) } } finally { buf.unlock() } }
-        fun settle(ms: Long = 300) { Thread.sleep(ms) }
+        fun resize(w: Int, h: Int) = PromptMarks.resizing(marks, buf, { term.cursorY - 1 }) { term.resize(TermSize(w, h), com.jediterm.terminal.RequestOrigin.User) }
+        /** Until everything sent so far has been drawn: nothing left to read and the emulator quiet for 150 ms (5 s at most). */
+        fun settle() {
+            val end = System.currentTimeMillis() + 5_000
+            Thread.sleep(60)
+            while (System.currentTimeMillis() < end) {
+                if (!src.ready() && System.nanoTime() - drained > 150_000_000L) return
+                Thread.sleep(25)
+            }
+        }
     }
 
     private fun waitFor(ms: Long, cond: () -> Boolean): Boolean {
@@ -139,6 +151,58 @@ class PromptMarksTest {
         f.close()
     }
 
+    /** direnv, nvm or a chpwd hook printing on cd: that message must stay (no command marks: the text check). */
+    @Test fun whatTheCdPrintsStays() {
+        val f = Feed(); val t = Term(80, 12, f)
+        f.q.put("keep-me\r\n" + osc7("/home/ci") + "[/home/ci]\r\n\$ "); t.settle()
+        t.marks.armTidy("/srv")
+        f.q.put(" cd '/srv'\r\ndirenv: error /srv/.envrc is blocked\r\n" + osc7("/srv") + "[/srv]\r\n\$ "); t.settle()
+        val s = t.screen()
+        assertTrue(s.toString(), s.any { "direnv: error" in it } && s.any { "cd '/srv'" in it })
+        f.close()
+    }
+
+    /** The same with a shell that marks commands: output between C and D keeps everything, none clears. */
+    @Test fun markedOutputOfTheCdStays() {
+        val f = Feed(); val t = Term(80, 12, f)
+        f.q.put("keep-me\r\n" + osc7("/home/ci") + "[/home/ci]\r\n\$ "); t.settle()
+        t.marks.armTidy("/srv")
+        f.q.put(" cd '/srv'\r\n$esc]133;C\u0007a b c\r\n$esc]133;D;0\u0007" + osc7("/srv") + "[/srv]\r\n\$ "); t.settle()
+        assertTrue(t.screen().toString(), t.screen().any { it == "a b c" } && t.screen().any { "[/home/ci]" in it })
+        t.marks.armTidy("/opt")
+        f.q.put(" cd '/opt'\r\n$esc]133;C\u0007$esc]133;D;0\u0007" + osc7("/opt") + "[/opt]\r\n\$ "); t.settle()
+        val s = t.screen()
+        assertTrue(s.toString(), s.any { it == "a b c" } && s.none { "cd '/opt'" in it } && s.count { it == "[/opt]" } == 1)
+        // the cd's empty output didn't replace the last real one
+        assertEquals("a b c", t.lastOutput())
+        f.close()
+    }
+
+    /** A prompt start (133 A) sent before the report is in the cleared rows: it isn't kept as a prompt. */
+    @Test fun clearedPromptMarksAreDropped() {
+        val f = Feed(); val t = Term(80, 12, f)
+        val a = "$esc]133;A\u0007"
+        f.q.put("keep-me\r\n" + a + osc7("/home/ci") + "\$ "); t.settle()
+        val before = t.promptRows().size
+        t.marks.armTidy("/srv")
+        f.q.put(" cd '/srv'\r\n" + a + osc7("/srv") + "\$ "); t.settle()
+        assertTrue(t.screen().none { "cd '" in it })
+        val rows = t.promptRows()
+        assertEquals(before, rows.size)
+        assertEquals("\$", t.all()[rows.last() + t.buf.historyLinesCount])
+        f.close()
+    }
+
+    /** A new connection in the same terminal: an output start from the old one doesn't pair with the new one's end. */
+    @Test fun aNewSessionForgetsHalfMarks() {
+        val f = Feed(); val t = Term(80, 12, f)
+        f.q.put(osc7("/srv") + "\$ ls\r\n$esc]133;C\u0007half"); t.settle()
+        t.marks.newSession()
+        f.q.put("\r\n--- reconnected ---\r\n$esc]133;D;0\u0007" + osc7("/srv") + "\$ "); t.settle()
+        assertNull(t.lastOutput())
+        f.close()
+    }
+
     @Test fun aPromptNotAtTheLeftEdgeIsNotTidied() {
         val f = Feed(); val t = Term(80, 12, f)
         f.q.put("keep-me" + osc7("/home/ci") + "\$ "); t.settle()      // no line break before the report
@@ -194,7 +258,7 @@ class PromptMarksTest {
         cmd("long", "z".repeat(50) + "\r\nend\r\n")
         t.settle()
         for ((w, h) in listOf(30 to 8, 25 to 6, 60 to 10)) {
-            PromptMarks.resizing(t.marks, t.buf) { t.term.resize(TermSize(w, h), com.jediterm.terminal.RequestOrigin.User) }
+            t.resize(w, h)
             val all = t.all()
             val rows = t.promptRows()
             assertEquals("$w columns: $all", 14, rows.size)
@@ -204,6 +268,23 @@ class PromptMarksTest {
         cmd("again", "fresh\r\n"); t.settle()
         assertEquals("fresh", t.lastOutput())
         assertEquals(15, t.promptRows().size)
+        f.close()
+    }
+
+    /** A full scrollback drops its oldest lines while rewrapping: what's still found is the right text. */
+    @Test fun resizeWithAFullScrollback() {
+        val f = Feed(); val t = Term(40, 6, f, history = 20)
+        fun cmd(c: String, out: String) = f.q.put("$c\r\n$esc]133;C\u0007$out$esc]133;D;0\u0007" + osc7("/srv") + "\$ ")
+        f.q.put(osc7("/srv") + "\$ ")
+        for (i in 1..12) cmd("n$i", "o$i " + "w".repeat(35) + "\r\n")   // 39 chars: one row at 40, two at 20
+        cmd("last", "x".repeat(30) + "\r\n")
+        t.settle()
+        t.resize(20, 6)
+        val all = t.all()
+        val rows = t.promptRows()
+        assertTrue(rows.toString(), rows.isNotEmpty())
+        for (r in rows) assertTrue("$r $all", all[r + t.buf.historyLinesCount].startsWith("\$"))
+        assertEquals("x".repeat(30), t.lastOutput())
         f.close()
     }
 

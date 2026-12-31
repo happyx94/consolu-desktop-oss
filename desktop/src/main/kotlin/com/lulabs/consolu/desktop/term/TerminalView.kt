@@ -1035,7 +1035,7 @@ class TerminalView(openUrlRaw: (String) -> Unit) {
         override fun createTerminal(display: com.jediterm.terminal.TerminalDisplay, buffer: TerminalTextBuffer, style: StyleState): com.jediterm.terminal.model.JediTerminal =
             object : com.jediterm.terminal.model.JediTerminal(display, buffer, style) {
                 override fun resize(newTermSize: com.jediterm.core.util.TermSize, origin: com.jediterm.terminal.RequestOrigin) {
-                    PromptMarks.resizing(marks, buffer) { super.resize(newTermSize, origin) }
+                    PromptMarks.resizing(marks, buffer, { cursorY - 1 }) { super.resize(newTermSize, origin) }
                 }
             }
         /**
@@ -1225,9 +1225,13 @@ class TerminalView(openUrlRaw: (String) -> Unit) {
                 // notify sequences (OSC 9 / 777) and command-finished marks (OSC 133) the emulator ignores
                 val watched0 = CursorWatch(LogTap(OscWatch(c, OscScanner { ev -> try { onShellEvent?.invoke(ev) } catch (_: Throwable) { } })) { logSink }, cursorRequests)
                 // 1.6.0: prompts and command output, measured as the emulator draws them (jump, copy output, quiet cd)
-                val watched = MarkWatch(watched0, marks, {
-                    try { MarkWatch.spot(widget.terminalTextBuffer, widget.terminal.cursorX, widget.terminal.cursorY) } catch (_: Throwable) { null }
-                }) { r -> try { widget.terminalTextBuffer.getLine(r) } catch (_: Throwable) { null } }
+                marks.newSession()
+                val tb = widget.terminalTextBuffer
+                val watched = MarkWatch(watched0, marks,
+                    where = { try { MarkWatch.spot(tb, widget.terminal.cursorX, widget.terminal.cursorY) } catch (_: Throwable) { null } },
+                    line = { r -> try { tb.getLine(r) } catch (_: Throwable) { null } },
+                    atomically = { f -> tb.lock(); try { f() } finally { tb.unlock() } },
+                    clearUp = { n -> widget.terminal.let { t -> t.cursorUp(n); t.carriageReturn(); t.eraseInDisplay(0) } })
                 widget.setTtyConnector(if (lead.isEmpty()) watched else ReconnectBreak.Prefixed(watched, lead))
                 widget.start()
                 started = true
@@ -1378,6 +1382,10 @@ class TerminalView(openUrlRaw: (String) -> Unit) {
         b.lock()
         try {
             if (b.isUsingAlternateBuffer) return false
+            // prompts that left the scrollback are forgotten here
+            val present = java.util.IdentityHashMap<com.jediterm.terminal.model.TerminalLine, Boolean>()
+            for (r in -b.historyLinesCount until b.height) present[b.getLine(r)] = true
+            marks.prunePrompts { present.containsKey(it) }
             rows = PromptMarks.rowsOf(marks.promptLines(), -b.historyLinesCount, b.height) { b.getLine(it) }
         } finally { b.unlock() }
         if (rows.isEmpty()) return false
@@ -1385,9 +1393,11 @@ class TerminalView(openUrlRaw: (String) -> Unit) {
         // from the bottom, the newest prompt (the one being typed at) is where we are; after a jump, the prompt we went to
         val refRow = jumpRef?.takeIf { top == jumpTop }?.let { l -> PromptMarks.rowsOf(listOf(l), -b.historyLinesCount, b.height) { b.getLine(it) }.firstOrNull() }
             ?: if (top >= 0) rows.last() else top
-        val target = PromptMarks.jumpTarget(rows, refRow, dir)
-        if (target == null) {
-            if (dir > 0) { model.value = 0; jumpRef = null; jumpTop = Int.MIN_VALUE; return true }
+        // a prompt already on the bottom screen can't be scrolled to the top: from the bottom, Up skips those, and Down
+        // to one of them simply means the bottom
+        val target = PromptMarks.jumpTarget(if (dir < 0 && top >= 0) rows.filter { it < 0 } else rows, refRow, dir)
+        if (target == null || target >= 0) {
+            if (dir > 0) { model.value = 0; jumpRef = null; jumpTop = Int.MIN_VALUE }
             return true
         }
         val v = target.coerceIn(model.minimum, 0)

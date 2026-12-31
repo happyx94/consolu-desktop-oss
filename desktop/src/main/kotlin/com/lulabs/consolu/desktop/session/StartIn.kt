@@ -73,7 +73,8 @@ object StartIn {
             val cd = cdLine(p.dir)
             cd?.let { sb.append(it).append('\r') }
             p.run?.let { sb.append(it).append('\r') }
-            return Step(sb.toString(), null, if (cd != null) p.dir else null)
+            // only a quiet prompt is cleared afterwards: at the cap the shell may still be printing (it stays, as typed)
+            return Step(sb.toString(), null, if (cd != null && quiet) p.dir else null)
         }
         val run = p.run ?: return Step("", null)
         val quiet = lastOutput > 0 && now - lastOutput >= RUN_QUIET_MS
