@@ -473,19 +473,27 @@ private fun PathField(cwd: String, onCancel: () -> Unit, onGo: (String) -> Unit)
     var v by remember(cwd) { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(cwd, androidx.compose.ui.text.TextRange(0, cwd.length))) }
     val fr = remember { androidx.compose.ui.focus.FocusRequester() }
     var had by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { fr.requestFocus() }
-    // 1.10.0: alt-tabbing away keeps the field and what's typed in it; back in the window the cursor is in it again.
-    // Only a click elsewhere in Consolu (focus moves while the window is active) puts the path back.
-    val windowFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
-    LaunchedEffect(windowFocused) { if (windowFocused && had) try { fr.requestFocus() } catch (_: Exception) { } }
-    val winNow by androidx.compose.runtime.rememberUpdatedState(windowFocused)
+    LaunchedEffect(Unit) { PathFieldClicks.install(); fr.requestFocus() }
+    // 1.10.0: alt-tabbing away keeps the field and what's typed in it. Back by alt-tab, the cursor is in it again; back
+    // by a click somewhere else in Consolu, that click wins and the path goes back, the same as any click elsewhere.
+    val info = androidx.compose.ui.platform.LocalWindowInfo.current   // read live: no recomposition needed (minimised)
+    val windowFocused = info.isWindowFocused
     var focusedNow by remember { mutableStateOf(false) }
     var lostAt by remember { mutableStateOf(0) }
+    LaunchedEffect(windowFocused) {
+        if (!windowFocused || !had) return@LaunchedEffect
+        val back = System.currentTimeMillis()
+        kotlinx.coroutines.delay(120)
+        if (focusedNow || !info.isWindowFocused) return@LaunchedEffect
+        // (AWT only sees presses on Consolu's own windows; the click that brought the window back can land a moment
+        // before the focus does, hence the look back)
+        if (PathFieldClicks.pressedSince(back - 400)) onCancel() else try { fr.requestFocus() } catch (_: Exception) { }
+    }
     // the field's focus loss can arrive before the window's: look again a moment later
     LaunchedEffect(lostAt) {
         if (lostAt == 0) return@LaunchedEffect
         kotlinx.coroutines.delay(150)
-        if (winNow && !focusedNow) onCancel()
+        if (info.isWindowFocused && !focusedNow) onCancel()
     }
     if (com.lulabs.consolu.desktop.ui.common.UiProbe.enabled) { val txt = v.text; androidx.compose.runtime.SideEffect { com.lulabs.consolu.desktop.ui.common.UiProbe.texts["files-goto"] = txt } }
     Box(Modifier.fillMaxWidth().height(28.dp).padding(horizontal = 6.dp, vertical = 2.dp)
@@ -737,4 +745,19 @@ internal fun Modifier.fileRowClicks(onSelect: () -> Unit, onOpen: () -> Unit): M
             }
         }
     }
+}
+
+/** 1.10.0: when the mouse was last pressed anywhere in the app, so the path field can tell "back by a click" from alt-tab. */
+internal object PathFieldClicks {
+    @Volatile private var lastPress = 0L
+    private val installed = java.util.concurrent.atomic.AtomicBoolean(false)
+    fun install() {
+        if (!installed.compareAndSet(false, true)) return
+        try {
+            java.awt.Toolkit.getDefaultToolkit().addAWTEventListener({ e ->
+                if (e.id == java.awt.event.MouseEvent.MOUSE_PRESSED) lastPress = System.currentTimeMillis()
+            }, java.awt.AWTEvent.MOUSE_EVENT_MASK)
+        } catch (_: Exception) { }
+    }
+    fun pressedSince(t: Long): Boolean = lastPress >= t
 }

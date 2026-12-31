@@ -1196,9 +1196,9 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     // 1.8.0: an idle pane asks for no scrollbar repaints (and the counter does move when there is something new)
     fun repaints(t: Tab?): Int = sw2 { t!!.terminal!!.tickRepaintsForTest }
     // 1.10.0: the timer repaints only when the marks are out of date; on a busy machine the scrollbar's own repaint (the
-    // output moved it) can paint the new marks first, and the timer then rightly has nothing to do. What counts is that
-    // the new marks are on the scrollbar, by either route.
-    ck("repaints: the new commands' marks reached the scrollbar (timer ${repaints(m1) - beforeFalse}, painted ${ticks.size}/$wantTicks)", repaints(m1) > beforeFalse || gotTicks)
+    // output moved it) can paint the new marks first, and the timer then rightly has nothing to do. The marks being on
+    // the scrollbar is checked above; the timer's own repaint is checked on the way back from full screen below.
+    note("repaints: the timer repainted the scrollbar for the new commands (${repaints(m1) - beforeFalse}; the marks are painted either way, checked above)", repaints(m1) > beforeFalse)
     Thread.sleep(600)
     val idle0 = repaints(m1); Thread.sleep(1_500); val idle1 = repaints(m1)
     ck("idle: no scrollbar repaints while nothing happens (${idle1 - idle0} in 1.5 s)", idle1 - idle0 == 0)
@@ -1496,6 +1496,20 @@ private fun goToFolderCheck(app: AppState, engine: SessionEngine, lab: Host, w: 
     ck("negative control: focus moving inside the window puts the path back", waitUntil(3_000) { !open() })
     Thread.sleep(500)
     ck("negative control: … and goes nowhere (${cwd()})", cwd() == "/gt/etc")
+    // coming back with a click on the terminal (not alt-tab): that click wins, the path goes back and keeps no focus
+    click(w, "files-path")
+    waitUntil(3_000) { open() }
+    typeKeys("/gt/var")
+    val other2 = sw2 { javax.swing.JFrame("Another app").apply { setBounds(w.x + 60, w.y + 60, 320, 200); isVisible = true; toFront(); requestFocus() } }
+    val away2 = waitUntil(5_000) { !w.isActive }
+    sw { other2.dispose() }
+    val termAt = sw2 { g!!.terminal!!.widget.let { c -> c.locationOnScreen.let { p -> java.awt.Point(p.x + c.width / 2, p.y + c.height / 2) } } }
+    move(termAt); press(InputEvent.BUTTON1_DOWN_MASK)
+    if (away2) {
+        ck("go to folder: back by a click on the terminal puts the path back", waitUntil(3_000) { !open() })
+        Thread.sleep(400)
+        ck("negative control: … and doesn't pull the focus back into Files", focusedTerminal(engine) === g)
+    } else note("go to folder: back by a click (Xvfb didn't switch windows)", !open())
     sw { engine.closeTabs(engine.tabObjects.map { it.id }) }
     waitUntil(5_000) { engine.tabObjects.isEmpty() }
 }
@@ -1507,34 +1521,35 @@ private fun goToFolderCheck(app: AppState, engine: SessionEngine, lab: Host, w: 
  */
 private fun closedTabsFreedCheck(app: AppState, engine: SessionEngine, lab: Host) {
     val refs = ArrayList<java.lang.ref.WeakReference<Any>>()
-    repeat(8) { i ->
-        sw { app.connect(lab); app.nav = Nav.SESSIONS }
-        val t = engine.tabObjects.lastOrNull { it.host.id == lab.id }
-        val up = waitUntil(40_000) { live(t) }
-        if (i == 0) ck("closed tabs: a tab connects", up)
-        if (up) {
-            sw { t!!.connector!!.write("seq 1 400\r".toByteArray()) }
-            waitUntil(5_000) { screenOf(t).lines().any { it.trim() == "400" } }
-        }
-        refs += java.lang.ref.WeakReference<Any>(t)
-        t?.terminal?.let { refs += java.lang.ref.WeakReference<Any>(it) }
-        t?.connector?.let { refs += java.lang.ref.WeakReference<Any>(it) }
-        sw { engine.close(t!!.id) }
-        waitUntil(5_000) { engine.tabObjects.none { it === t } }
-    }
+    // each tab lives only inside openFillClose, so no local of this frame still points at the last one
+    for (i in 0 until 8) refs += openFillClose(app, engine, lab, i == 0)
+    sw { java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().clearGlobalFocusOwner() }
     Thread.sleep(1_500) // closing sessions and repaints settle
     var left = refs.count { it.get() != null }
     val freed = waitUntil(15_000) {
         System.gc(); Thread.sleep(300)
         left = refs.count { it.get() != null }; left == 0
     }
-    ck("closed tabs: 8 closed tabs, their views and connections are freed (${refs.size - left}/${refs.size})", freed)
+    ck("closed tabs: 8 closed tabs, their views and connections are freed (${refs.size - left}/${refs.size})", refs.size >= 8 && freed)
     ck("closed tabs: … and still listed for Reopen (${engine.closedTabs.size})", engine.closedTabs.isNotEmpty())
-    if (!freed) {
-        // name what still holds a tab, for the log
-        println("closed tabs still held: " + refs.mapNotNull { it.get()?.javaClass?.simpleName })
-    }
+    if (!freed) println("closed tabs still held: " + refs.mapNotNull { it.get()?.javaClass?.simpleName })
     sw { engine.closedTabs.clear() }
+}
+
+private fun openFillClose(app: AppState, engine: SessionEngine, lab: Host, first: Boolean): List<java.lang.ref.WeakReference<Any>> {
+    sw { app.connect(lab); app.nav = Nav.SESSIONS }
+    val t = engine.tabObjects.lastOrNull { it.host.id == lab.id }
+    val up = waitUntil(40_000) { live(t) }
+    if (first) ck("closed tabs: a tab connects", up)
+    if (t == null) return emptyList()
+    if (up) {
+        sw { t.connector?.write("seq 1 400\r".toByteArray()) }
+        waitUntil(5_000) { screenOf(t).lines().any { it.trim() == "400" } }
+    }
+    val out = listOfNotNull<Any>(t, t.terminal, t.connector).map { java.lang.ref.WeakReference(it) }
+    sw { engine.close(t.id) }
+    waitUntil(5_000) { engine.tabObjects.none { it === t } }
+    return out
 }
 
 private fun <T> sw2(block: () -> T): T { var r: T? = null; SwingUtilities.invokeAndWait { r = block() }; @Suppress("UNCHECKED_CAST") return r as T }

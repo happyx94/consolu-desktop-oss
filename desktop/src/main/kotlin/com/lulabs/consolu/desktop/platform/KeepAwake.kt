@@ -23,12 +23,13 @@ object KeepAwake {
 
     fun set(on: Boolean) {
         if (on == held) return
-        held = on
+        if (System.getProperty("os.name").orEmpty().lowercase().contains("win")) {
+            lastAnswer = try {
+                com.sun.jna.platform.win32.Kernel32.INSTANCE.SetThreadExecutionState(if (on) ES_CONTINUOUS or ES_SYSTEM_REQUIRED else ES_CONTINUOUS)
+            } catch (_: Throwable) { 0 }
+            AppLog.info("keep awake ${if (on) "on" else "off"}: $lastAnswer")
+        }
         if (on) holds++
-        if (!System.getProperty("os.name").orEmpty().lowercase().contains("win")) return
-        lastAnswer = try {
-            com.sun.jna.platform.win32.Kernel32.INSTANCE.SetThreadExecutionState(if (on) ES_CONTINUOUS or ES_SYSTEM_REQUIRED else ES_CONTINUOUS)
-        } catch (_: Throwable) { 0 }
-        AppLog.info("keep awake ${if (on) "on" else "off"}: $lastAnswer")
+        held = on
     }
 }
