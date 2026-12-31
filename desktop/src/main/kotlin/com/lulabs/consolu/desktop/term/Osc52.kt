@@ -37,6 +37,20 @@ class Osc52Filter(
         return out.toString()
     }
 
+    /** Nothing held back and no ESC in the chunk: it can go through as is (the common case, no copying). */
+    fun passesThrough(buf: CharArray, off: Int, n: Int): Boolean {
+        if (st != St.TEXT) return false
+        for (i in off until off + n) if (buf[i] == ESC) return false
+        return true
+    }
+
+    /** At the end of the stream: a held-back prefix (`ESC`, `ESC ]5` …) that never became OSC 52 comes back out. */
+    fun flush(): String {
+        val held = if (st == St.PREFIX) START.substring(0, matched) else ""
+        st = St.TEXT; matched = 0; body.setLength(0)
+        return held
+    }
+
     fun filter(s: String): String = s.toCharArray().let { filter(it, 0, it.size) }
 
     private fun step(c: Char, out: StringBuilder) {
@@ -52,7 +66,7 @@ class Osc52Filter(
                 }
             }
             St.BODY -> when (c) {
-                BEL -> finish()
+                BEL, ST8 -> finish()
                 ESC -> st = St.BODY_ESC
                 CAN, SUB -> { st = St.TEXT; body.setLength(0) } // cancelled: drop it
                 else -> if (body.length < maxBase64Chars + 8) body.append(c) else overflow = true
@@ -82,6 +96,8 @@ class Osc52Filter(
         private const val BEL = '\u0007'
         private const val CAN = '\u0018'
         private const val SUB = '\u001a'
+        /** 8-bit string terminator (the 8-bit OSC introducer 0x9D isn't recognised: it reaches the emulator, which ignores it). */
+        private const val ST8 = '\u009c'
         private const val START = "\u001b]52;"
         /** ~1 MiB of text once decoded: far more than any real copy, small enough that a runaway stream can't flood memory. */
         const val MAX_BASE64 = 1_400_000

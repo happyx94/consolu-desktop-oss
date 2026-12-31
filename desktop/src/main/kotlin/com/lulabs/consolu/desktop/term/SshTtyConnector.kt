@@ -31,7 +31,9 @@ class SshTtyConnector(
     @Volatile private var lastSize: Pair<Int, Int>? = null
     private val osc52 = Osc52Filter { text -> onRemoteCopy?.invoke(text) }
     /** Filtered output not yet handed to the emulator (a read can return less than one filtered chunk). */
-    private var pending = ""
+    @Volatile private var pending = ""
+    /** OSC 52 copies seen on this connection (whether or not the setting let them through). */
+    val remoteCopies: Int get() = osc52.copies
     private val raw = CharArray(8192)
 
     init {
@@ -47,8 +49,14 @@ class SshTtyConnector(
         if (length <= 0) return 0
         while (pending.isEmpty()) {
             val n = try { reader.read(raw, 0, minOf(raw.size, maxOf(length, 1024))) } catch (e: java.io.IOException) { if (closed.get()) -1 else throw e }
-            if (n < 0) { closed.set(true); ended.countDown(); return n }
-            // OSC 52 copies come out here; a sequence still arriving is held back (it draws nothing until it's complete)
+            if (n < 0) {
+                val held = osc52.flush()
+                if (held.isNotEmpty()) { pending = held; break }
+                closed.set(true); ended.countDown(); return n
+            }
+            if (n <= length && osc52.passesThrough(raw, 0, n)) { System.arraycopy(raw, 0, buf, offset, n); return n }
+            // OSC 52 copies come out here; a sequence still arriving is held back (it draws nothing until it's complete).
+            // So ready() can be true while the next read still waits for the rest of a sequence: JediTerm only uses it as a hint.
             pending = osc52.filter(raw, 0, n)
         }
         val k = minOf(length, pending.length)

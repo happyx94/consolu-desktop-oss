@@ -803,6 +803,8 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     typeKeys("osc52 remote-copy-one\n")
     ck("osc52: the remote copy is on the clipboard (got ${clip()})", waitUntil(5_000) { clip() == "remote-copy-one" })
     val b64one = java.util.Base64.getEncoder().encodeToString("remote-copy-one".toByteArray())
+    ck("osc52: the terminal took the sequence out (${(oc?.connector as? com.lulabs.consolu.desktop.term.SshTtyConnector)?.remoteCopies})",
+        (oc?.connector as? com.lulabs.consolu.desktop.term.SshTtyConnector)?.remoteCopies == 1)
     ck("osc52: the sequence never shows in the terminal", waitUntil(3_000) { lines(oc, "copied") == 1 } && !screenOf(oc).contains("]52") && !screenOf(oc).contains(b64one.drop(5)))
     shot(w, File(out, "17-osc52.png"), 300)
     sw { com.lulabs.consolu.desktop.term.TerminalPrefs.get().update { it.copy(remoteClipboard = false) } }
@@ -814,7 +816,19 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
 
     // ================================================================ 20. Ctrl+V of files copied in Explorer uploads them
     val up = File(dir, "paste-up.txt").apply { writeText("pasted upload\n") }
-    sw { java.awt.Toolkit.getDefaultToolkit().systemClipboard.setContents(FileListSelection(listOf(up)), null) }; Thread.sleep(300)
+    // on Windows the file goes on the clipboard from another process, the way Explorer puts it there (CF_HDROP)
+    var native = false
+    if (System.getProperty("os.name").lowercase().contains("win")) {
+        try {
+            val pr = ProcessBuilder("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "Set-Clipboard -Path '" + up.absolutePath.replace("'", "''") + "'")
+                .redirectErrorStream(true).start()
+            pr.waitFor(20, java.util.concurrent.TimeUnit.SECONDS)
+            native = waitUntil(4_000) { var ok = false; sw { ok = try { java.awt.Toolkit.getDefaultToolkit().systemClipboard.isDataFlavorAvailable(java.awt.datatransfer.DataFlavor.javaFileListFlavor) } catch (_: Throwable) { false } }; ok }
+        } catch (_: Throwable) { }
+        note("paste files: the file was put on the clipboard by another process (Explorer's format)", native)
+    }
+    if (!native) sw { java.awt.Toolkit.getDefaultToolkit().systemClipboard.setContents(FileListSelection(listOf(up)), null) }
+    Thread.sleep(300)
     sw { oc!!.terminal!!.focus() }; Thread.sleep(300)
     chord(KeyEvent.VK_CONTROL, KeyEvent.VK_V)
     ck("paste files: the Files panel opens for the upload", waitUntil(5_000) { oc?.panel?.name == "FILES" })
@@ -822,6 +836,19 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     ck("paste files: the file is uploaded", waitUntil(20_000) { landed.isFile && landed.readText() == "pasted upload\n" })
     ck("paste files: nothing typed into the shell", !screenOf(oc).contains("paste-up"))
     shot(w, File(out, "18-paste-files.png"), 500)
+    // a folder asks first; Cancel uploads nothing
+    val folder = File(dir, "paste-folder").apply { mkdirs(); File(this, "inner.txt").writeText("x") }
+    sw { java.awt.Toolkit.getDefaultToolkit().systemClipboard.setContents(FileListSelection(listOf(folder)), null) }; Thread.sleep(300)
+    sw { oc!!.terminal!!.focus() }; Thread.sleep(300)
+    chord(KeyEvent.VK_CONTROL, KeyEvent.VK_V)
+    ck("paste files: a folder asks first", waitUntil(4_000) { UiProbe.rects["upask-ok"] != null })
+    Thread.sleep(500)
+    ck("paste files: the ask card's buttons are inside the window", inside(w, "upask-ok") && inside(w, "upask-cancel"))
+    shot(w, File(out, "19-paste-folder-ask.png"), 200)
+    click(w, "upask-cancel")
+    ck("paste files: Cancel closes it", waitUntil(3_000) { app.modals.isEmpty() })
+    Thread.sleep(1_500)
+    ck("negative control: … and nothing was uploaded", !File(File(dir, "sftp-root"), "paste-folder").exists())
     sw { engine.closeFiles(oc!!) }
     setClip("")
 

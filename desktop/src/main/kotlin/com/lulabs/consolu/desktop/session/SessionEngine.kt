@@ -285,7 +285,7 @@ class SessionEngine(
         }
         delayedShells.remove(sessionId)
         val tab = tabList.firstOrNull { it.sessionId == sessionId } ?: run { transport.close(); return }
-        val c = SshTtyConnector(transport, tab.title, onRemoteCopy = { text -> remoteCopy(text) }) { exit -> notifier.post(Runnable {
+        val c = SshTtyConnector(transport, tab.title, onRemoteCopy = { text -> remoteCopy(tab, text) }) { exit -> notifier.post(Runnable {
             if (tab.connector?.exit !== exit) return@Runnable
             tab.lastExit = exit
             // 0.1.19: the shell of one pane of a split tab ended (exit, Ctrl+D): the pane closes, the others stay
@@ -308,6 +308,7 @@ class SessionEngine(
                 v.pasteAlsoElsewhere = { Broadcast.pasteAlsoElsewhere(this, tab) }
                 v.onShellEvent = { ev -> notifier.post(Runnable { shellEvent(tab, ev) }) }
                 v.onDropFiles = { files -> dropUpload(tab, files) }
+                v.confirmFileUpload = { files, go -> shell.present { close -> UploadAskCard(files, { go(); close() }, close) { v.focus() } } }
                 v.onLogFailed = { f -> shell.notify(tr("log.write_failed", f.name)) }
                 v.dropFolder = { tab.sftp?.cwd?.takeIf { it.isNotEmpty() } ?: "~" }
                 // a click into another pane's terminal of the same tab makes that pane the focused one
@@ -1116,10 +1117,24 @@ class SessionEngine(
      * 1.3.0: a remote program copied [text] with OSC 52 (tmux, Neovim …): it goes on this PC's clipboard unless Settings
      * → Terminal turned that off. Windows can refuse the clipboard for a moment while another app holds it: try again.
      */
-    private fun remoteCopy(text: String) {
+    private val lastRemoteCopy = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private fun remoteCopy(tab: Tab, text: String) {
         if (!TerminalPrefs.get().values.remoteClipboard) return
+        // at most one copy per tab every half second (a runaway loop can't keep replacing what you copied)
+        val now = System.currentTimeMillis()
+        val prev = lastRemoteCopy[tab.id]
+        if (prev != null && now - prev < 500) return
+        lastRemoteCopy[tab.id] = now
         fun put(triesLeft: Int) {
-            try { java.awt.Toolkit.getDefaultToolkit().systemClipboard.setContents(java.awt.datatransfer.StringSelection(text), null) }
+            // only the tab (or split) you're looking at, while Consolu has the keyboard: a tab in the background can't
+            // swap the clipboard behind your back. Each copy says where it came from.
+            val active = tabById(activeId)
+            if (active == null || active.group != tab.group || tabList.none { it === tab }) return
+            if (java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().focusedWindow == null) return
+            try {
+                java.awt.Toolkit.getDefaultToolkit().systemClipboard.setContents(java.awt.datatransfer.StringSelection(text), null)
+                shell.notify(tr("osc52.copied", "%,d".format(text.length), tab.title))
+            }
             catch (_: IllegalStateException) { if (triesLeft > 0) javax.swing.Timer(150) { put(triesLeft - 1) }.apply { isRepeats = false; start() } }
             catch (_: Throwable) { }
         }

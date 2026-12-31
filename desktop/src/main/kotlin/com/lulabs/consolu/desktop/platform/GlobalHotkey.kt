@@ -20,7 +20,7 @@ object GlobalHotkey {
     const val CTRL_ALT = "ctrlalt"
     val CHOICES = listOf(OFF, WIN, CTRL_ALT)
 
-    enum class Status { OFF, ON, IN_USE, UNSUPPORTED }
+    enum class Status { OFF, ON, IN_USE, ALTGR, UNSUPPORTED }
 
     /** What the last [apply] got (Compose-observable; Settings shows IN_USE). */
     var status by mutableStateOf(Status.OFF)
@@ -43,6 +43,26 @@ object GlobalHotkey {
     private class Runner(val thread: Thread) { @Volatile var threadId = 0; val ready = java.util.concurrent.CountDownLatch(1) }
     private var runner: Runner? = null
     private var current = OFF
+    private var lastOnPress: (() -> Unit)? = null
+
+    /**
+     * Ctrl+Alt is AltGr on Windows: on layouts where AltGr + the key left of 1 types something (\\ on Spanish), taking
+     * Ctrl+Alt+that key would stop it typing in every app. True when it types a character here.
+     */
+    fun altGrTypes(): Boolean = try {
+        val u = com.sun.jna.platform.win32.User32.INSTANCE
+        val state = ByteArray(256)
+        for (k in intArrayOf(0x11, 0x12, 0xA2, 0xA5)) state[k] = 0x80.toByte() // CONTROL, MENU, LCONTROL, RMENU
+        val out = CharArray(8)
+        // flag 4: don't change the keyboard state (dead keys) while asking
+        u.ToUnicodeEx(vk(), SCAN_LEFT_OF_1, state, out, out.size, 4, u.GetKeyboardLayout(0)) > 0
+    } catch (_: Throwable) { false }
+
+    /** After another app held the key: try again (the window came back to the front; it may have let go). */
+    fun retryIfBusy() {
+        val cb = lastOnPress ?: return
+        if (status == Status.IN_USE) apply(current, cb)
+    }
 
     fun normalize(choice: String?): String = if (choice in CHOICES) choice!! else OFF
 
@@ -82,11 +102,13 @@ object GlobalHotkey {
      */
     @Synchronized fun apply(choice: String?, onPress: () -> Unit) {
         val c = normalize(choice)
-        if (c == current && (c == OFF || runner != null)) return
+        lastOnPress = onPress
+        if (c == current && (c == OFF || runner?.thread?.isAlive == true)) return
         stop()
         current = c
         if (c == OFF) { status = Status.OFF; return }
         if (!Platform.isWindows) { status = Status.UNSUPPORTED; return }
+        if (c == CTRL_ALT && altGrTypes()) { status = Status.ALTGR; AppLog.info("show/hide key ${label(c)}: types a character with AltGr here, not taken"); return }
         val mods = modifiers(c)
         val key = vk()
         lateinit var r: Runner
@@ -120,9 +142,9 @@ object GlobalHotkey {
 
     /** Lets go of the key (quit, or another choice). */
     @Synchronized fun stop() {
+        current = OFF
         val r = runner ?: return
         runner = null
-        current = OFF
         try { r.ready.await(2, java.util.concurrent.TimeUnit.SECONDS) } catch (_: InterruptedException) { }
         if (r.thread.isAlive && r.threadId != 0) try {
             com.sun.jna.platform.win32.User32.INSTANCE.PostThreadMessage(r.threadId, WM_QUIT,

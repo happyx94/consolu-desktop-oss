@@ -67,6 +67,28 @@ class Osc52FilterTest {
         assertEquals(emptyList<String>(), got)
     }
 
+    @Test fun eightBitStringTerminatorEndsIt() {
+        val got = ArrayList<String>()
+        val f = Osc52Filter { got.add(it) }
+        assertEquals("ab", f.filter("a\u001b]52;c;${b64("c1")}\u009cb"))
+        assertEquals(listOf("c1"), got)
+    }
+
+    @Test fun heldPrefixComesBackAtTheEnd() {
+        val f = Osc52Filter { throw AssertionError("no copy") }
+        assertEquals("x", f.filter("x\u001b]5"))
+        assertEquals("\u001b]5", f.flush())
+        assertEquals("", f.flush())
+    }
+
+    @Test fun plainChunksPassThroughWithoutCopying() {
+        val f = Osc52Filter { }
+        assertEquals(true, f.passesThrough("hello".toCharArray(), 0, 5))
+        assertEquals(false, f.passesThrough("a\u001b[m".toCharArray(), 0, 4))
+        f.filter("\u001b]52;c;QU")
+        assertEquals(false, f.passesThrough("JD".toCharArray(), 0, 2)) // in the middle of a sequence
+    }
+
     @Test fun missingPaddingStillDecodes() {
         assertEquals("ab", Osc52Filter.decode("YWI"))
         assertNull(Osc52Filter.decode("?"))

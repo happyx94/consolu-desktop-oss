@@ -413,6 +413,8 @@ class TerminalView(openUrlRaw: (String) -> Unit) {
      * Set by the session: shows "Paste N lines?" with a preview and runs the paste on OK ([oneLine] = "Paste as one
      * line", [PasteText.oneLine]); null = paste without asking.
      */
+    /** 1.3.0: Ctrl+V of copied files that are folders, many or big: ask before uploading ([PasteUpload.needsAsk]). */
+    @Volatile var confirmFileUpload: ((files: List<java.io.File>, go: () -> Unit) -> Unit)? = null
     @Volatile var confirmPaste: ((req: PasteRequest, paste: (oneLine: Boolean) -> Unit) -> Unit)? = null
 
     /**
@@ -708,7 +710,9 @@ class TerminalView(openUrlRaw: (String) -> Unit) {
                     (cb.getData(java.awt.datatransfer.DataFlavor.javaFileListFlavor) as? List<*>)?.filterIsInstance<java.io.File>()
                 else null
             } catch (_: Throwable) { null }
-            if (!files.isNullOrEmpty()) try { up(files) } catch (_: Throwable) { }
+            if (files.isNullOrEmpty()) return
+            val ask = this@TerminalView.confirmFileUpload
+            try { if (ask != null && PasteUpload.needsAsk(files)) ask(files) { up(files) } else up(files) } catch (_: Throwable) { }
         }
 
         fun sendPaste(text: String) {

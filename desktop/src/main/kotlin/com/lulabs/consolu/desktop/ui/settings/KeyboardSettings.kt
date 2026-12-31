@@ -107,8 +107,9 @@ internal fun KeyboardSettings(app: AppState) {
         Row(Modifier.fillMaxWidth().probe("keys-summon-row"), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(tr("kbd.summon"), color = t.text, fontSize = 14.sp)
-                val busy = cur != gk.OFF && gk.status == com.lulabs.consolu.desktop.platform.GlobalHotkey.Status.IN_USE
-                Text(tr(if (busy) "kbd.summon.in_use" else "kbd.summon.d"), color = if (busy) t.access else t.muted, fontSize = 12.5.sp,
+                val st = gk.status
+                val busy = cur != gk.OFF && (st == com.lulabs.consolu.desktop.platform.GlobalHotkey.Status.IN_USE || st == com.lulabs.consolu.desktop.platform.GlobalHotkey.Status.ALTGR)
+                Text(tr(when { !busy -> "kbd.summon.d"; st == com.lulabs.consolu.desktop.platform.GlobalHotkey.Status.ALTGR -> "kbd.summon.altgr"; else -> "kbd.summon.in_use" }), color = if (busy) t.access else t.muted, fontSize = 12.5.sp,
                     modifier = if (busy) Modifier.probe("keys-summon-busy") else Modifier)
             }
             Spacer(Modifier.width(12.dp))

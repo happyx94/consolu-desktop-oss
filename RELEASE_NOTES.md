@@ -4,16 +4,16 @@ Copy from the server straight to Windows, paste files to upload them, and a key 
 
 ## New
 
-- **Copy from tmux and Vim straight to Windows.** Programs on the server that copy with OSC 52 (tmux with `set-clipboard on`, Neovim, Vim's osc52 plugins and many command-line tools) now put the text on your PC's clipboard, even through tmux and jump hosts. A remote program can only write to the clipboard, never read it. Turn it off in **Settings → Terminal → Let remote programs copy to this PC's clipboard**.
-- **Paste files to upload them.** Copy files in File Explorer, click into a terminal and press **Ctrl+V**: they upload to the tab's Files folder, exactly like dragging them onto the terminal (same progress and Replace-or-skip card). Nothing is typed into the shell.
-- **A key to show or hide Consolu from any app.** In **Settings → Keyboard**, pick **Win+`** or **Ctrl+Alt+`** (the key left of 1, whatever your keyboard layout). Press it in any app to bring Consolu to the front; press it again to send it back. It's off until you pick one, and Settings tells you if another app (such as Windows Terminal's quake mode) already uses that key.
+- **Copy from tmux and Vim straight to Windows.** Programs on the server that copy with OSC 52 (tmux with `set-clipboard on`, Vim's osc52 plugins, Neovim with its osc52 clipboard provider, and many command-line tools) now put the text on your PC's clipboard, even through tmux and jump hosts. It's copy only: a remote program can never read your clipboard, so paste with Ctrl+V as usual. Only the tab you're looking at can copy, while Consolu is in front, and each copy shows a short note saying where it came from. Turn it off in **Settings → Terminal → Let remote programs copy to this PC's clipboard**.
+- **Paste files to upload them.** Copy files in File Explorer, click into a terminal and press **Ctrl+V**: they upload to the tab's Files folder, exactly like dragging them onto the terminal (same progress and Replace-or-skip card). Nothing is typed into the shell. Folders, more than 5 files or more than 50 MB ask first.
+- **A key to show or hide Consolu from any app.** In **Settings → Keyboard**, pick **Win+`** or **Ctrl+Alt+`** (the key left of 1, whatever your keyboard layout). Press it in any app to bring Consolu to the front; press it again to send it back. It's off until you pick one. Settings tells you if another app (such as Windows Terminal's quake mode) already uses that key, and Consolu tries again when you come back to it. On keyboards where Ctrl+Alt with that key types a character (AltGr, such as Spanish), Consolu leaves it alone.
 
 ## Tested on every build
 
 On top of the 1.2.0 checks, each Windows build now also goes through:
 
-- an OSC 52 copy sent in two pieces landing on the clipboard, never showing in the terminal, and nothing copied once the setting is off
-- Ctrl+V of a file copied in Explorer uploading it over SFTP
+- an OSC 52 copy sent in two pieces landing on the clipboard and taken out of the terminal stream, and nothing copied once the setting is off
+- Ctrl+V of a file put on the clipboard by another process, the way Explorer does it, uploading it over SFTP; a pasted folder asks first, and Cancel uploads nothing
 - the show / hide key restoring a minimised window and minimising it again (reported while it settles in)
 
 ## Known issues
@@ -26,17 +26,17 @@ On top of the 1.2.0 checks, each Windows build now also goes through:
 
 ## 新功能
 
-- **從 tmux 和 Vim 直接複製到 Windows。** 伺服器上用 OSC 52 複製的程式（開啟 `set-clipboard on` 的 tmux、Neovim、Vim 的 osc52 外掛和許多命令列工具）現在會把文字放到你電腦的剪貼簿，經過 tmux 或跳板主機也一樣。遠端程式只能寫入剪貼簿，永遠無法讀取。可以在「設定 → 終端機 → 允許遠端程式複製到這台電腦的剪貼簿」關閉。
-- **貼上檔案就能上傳。** 在檔案總管複製檔案，點一下終端機再按 **Ctrl+V**，檔案就會上傳到這個分頁的檔案資料夾，和拖曳到終端機完全一樣（同樣的進度和「取代或略過」卡片）。不會在 shell 裡輸入任何文字。
-- **在任何程式裡一鍵顯示或隱藏 Consolu。** 在「設定 → 鍵盤」選擇 **Win+`** 或 **Ctrl+Alt+`**（數字 1 左邊的鍵，不論鍵盤配置）。在任何程式裡按下就會叫出 Consolu，再按一次就收起來。選擇前預設關閉；如果其他程式（例如 Windows Terminal 的 quake 模式）已經使用這個按鍵，設定裡會提示。
+- **從 tmux 和 Vim 直接複製到 Windows。** 伺服器上用 OSC 52 複製的程式（開啟 `set-clipboard on` 的 tmux、Vim 的 osc52 外掛、使用 osc52 剪貼簿的 Neovim，以及許多命令列工具）現在會把文字放到你電腦的剪貼簿，經過 tmux 或跳板主機也一樣。只能複製：遠端程式永遠無法讀取你的剪貼簿，貼上請照常按 Ctrl+V。只有你正在看的分頁、且 Consolu 在前景時才能複製，每次複製都會顯示一則簡短提示，說明來自哪裡。可以在「設定 → 終端機 → 允許遠端程式複製到這台電腦的剪貼簿」關閉。
+- **貼上檔案就能上傳。** 在檔案總管複製檔案，點一下終端機再按 **Ctrl+V**，檔案就會上傳到這個分頁的檔案資料夾，和拖曳到終端機完全一樣（同樣的進度和「取代或略過」卡片）。不會在 shell 裡輸入任何文字。資料夾、超過 5 個檔案或超過 50 MB 時會先詢問。
+- **在任何程式裡一鍵顯示或隱藏 Consolu。** 在「設定 → 鍵盤」選擇 **Win+`** 或 **Ctrl+Alt+`**（數字 1 左邊的鍵，不論鍵盤配置）。在任何程式裡按下就會叫出 Consolu，再按一次就收起來。選擇前預設關閉。如果其他程式（例如 Windows Terminal 的 quake 模式）已經佔用這組快速鍵，設定裡會提示，回到 Consolu 時也會再試一次。在 Ctrl+Alt 加這個鍵會輸入字元的鍵盤上（AltGr，例如西班牙文），Consolu 不會使用它。
 
 ## 每次建置都會測試
 
 除了 1.2.0 的檢查，每次 Windows 建置還會檢查：
 
-- 分成兩段送出的 OSC 52 複製內容會進到剪貼簿、不會出現在終端機裡，關閉設定後不會複製
-- 在檔案總管複製檔案後按 Ctrl+V，會透過 SFTP 上傳
-- 顯示／隱藏按鍵能還原最小化的視窗，再按一次會最小化（先以回報方式觀察）
+- 分成兩段送出的 OSC 52 複製內容會進到剪貼簿、並從終端機資料中移除，關閉設定後不會複製
+- 由另一個程式用檔案總管的方式把檔案放到剪貼簿後按 Ctrl+V，會透過 SFTP 上傳；貼上資料夾會先詢問，按取消不會上傳
+- 顯示／隱藏快速鍵能還原最小化的視窗，再按一次會最小化（目前只記錄結果，不會讓建置失敗）
 
 ## 已知問題
 
