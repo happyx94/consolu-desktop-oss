@@ -56,6 +56,9 @@ import javax.swing.SwingUtilities
  * Also sets up [TerminalPrefs] (persisted next to the other stores when the shell passes its data dir to
  * [SessionEngine]'s stores).
  */
+/** How many closed tabs Reopen closed tab remembers. */
+private const val MAX_CLOSED = 10
+
 fun installSessionEngine() {
     SessionsFactory.create = { stores, shell -> SessionEngine(stores, shell) }
 }
@@ -219,6 +222,7 @@ class SessionEngine(
                 AppShortcut.DISCONNECT -> activeId?.let { requestDisconnect(it) }
                 AppShortcut.FIND -> showFind()
                 AppShortcut.DUPLICATE -> activeId?.let { duplicate(it) }
+                AppShortcut.REOPEN_CLOSED -> reopenClosed()
                 else -> paneAction(s)
             }
         }
@@ -437,8 +441,9 @@ class SessionEngine(
      * Reopens the tabs of the last run (Settings → Reopen tabs on start): hosts deleted meanwhile are skipped, only the
      * active tab dials now, the others when they're first shown. Returns how many tabs came back.
      */
-    fun restore(state: TabRestore.State): Int {
-        if (!state.enabled || state.tabs.isEmpty() || tabList.isNotEmpty()) return 0
+    fun restore(state: TabRestore.State, append: Boolean = false): Int {
+        if (!state.enabled || state.tabs.isEmpty() || (tabList.isNotEmpty() && !append)) return 0
+        val before = tabList.size
         var activeTab: Tab? = null
         // 0.1.19: split tabs come back split; [groupStart] = the entry index that opened the current group
         var groupStart = -1
@@ -465,7 +470,7 @@ class SessionEngine(
             tabList.add(tab)
             if (i == state.active) activeTab = tab
         }
-        if (tabList.isEmpty()) return 0
+        if (tabList.size == before) return 0
         for ((start, text) in layoutsByStart) {
             val first = members[start] ?: members.entries.firstOrNull { it.key > start && state.tabs.getOrNull(it.key)?.joinPrev == true }?.value ?: continue
             val tree = Panes.decode(text) ?: continue
@@ -485,8 +490,65 @@ class SessionEngine(
         }
         // a group whose layout didn't come back: its panes become tabs of their own
         for (t in tabList) if (t.group != t.id && layouts[t.group] == null) t.group = t.id
-        activate((activeTab ?: tabList.first()).id)
-        return tabList.size
+        activate((activeTab ?: tabList[before]).id)
+        return tabList.size - before
+    }
+
+    // ------------------------------------------------------------------------------------- 1.2.0 reopen closed tabs
+    /** Tabs the user closed (newest last), each as [TabRestore] would save it: host, route, name, split layout. */
+    val closedTabs = androidx.compose.runtime.mutableStateListOf<TabRestore.State>()
+
+    /** Remembers the whole tabs among [ids] (all their panes closing) before they close; saved hosts only. */
+    private fun rememberClosed(ids: List<String>) {
+        val set = ids.toSet()
+        val groups = tabList.filter { it.id in set }.map { it.group }.distinct().filter { g -> panesOf(g).all { it.id in set } }
+        for (g in groups) {
+            val st = TabRestore.capture(this, true, onlyGroup = g)
+            if (st.tabs.isEmpty()) continue
+            closedTabs.add(st.copy(active = 0))
+            while (closedTabs.size > MAX_CLOSED) closedTabs.removeAt(0)
+        }
+    }
+
+    /** Opens the tab closed last again (a new session; splits come back split). False when there is nothing to reopen. */
+    fun reopenClosed(): Boolean {
+        while (closedTabs.isNotEmpty()) {
+            val st = closedTabs.removeAt(closedTabs.size - 1)
+            if (restore(st, append = true) > 0) return true
+        }
+        return false
+    }
+
+    // ------------------------------------------------------------------------------------------ 1.2.0 reconnect all
+    /** Tabs whose session dropped, failed or was disconnected (panes count one by one). */
+    fun droppedTabs(): List<Tab> = tabList.filter { !it.pending && (it.state == TabState.FAILED || it.state == TabState.DISCONNECTED) && !originGone(it) }
+
+    /** Reconnects every dropped tab at once (after a long sleep or a network change past the auto-reconnect window). */
+    fun reconnectAll(): Int {
+        val list = droppedTabs()
+        for (t in list) reconnect(t.id)
+        if (list.isNotEmpty()) shell.notify(com.lulabs.consolu.desktop.i18n.trn("reco.all_done", list.size))
+        return list.size
+    }
+
+    // ------------------------------------------------------------------------------------------ 1.2.0 save output
+    /** Tab menu → Save output…: the pane's screen and scrollback as a text file (the native Save dialog first). */
+    fun saveOutput(id: String) {
+        val tab = tabById(id) ?: return
+        if (tab.terminal == null) return
+        val name = com.lulabs.consolu.desktop.term.SessionLogs.fileName(tab.title, java.time.LocalDateTime.now()).removeSuffix(".log") + ".txt"
+        val f = com.lulabs.consolu.desktop.platform.NativeFileDialog.save(com.lulabs.consolu.desktop.sftp.ownerFrame(), tr("out.dialog"), name) ?: return
+        saveOutputTo(id, f)
+    }
+
+    /** [saveOutput] without the dialog (tests): true once written. */
+    fun saveOutputTo(id: String, f: java.io.File): Boolean {
+        val view = tabById(id)?.terminal ?: return false
+        val text = com.lulabs.consolu.desktop.term.SessionLogs.outputText(view.screenText())
+        return try {
+            com.lulabs.consolu.data.AtomicFiles.writeText(f, text)
+            shell.notify(tr("out.saved", f.name)); true
+        } catch (_: Exception) { shell.notify(tr("out.failed", f.name)); false }
     }
 
     /** Tab waiting for the "Disconnect?" answer (SessionArea shows the dialog). */
@@ -520,7 +582,7 @@ class SessionEngine(
         // a Close card is coming: raise the held tabs' editors once it's answered, so an editor window doesn't cover it
         if (plan.held.isNotEmpty() && (tabs.isEmpty() || !plan.ask)) closeTabs(plan.held.map { it.id })
         if (tabs.isEmpty()) return
-        if (!plan.ask) { closeTabs(tabs.map { it.id }); return }
+        if (!plan.ask) { closeTabs(tabs.map { it.id }, remember = true); return }
         if (closeAsk != null || disconnectAsk != null) return
         val list = tabs.map { it.id }
         closeAsk = list
@@ -549,15 +611,17 @@ class SessionEngine(
         if (sid != null && info != null) registry.retry(sid) else connect(tab)
     }
 
-    override fun close(id: String) { closeTabs(listOf(id)) }
+    override fun close(id: String) { closeTabs(listOf(id), remember = true) }
 
     /**
      * Closes [ids] together (Close others, the Close card, Erase all data …). A tab with unsaved editor changes stays
      * open and its editors come to the front; ONE notice names how many tabs stayed (one notice per tab replaced each
      * other, so only the last showed). Returns the ids of the tabs that stayed.
      */
-    fun closeTabs(ids: List<String>, discardUnsaved: Boolean = false): List<String> {
+    fun closeTabs(ids: List<String>, discardUnsaved: Boolean = false, remember: Boolean = false): List<String> {
         val kept = ArrayList<String>()
+        // 1.2.0: a tab the user closed can be reopened (palette → Reopen closed tab); a pane whose shell exited, or Erase all data, can't
+        if (remember) rememberClosed(ids.filter { id -> tabById(id)?.let { editors.dirty(it).isEmpty() || discardUnsaved } == true })
         for (id in ids) {
             val tab = tabList.firstOrNull { it.id == id } ?: continue
             // never throw away unsaved editor changes with the tab: show those editors and keep the tab. Only Erase all

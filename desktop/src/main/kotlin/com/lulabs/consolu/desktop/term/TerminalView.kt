@@ -109,6 +109,8 @@ enum class AppShortcut {
     RESIZE_LEFT, RESIZE_RIGHT, RESIZE_UP, RESIZE_DOWN, ZOOM_PANE,
     // 0.1.20: Type into all tabs (no key by default)
     BROADCAST,
+    // 1.2.0: reopen the tab closed last (no key by default)
+    REOPEN_CLOSED,
 }
 
 /**

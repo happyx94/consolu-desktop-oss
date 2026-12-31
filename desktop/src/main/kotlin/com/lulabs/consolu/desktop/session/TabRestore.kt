@@ -79,9 +79,9 @@ object TabRestore {
     }
 
     /** The tabs to remember from the engine's current tab list. */
-    fun capture(engine: SessionEngine, enabled: Boolean): State {
+    fun capture(engine: SessionEngine, enabled: Boolean, onlyGroup: String? = null): State {
         if (!enabled) return State(false)
-        val list = engine.tabObjects.filter { it.hostId != null }
+        val list = engine.tabObjects.filter { it.hostId != null && (onlyGroup == null || it.group == onlyGroup) }
         val seen = HashSet<String>()
         // 0.1.19: a split tab = its first pane with the layout, then its other panes marked as joining it
         val starts = HashMap<String, Int>()

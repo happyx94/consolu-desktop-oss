@@ -8,7 +8,7 @@ plugins {
 
 kotlin { jvmToolchain(17) }
 
-val appVersion = "1.1.0"
+val appVersion = "1.2.0"
 
 dependencies {
     implementation(project(":shared"))
@@ -30,6 +30,8 @@ tasks.test {
     // Argon2id (BackupCodec) needs 64 MiB+ per derivation.
     maxHeapSize = "1g"
     systemProperty("java.awt.headless", "true")
+    // LayoutKeysTest builds key events with an extended key code (no public setter)
+    jvmArgs("--add-opens=java.desktop/java.awt.event=ALL-UNNAMED")
     // SessionEngineE2E runs only with CONSOLU_E2E=1 on the test-bed host (it skips itself elsewhere).
     testLogging { events("passed", "skipped", "failed"); showStandardStreams = true; exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
 }
@@ -318,6 +320,13 @@ tasks.register<JavaExec>("winAppCheck") {
     mainClass.set("com.lulabs.consolu.desktop.shots.WinAppCheckKt")
     args((findProperty("shotsOut") ?: "build/win-app-shots").toString())
     jvmArgs("-Dsun.java2d.uiScale=" + (findProperty("shotsScale") ?: "1.5"), "-Dfile.encoding=UTF-8", "-Xmx1g", "-Dconsolu.uiprobe=1", "-Dconsolu.winapp.anyOs=" + (findProperty("winapp.anyOs") ?: "0"))
+}
+
+// 1.2.0: what LayoutKeys reads from real Windows keyboard layouts (CI prints it; never fails the build)
+tasks.register<JavaExec>("layoutProbe") {
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass.set("com.lulabs.consolu.desktop.shots.LayoutProbeKt")
+    isIgnoreExitValue = true
 }
 
 // 1.0.1: Alt+Arrow between two terminals must not lose the next typed key (Windows only; CI runs it after the unit tests).

@@ -37,7 +37,13 @@ data class KeyChord(val keyCode: Int, val ctrl: Boolean = false, val shift: Bool
         }
 
         /** The chord of a KEY_PRESSED event, or null (a modifier key alone, AltGr, Windows key). */
-        fun of(e: KeyEvent): KeyChord? = of(e.keyCode, e.isControlDown, e.isShiftDown, e.isAltDown, e.isAltGraphDown || e.isMetaDown)
+        fun of(e: KeyEvent): KeyChord? = of(keyCodeOf(e), e.isControlDown, e.isShiftDown, e.isAltDown, e.isAltGraphDown || e.isMetaDown)
+
+        /**
+         * 1.2.0: a key Java has no name for (ß, ù, ´ on European keyboards) reports VK_UNDEFINED; its extended code
+         * (0x01000000 + the character) still tells it apart, so it can be a shortcut too.
+         */
+        fun keyCodeOf(e: KeyEvent): Int = if (e.keyCode == KeyEvent.VK_UNDEFINED && e.extendedKeyCode != KeyEvent.VK_UNDEFINED) e.extendedKeyCode else e.keyCode
 
         fun of(keyCode: Int, ctrl: Boolean, shift: Boolean, alt: Boolean, altGraphOrMeta: Boolean = false): KeyChord? {
             if (altGraphOrMeta || keyCode in MODIFIER_KEYS || keyCode == KeyEvent.VK_UNDEFINED) return null
@@ -84,6 +90,22 @@ data class KeyChord(val keyCode: Int, val ctrl: Boolean = false, val shift: Bool
             in KeyEvent.VK_F1..KeyEvent.VK_F12 -> "F" + (code - KeyEvent.VK_F1 + 1)
             in KeyEvent.VK_A..KeyEvent.VK_Z, in KeyEvent.VK_0..KeyEvent.VK_9 -> code.toChar().toString()
             in KeyEvent.VK_NUMPAD0..KeyEvent.VK_NUMPAD9 -> "Num" + (code - KeyEvent.VK_NUMPAD0)
+            // 1.2.0: keys of other layouts by the character on them (")" rather than "Right Parenthesis")
+            KeyEvent.VK_RIGHT_PARENTHESIS -> ")"
+            KeyEvent.VK_LEFT_PARENTHESIS -> "("
+            KeyEvent.VK_CIRCUMFLEX -> "^"
+            KeyEvent.VK_DOLLAR -> "$"
+            KeyEvent.VK_EXCLAMATION_MARK -> "!"
+            KeyEvent.VK_COLON -> ":"
+            KeyEvent.VK_NUMBER_SIGN -> "#"
+            KeyEvent.VK_LESS -> "<"
+            KeyEvent.VK_GREATER -> ">"
+            KeyEvent.VK_ASTERISK -> "*"
+            KeyEvent.VK_AMPERSAND -> "&"
+            KeyEvent.VK_QUOTEDBL -> "\""
+            KeyEvent.VK_UNDERSCORE -> "_"
+            KeyEvent.VK_AT -> "@"
+            in 0x01000000..0x0100FFFF -> (code - 0x01000000).toChar().uppercaseChar().toString()
             else -> KeyEvent.getKeyText(code)
         }
     }
@@ -120,6 +142,8 @@ object Keymap {
         AppShortcut.PREV_TAB to Meta("ux.keys.prev_tab", KeyGroup.TABS, listOf(cs(KeyEvent.VK_TAB), c(KeyEvent.VK_PAGE_UP))),
         AppShortcut.DUPLICATE to Meta("pane.keys.duplicate", KeyGroup.TABS, emptyList()),
         AppShortcut.DISCONNECT to Meta("ux.keys.disconnect", KeyGroup.TABS, listOf(cs(KeyEvent.VK_D))),
+        // 1.2.0: no key unless the user picks one (the palette has it)
+        AppShortcut.REOPEN_CLOSED to Meta("ux.keys.reopen", KeyGroup.TABS, emptyList()),
         AppShortcut.SPLIT_RIGHT to Meta("pane.keys.split_right", KeyGroup.PANES, listOf(asf(KeyEvent.VK_EQUALS), asf(KeyEvent.VK_PLUS))),
         AppShortcut.SPLIT_DOWN to Meta("pane.keys.split_down", KeyGroup.PANES, listOf(asf(KeyEvent.VK_MINUS))),
         AppShortcut.FOCUS_LEFT to Meta("pane.keys.focus_left", KeyGroup.PANES, listOf(a(KeyEvent.VK_LEFT), ca(KeyEvent.VK_LEFT)), paneOnly = true),
@@ -158,7 +182,14 @@ object Keymap {
     /** Tests: back to the defaults, nothing on disk. */
     @Synchronized fun resetForTest() { file = null; overrides = emptyList() }
 
-    fun bindings(a: AppShortcut): List<KeyChord> = overrides.firstOrNull { it.first == a }?.second ?: META[a]?.defaults.orEmpty()
+    fun bindings(a: AppShortcut): List<KeyChord> = overrides.firstOrNull { it.first == a }?.second ?: defaults(a)
+
+    /** [a]'s default keys on this keyboard: the list in [META] plus, on layouts without that key, the one in its place ([LayoutKeys]). */
+    fun defaults(a: AppShortcut): List<KeyChord> {
+        val base = META[a]?.defaults.orEmpty()
+        val more = LayoutKeys.extras(a)
+        return if (more.isEmpty()) base else (base + more).distinct()
+    }
     fun isCustom(a: AppShortcut): Boolean = overrides.any { it.first == a }
 
     /** The first key of [a] as shown in tooltips and chips ("" when it has none). */
@@ -169,8 +200,10 @@ object Keymap {
     /** The action [chord] runs, or null. Customised actions first (newest first), then the defaults in list order. */
     fun lookup(chord: KeyChord?): AppShortcut? {
         if (chord == null) return null
+        // the input language can change while the app runs (Alt+Shift / Win+Space): check it before a split key is looked up
+        if (chord.alt && chord.shift) LayoutKeys.refresh()
         for ((a, keys) in overrides) if (chord in keys) return a
-        for ((a, m) in META) if (overrides.none { it.first == a } && chord in m.defaults) return a
+        for (a in META.keys) if (overrides.none { it.first == a } && chord in defaults(a)) return a
         return null
     }
 
@@ -192,7 +225,7 @@ object Keymap {
     fun set(a: AppShortcut, keys: List<KeyChord>) {
         val defaults = META[a]?.defaults.orEmpty()
         val rest = overrides.filter { it.first != a }
-        overrides = if (keys == defaults) rest else listOf(a to keys) + rest
+        overrides = if (keys == defaults || keys == defaults(a)) rest else listOf(a to keys) + rest
         save()
     }
 

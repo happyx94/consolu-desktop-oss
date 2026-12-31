@@ -202,7 +202,7 @@ internal fun CloseTabsCard(engine: SessionEngine, ids: List<String>, close: () -
         com.lulabs.consolu.desktop.ui.common.DangerButton(tr(if (one) "ui.close.confirm" else "ui.close.confirm_n"), modifier = Modifier.focusRequester(confirmFocus)) {
             if (dontAsk) DisconnectConfirm.set(false)
             close()
-            engine.closeTabs(tabs.map { it.id })
+            engine.closeTabs(tabs.map { it.id }, remember = true)
         }
     }) {
         com.lulabs.consolu.desktop.ui.common.MutedText(if (one) tr("ui.close.body") else trn("ui.close.body_n", live))

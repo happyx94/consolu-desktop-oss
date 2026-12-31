@@ -76,6 +76,12 @@ class AnsiStripper(private val out: (String) -> Unit) {
 }
 
 object SessionLogs {
+    /** 1.2.0 Save output: the terminal's text with the empty rows below the prompt left out, Windows line ends by default. */
+    fun outputText(screen: String, nl: String = System.lineSeparator()): String {
+        val rows = screen.lines().map { it.trimEnd() }.dropLastWhile { it.isEmpty() }
+        return if (rows.isEmpty()) "" else rows.joinToString(nl) + nl
+    }
+
     /** "web-1 2026-12-28 0315.log": the tab's title (made safe for Windows) and when logging started. */
     fun fileName(title: String, at: java.time.LocalDateTime): String {
         val safe = title.map { if (it in "\\/:*?\"<>|" || it < ' ') '_' else it }.joinToString("").trim().trimEnd('.').ifEmpty { "session" }.take(60)

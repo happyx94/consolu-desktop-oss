@@ -158,6 +158,8 @@ fun installTerminalShortcuts(app: AppState) {
     TerminalShortcuts.jumpHandler = { n -> val ok = app.sessions?.jumpTo(n) == true; if (ok) app.nav = Nav.SESSIONS; ok }
     // a terminal has the keyboard, so the Sessions screen is showing
     TerminalShortcuts.handler = { s -> runAppShortcut(app, s, inTerminal = true) }
+    // 1.2.0: the keyboard layout decides the split keys' fallbacks (LayoutKeys)
+    com.lulabs.consolu.desktop.term.LayoutKeys.refresh(0)
 }
 
 /**
@@ -181,6 +183,7 @@ fun runAppShortcut(app: AppState, s: AppShortcut, inTerminal: Boolean): Boolean 
         AppShortcut.SETTINGS -> { app.nav = Nav.SETTINGS; true }
         AppShortcut.FIND -> if (activeId != null && onSessions) { sessions.showFind(); true } else false
         AppShortcut.DUPLICATE -> if (activeId != null && onSessions && engine != null) { engine.duplicate(activeId); true } else false
+        AppShortcut.REOPEN_CLOSED -> if (engine != null && engine.closedTabs.isNotEmpty()) { app.nav = Nav.SESSIONS; engine.reopenClosed(); true } else false
         else -> onSessions && engine?.paneAction(s) == true
     }
 }

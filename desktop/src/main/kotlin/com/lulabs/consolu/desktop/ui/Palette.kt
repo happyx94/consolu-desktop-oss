@@ -38,6 +38,8 @@ import androidx.compose.material.icons.outlined.SettingsEthernet
 import androidx.compose.material.icons.outlined.VerticalSplit
 import androidx.compose.material.icons.outlined.HorizontalSplit
 import androidx.compose.material.icons.outlined.Fullscreen
+import androidx.compose.material.icons.outlined.Restore
+import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
@@ -94,7 +96,7 @@ fun openPalette(app: AppState, initial: String = "") {
 }
 
 /** Every entry the palette can show right now (unfiltered). */
-private fun paletteEntries(app: AppState, dark: Boolean, setQuery: (String) -> Unit): List<PaletteEntry> {
+internal fun paletteEntries(app: AppState, dark: Boolean, setQuery: (String) -> Unit): List<PaletteEntry> {
     val out = ArrayList<PaletteEntry>()
     val sessions = app.sessions
     for (h in app.stores.hosts.sorted()) {
@@ -153,6 +155,10 @@ private fun paletteEntries(app: AppState, dark: Boolean, setQuery: (String) -> U
     if (sessions != null && activeTab != null && (activeTab.state == TabState.FAILED || activeTab.state == TabState.DISCONNECTED)) {
         act("reconnect", icon = Icons.Outlined.Refresh) { app.nav = Nav.SESSIONS; sessions.reconnect(activeTab.id) }
     }
+    // 1.2.0: every dropped session at once, the tab closed last, and the pane's output as a file
+    if (engine != null && engine.droppedTabs().size >= 2) act("reconnect_all", icon = Icons.Outlined.Refresh) { app.nav = Nav.SESSIONS; engine.reconnectAll() }
+    if (engine != null && engine.closedTabs.isNotEmpty()) act("reopen_closed", keys(com.lulabs.consolu.desktop.term.AppShortcut.REOPEN_CLOSED), Icons.Outlined.Restore) { app.nav = Nav.SESSIONS; engine.reopenClosed() }
+    if (engine != null && activeTab != null && engine.tabById(activeTab.id)?.terminal != null) act("save_output", icon = Icons.Outlined.Save) { app.nav = Nav.SESSIONS; engine.saveOutput(activeTab.id) }
     act("run_snippet", icon = Icons.Outlined.PlayArrow) { setQuery("#") }
     act("import_backup", icon = Icons.Outlined.FileDownload) { openBackupImport(app) }
     return out
@@ -207,7 +213,7 @@ private fun Palette(app: AppState, initial: String, close: () -> Unit) {
         Column(Modifier.width(640.dp).probe("palette-card").background(t.surface, RoundedCornerShape(12.dp)).border(1.dp, t.line, RoundedCornerShape(12.dp)).padding(8.dp)) {
             TextField(
                 field, { field = it; sel = 0 },
-                modifier = Modifier.fillMaxWidth().focusRequester(focus).onPreviewKeyEvent { e ->
+                modifier = Modifier.fillMaxWidth().probe("palette-field").focusRequester(focus).onPreviewKeyEvent { e ->
                     if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                     when (e.key) {
                         Key.DirectionDown -> { if (items.isNotEmpty()) sel = (sel + 1) % items.size; true }

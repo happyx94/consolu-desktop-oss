@@ -89,6 +89,18 @@ internal fun KeyboardSettings(app: AppState) {
             Text(tr("kbd.conflicts", conflicts.size), color = t.text, fontSize = 13.sp)
         }
     }
+    // 1.2.0: on a keyboard without the default split keys (AZERTY, Japanese), say which key stands in for them
+    androidx.compose.runtime.LaunchedEffect(Unit) { com.lulabs.consolu.desktop.term.LayoutKeys.refresh(0) }
+    val layoutNotes = listOf(AppShortcut.SPLIT_RIGHT to "=", AppShortcut.SPLIT_DOWN to "-").mapNotNull { (a, ch) ->
+        val extra = com.lulabs.consolu.desktop.term.LayoutKeys.extras(a).firstOrNull()
+        if (extra == null || Keymap.isCustom(a)) null else tr("kbd.layout", ch, extra.label, tr(Keymap.META[a]!!.labelKey))
+    }
+    if (layoutNotes.isNotEmpty()) {
+        Column(Modifier.fillMaxWidth().probe("keys-layout-note").background(t.surface2, RoundedCornerShape(10.dp)).padding(horizontal = 12.dp, vertical = 8.dp)) {
+            for (n in layoutNotes) Text(n, color = t.text, fontSize = 13.sp)
+            Text(tr("kbd.layout_change"), color = t.muted, fontSize = 12.5.sp)
+        }
+    }
     for (g in KeyGroup.values()) {
         val rows = Keymap.META.filter { it.value.group == g }
         if (rows.isEmpty()) continue

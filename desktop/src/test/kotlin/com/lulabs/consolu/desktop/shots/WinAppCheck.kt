@@ -71,6 +71,12 @@ import javax.swing.SwingUtilities
  *    see in dark and light (contrast of the switch against the panel);
  *  - What's new (dark and light);
  *  - at this scale the cards' buttons and the switch sit inside the window.
+ * 1.2.0 adds:
+ *  - a French AZERTY keyboard (no - key): Settings → Keyboard says Alt+Shift+) splits down, and that key splits;
+ *  - Reconnect all dropped tabs from the tab menu brings two dropped tabs back;
+ *  - Save output writes the pane's text; Reopen closed tab (palette) brings a closed split tab back, both panes;
+ *  - What's new shows once after an upgrade and not again on the next start (version read back from disk);
+ *  - What's new and the paste card in Traditional Chinese, inside the window.
  * Screenshots go to the folder in args[0]. Prints `CHECK PASS|FAIL …`; exit 2 on any FAIL.
  */
 private val wr = ArrayList<String>()
@@ -602,4 +608,180 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
         click(w, "whats-new-ok")
         ck("[$tag] Got it closes the card", waitUntil(3_000) { app.modals.isEmpty() })
     }
+
+    sw { app.modals.clear(); app.setTheme(Theme.DARK) }
+
+    // ================================================================ 13. a keyboard without a - key (French AZERTY): Alt+Shift+) splits down
+    val azerty = com.lulabs.consolu.desktop.term.LayoutKeys.of("0000040c", mapOf(0x29 to '\u00b2', 0x0C to ')', 0x0D to '=', 0x1B to '$',
+        0x28 to '\u00f9', 0x2B to '*', 0x33 to ',', 0x34 to ';', 0x35 to ':', 0x56 to '<'))
+    sw { com.lulabs.consolu.desktop.term.LayoutKeys.forceForTest(azerty); app.nav = Nav.SETTINGS; app.settingsJump = SettingsSection.KEYBOARD }
+    ck("AZERTY: Settings → Keyboard says which key splits down", waitUntil(4_000) { UiProbe.rects["keys-layout-note"] != null })
+    Thread.sleep(800)
+    reveal(w, "keys-layout-note", mid)
+    ck("AZERTY: the note sits inside the window", inside(w, "keys-layout-note"))
+    ck("AZERTY: Split down lists Alt+Shift+) (${Keymap.labels(AppShortcut.SPLIT_DOWN)})", Keymap.labels(AppShortcut.SPLIT_DOWN) == listOf("Alt+Shift+-", "Alt+Shift+)"))
+    shot(w, File(out, "11-azerty-keys.png"), 200)
+    sw { app.connect(lab); app.nav = Nav.SESSIONS }
+    val z1 = engine.tabObjects.firstOrNull { it.host.id == lab.id }
+    ck("AZERTY: tab connects", waitUntil(40_000) { live(z1) })
+    sw { z1!!.terminal!!.focus() }; Thread.sleep(600)
+    // the ) key with Alt+Shift as Java reports it on that layout (Robot types through the runner's US layout)
+    fun postKey(code: Int, mods: Int) {
+        sw {
+            val owner = java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().focusOwner ?: w
+            val now = System.currentTimeMillis()
+            val q = java.awt.Toolkit.getDefaultToolkit().systemEventQueue
+            q.postEvent(KeyEvent(owner, KeyEvent.KEY_PRESSED, now, mods, code, KeyEvent.CHAR_UNDEFINED))
+            q.postEvent(KeyEvent(owner, KeyEvent.KEY_RELEASED, now + 30, mods, code, KeyEvent.CHAR_UNDEFINED))
+        }
+        Thread.sleep(400)
+    }
+    postKey(KeyEvent.VK_RIGHT_PARENTHESIS, InputEvent.ALT_DOWN_MASK or InputEvent.SHIFT_DOWN_MASK)
+    ck("AZERTY: Alt+Shift+) splits the pane", waitUntil(4_000) { engine.tabObjects.size == 2 })
+    val z2 = engine.tabObjects.firstOrNull { it !== z1 }
+    ck("AZERTY: … down (stacked), and the new pane connects", z2 != null && engine.layoutOf(z1!!.group)?.let { it is com.lulabs.consolu.desktop.session.PaneNode.Split && it.dir == com.lulabs.consolu.desktop.session.SplitDir.DOWN } == true && waitUntil(40_000) { live(z2) })
+    sw { com.lulabs.consolu.desktop.term.LayoutKeys.forceForTest(com.lulabs.consolu.desktop.term.LayoutKeys.US); z2?.terminal?.focus() }
+    Thread.sleep(600)
+    postKey(KeyEvent.VK_RIGHT_PARENTHESIS, InputEvent.ALT_DOWN_MASK or InputEvent.SHIFT_DOWN_MASK)
+    Thread.sleep(800)
+    ck("negative control: on US English Alt+Shift+) splits nothing", engine.tabObjects.size == 2)
+    sw { com.lulabs.consolu.desktop.term.LayoutKeys.forceForTest(null); engine.closeTabs(engine.tabObjects.map { it.id }) }
+    waitUntil(5_000) { engine.tabObjects.isEmpty() }
+
+    // ================================================================ 14. Reconnect all dropped tabs (tab menu)
+    sw { app.connect(lab) }
+    val r1 = engine.tabObjects.firstOrNull { it.host.id == lab.id }
+    ck("reconnect all: first tab connects", waitUntil(40_000) { live(r1) })
+    var r2: Tab? = null
+    sw { r2 = engine.duplicate(r1!!.id) }
+    ck("reconnect all: second tab connects", waitUntil(40_000) { live(r2) })
+    val opened = shellsStarted.get()
+    sw { engine.disconnect(r1!!.id); engine.disconnect(r2!!.id) }
+    ck("reconnect all: both tabs dropped", waitUntil(5_000) { engine.droppedTabs().size == 2 })
+    val reco = tabMenuItem(w, r2!!, com.lulabs.consolu.desktop.i18n.tr("reco.all"))
+    ck("reconnect all: the tab menu offers it", reco != null)
+    shot(w, File(out, "12-reconnect-all-menu.png"), 300)
+    reco?.let { move(it); press(InputEvent.BUTTON1_DOWN_MASK) }
+    val back = waitUntil(40_000) { live(r1) && live(r2) && shellsStarted.get() - opened >= 2 }
+    ck("reconnect all: both tabs connect again (${shellsStarted.get() - opened} new shells)", back)
+    ck("reconnect all: gone from the menu once nothing is dropped", sw2 { engine.droppedTabs().isEmpty() && com.lulabs.consolu.desktop.session.TabMenu.entries(engine, r2!!).none { it.first == "reco.all" } })
+
+    // ================================================================ 15. Save output: the pane's text as a file (tab menu entry + the write)
+    sw { r1!!.terminal!!.focus(); engine.activate(r1!!.id) }; Thread.sleep(500)
+    typeKeys("echo saved line\n")
+    ck("save output: command ran", waitUntil(4_000) { lines(r1, "saved line") == 1 })
+    val outItem = tabMenuItem(w, r1!!, com.lulabs.consolu.desktop.i18n.tr("out.save"))
+    ck("save output: the tab menu offers it", outItem != null)
+    robot.keyPress(KeyEvent.VK_ESCAPE); robot.keyRelease(KeyEvent.VK_ESCAPE); Thread.sleep(300)
+    val outFile = File(dir, "pane-output.txt")
+    var wrote = false
+    sw { wrote = engine.saveOutputTo(r1!!.id, outFile) }
+    val saved = if (outFile.isFile) outFile.readText() else ""
+    ck("save output: the file has the pane's lines (${saved.length} chars)", wrote && saved.lines().any { it.trimEnd() == "saved line" } && saved.contains("ready"))
+    ck("save output: no empty rows at the end", saved.isNotEmpty() && !saved.trimEnd('\r', '\n').endsWith("\n") && !saved.endsWith("\n\n") && !saved.endsWith("\r\n\r\n"))
+    sw { engine.closeTabs(engine.tabObjects.map { it.id }) }
+    waitUntil(5_000) { engine.tabObjects.isEmpty() }
+
+    // ================================================================ 16. Reopen closed tab (palette) brings a split tab back
+    sw { app.connect(lab) }
+    val o1 = engine.tabObjects.firstOrNull { it.host.id == lab.id }
+    ck("reopen: tab connects", waitUntil(40_000) { live(o1) })
+    sw { engine.split(o1!!.id, com.lulabs.consolu.desktop.session.SplitDir.RIGHT) }
+    ck("reopen: split into two panes", waitUntil(40_000) { engine.tabObjects.size == 2 && engine.tabObjects.all { live(it) } })
+    sw { engine.requestCloseTab(o1!!.id) }
+    // connected: the Close card asks first; Enter = Close tab (it has the focus)
+    if (waitUntil(3_000) { engine.closeAsk != null }) { Thread.sleep(500); chord(KeyEvent.VK_ENTER) }
+    ck("reopen: the tab closed", waitUntil(5_000) { engine.tabObjects.isEmpty() })
+    ck("reopen: remembered (${engine.closedTabs.size})", engine.closedTabs.size == 1 && engine.closedTabs[0].tabs.size == 2)
+    sw { com.lulabs.consolu.desktop.ui.openPalette(app) }
+    ck("reopen: palette opens", waitUntil(3_000) { app.modals.any { it.tag == "palette" } })
+    Thread.sleep(700)
+    // after a tab closes the keyboard may sit on the window: click into the search field first
+    click(w, "palette-field")
+    typeKeys("reopen closed")
+    ck("reopen: the palette lists Reopen closed tab", waitUntil(3_000) { UiProbe.rects["palette-field"] != null } && sw2 {
+        com.lulabs.consolu.desktop.ui.PaletteModel.filter(com.lulabs.consolu.desktop.ui.paletteEntries(app, true) { }, "reopen closed").firstOrNull()?.id == "act:reopen_closed" })
+    shot(w, File(out, "13-palette-reopen.png"), 300)
+    chord(KeyEvent.VK_ENTER)
+    ck("reopen: the tab is back with both panes, split", waitUntil(5_000) { engine.tabObjects.size == 2 && engine.tabObjects.map { it.group }.distinct().size == 1 && engine.layoutOf(engine.tabObjects[0].group) != null })
+    ck("reopen: both panes connect", waitUntil(40_000) { engine.tabObjects.size == 2 && engine.tabObjects.all { live(it) } })
+    ck("reopen: nothing left to reopen", engine.closedTabs.isEmpty())
+    shot(w, File(out, "14-reopened.png"), 300)
+    // a pane whose shell exits isn't a tab the user closed: not remembered
+    sw { engine.tabObjects.last().terminal!!.focus(); engine.activate(engine.tabObjects.last().id) }; Thread.sleep(400)
+    typeKeys("exit\n")
+    ck("reopen: a pane whose shell exited closes", waitUntil(5_000) { engine.tabObjects.size == 1 })
+    ck("negative control: … and isn't offered for reopening", engine.closedTabs.isEmpty())
+    sw { engine.closeTabs(engine.tabObjects.map { it.id }); app.modals.clear() }
+    waitUntil(5_000) { engine.tabObjects.isEmpty() }
+
+    // ================================================================ 17. What's new: once after an upgrade, not again on the next start
+    sw { app.updatePrefs { it.copy(lastSeenVersion = "1.1.0") } }
+    var shown = false
+    sw { shown = com.lulabs.consolu.desktop.ui.WhatsNew.atStart(app, hadData = true) }
+    ck("upgrade from 1.1.0: What's new shows", shown && waitUntil(3_000) { UiProbe.rects["whats-new-ok"] != null })
+    Thread.sleep(500)
+    clickUntil(w, "whats-new-ok") { app.modals.isEmpty() }
+    // the next start reads desktop_prefs.json again: a fresh store on the same folder
+    val stored = com.lulabs.consolu.desktop.platform.DesktopPrefsStore(dir).get().lastSeenVersion
+    ck("the shown version is on disk ($stored)", stored == com.lulabs.consolu.desktop.app.APP_VERSION)
+    ck("next start: decided not to show it", com.lulabs.consolu.desktop.ui.WhatsNew.decide(stored, com.lulabs.consolu.desktop.app.APP_VERSION, hadData = true) == com.lulabs.consolu.desktop.ui.WhatsNew.Decision.NOTHING)
+    var again = true
+    sw { again = com.lulabs.consolu.desktop.ui.WhatsNew.atStart(app, hadData = true) }
+    Thread.sleep(800)
+    ck("next start: no card", !again && app.modals.none { it.tag == com.lulabs.consolu.desktop.ui.WhatsNew.TAG })
+
+    // ================================================================ 18. Traditional Chinese: What's new and the paste card fit
+    sw { app.setLanguage("zh_TW") }
+    Thread.sleep(800)
+    for (th in listOf(Theme.LIGHT, Theme.DARK)) {
+        val tag = th.name.lowercase()
+        sw { app.setTheme(th); com.lulabs.consolu.desktop.ui.WhatsNew.open(app) }
+        ck("[zh $tag] What's new opens", waitUntil(4_000) { UiProbe.rects["whats-new-ok"] != null })
+        Thread.sleep(700)
+        val names = com.lulabs.consolu.desktop.ui.WhatsNew.HIGHLIGHTS.map { "whats-new-item:$it" } + "whats-new-ok"
+        ck("[zh $tag] What's new: every line and 知道了 inside the window", names.all { inside(w, it) })
+        val missing = com.lulabs.consolu.desktop.ui.WhatsNew.HIGHLIGHTS.flatMap { listOf("wn.$it", "wn.$it.d") }.filter { k -> com.lulabs.consolu.desktop.i18n.tr(k) == k || com.lulabs.consolu.desktop.i18n.tr(k).none { it.code > 0x2E80 } }
+        ck("[zh $tag] What's new text is Chinese (missing: $missing)", missing.isEmpty())
+        shot(w, File(out, "15-whats-new-zh-$tag.png"), 200)
+        click(w, "whats-new-ok")
+        ck("[zh $tag] 知道了 closes the card", waitUntil(3_000) { app.modals.isEmpty() })
+    }
+    sw { app.connect(lab); app.nav = Nav.SESSIONS }
+    val zt = engine.tabObjects.firstOrNull { it.host.id == lab.id }
+    ck("[zh] tab connects", waitUntil(40_000) { live(zt) })
+    sw { zt!!.terminal!!.focus() }; Thread.sleep(500)
+    setClip("echo z1\r\necho z2\r\n")
+    chord(KeyEvent.VK_CONTROL, KeyEvent.VK_V)
+    ck("[zh] paste card shows", waitUntil(3_000) { app.modals.size == 1 && UiProbe.rects["paste-ok"] != null })
+    Thread.sleep(500)
+    ck("[zh] paste card buttons inside the window", inside(w, "paste-ok") && inside(w, "paste-cancel"))
+    shot(w, File(out, "16-paste-card-zh.png"), 300)
+    chord(KeyEvent.VK_ESCAPE)
+    ck("[zh] Esc: nothing pasted", waitUntil(2_000) { app.modals.isEmpty() } && lines(zt, "z1") == 0)
+    sw { app.setLanguage("en"); engine.closeTabs(engine.tabObjects.map { it.id }) }
+}
+
+private fun <T> sw2(block: () -> T): T { var r: T? = null; SwingUtilities.invokeAndWait { r = block() }; @Suppress("UNCHECKED_CAST") return r as T }
+
+/** Right-clicks the tab and returns the screen point of the menu item labelled [label], or null. */
+private fun tabMenuItem(w: java.awt.Window, tab: Tab, label: String): java.awt.Point? {
+    for (i in 1..3) {
+        click(w, "tab:" + tab.id, InputEvent.BUTTON3_DOWN_MASK)
+        var item: java.awt.Point? = null
+        waitUntil(3_000) {
+            sw {
+                item = null
+                fun walk(c: java.awt.Component) {
+                    if (c is javax.swing.JMenuItem && c.isShowing && c.text == label) item = c.locationOnScreen.let { p -> java.awt.Point(p.x + c.width / 2, p.y + c.height / 2) }
+                    if (c is java.awt.Container) c.components.forEach { walk(it) }
+                }
+                for (wnd in java.awt.Window.getWindows()) if (wnd.isShowing) walk(wnd)
+            }
+            item != null
+        }
+        if (item != null) return item
+        robot.keyPress(KeyEvent.VK_ESCAPE); robot.keyRelease(KeyEvent.VK_ESCAPE); Thread.sleep(300)
+    }
+    return null
 }

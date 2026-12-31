@@ -28,6 +28,8 @@ object TabMenu {
         if (engine.isSplit(tab)) (if (engine.zoomedPane(tab.group) != null) "pane.unzoom" else "pane.zoom") to true else null,
         // 0.1.19: log the (focused) pane's output to a text file
         (if (tab.terminal?.logFile != null) "log.stop" else "log.start") to (tab.terminal != null),
+        // 1.2.0: what the pane shows now (screen + scrollback) as a text file
+        "out.save" to (tab.terminal != null),
         // 0.1.20: Type into all tabs: start (every connected session), or add / take out this tab, or stop
         when {
             !Broadcast.isOn(engine) -> "bcast.menu.start" to (Broadcast.isLive(tab) && engine.tabObjects.count { Broadcast.isLive(it) } > 1)
@@ -35,6 +37,8 @@ object TabMenu {
             else -> "bcast.menu.include" to Broadcast.isLive(tab)
         },
         if (Broadcast.isOn(engine)) "bcast.menu.stop" to true else null,
+        // 1.2.0: several sessions dropped (sleep, Wi-Fi): bring them all back at once
+        if (engine.droppedTabs().size >= 2) "reco.all" to true else null,
         "uic.tab.close_others" to (engine.groupIds().size > 1),
         "session.tab.close" to true,
     )
@@ -79,6 +83,8 @@ object TabMenu {
             "bcast.menu.stop" -> Broadcast.stop()
             "log.start" -> engine.startLog(tab.id)
             "log.stop" -> engine.stopLog(tab.id)
+            "out.save" -> engine.saveOutput(tab.id)
+            "reco.all" -> engine.reconnectAll()
             "uic.tab.close_others" -> engine.requestClose(engine.tabObjects.filter { it.group != tab.group }.map { it.id })
             "session.tab.close" -> engine.requestCloseTab(tab.id)
         }
@@ -94,7 +100,7 @@ object TabMenu {
               accels: Map<String, KeyStroke?> = accelerators(null, null), onPick: (String) -> Unit): JPopupMenu {
         val menu = ThemedPopupMenu(dark)
         for ((key, enabled) in entries) {
-            if (key == "session.tab.close" || key == "pane.split_right" || key == "log.start" || key == "log.stop" || key == "bcast.menu.start" || key == "bcast.menu.include" || key == "bcast.menu.exclude") menu.addSeparator()
+            if (key == "session.tab.close" || key == "reco.all" || key == "pane.split_right" || key == "log.start" || key == "log.stop" || key == "bcast.menu.start" || key == "bcast.menu.include" || key == "bcast.menu.exclude") menu.addSeparator()
             val item = JMenuItem(tr(key))
             item.isEnabled = enabled
             accels[key]?.let { item.accelerator = shown(it) }
