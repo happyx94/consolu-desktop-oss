@@ -624,7 +624,8 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     sw { app.connect(lab); app.nav = Nav.SESSIONS }
     val z1 = engine.tabObjects.firstOrNull { it.host.id == lab.id }
     ck("AZERTY: tab connects", waitUntil(40_000) { live(z1) })
-    sw { z1!!.terminal!!.focus() }; Thread.sleep(600)
+    sw { z1!!.terminal!!.focus() }
+    ck("AZERTY: the terminal has the keyboard", waitUntil(3_000) { focusedTerminal(engine) === z1 })
     // the ) key with Alt+Shift as Java reports it on that layout (Robot types through the runner's US layout)
     fun postKey(code: Int, mods: Int) {
         sw {
@@ -641,7 +642,7 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     val z2 = engine.tabObjects.firstOrNull { it !== z1 }
     ck("AZERTY: … down (stacked), and the new pane connects", z2 != null && engine.layoutOf(z1!!.group)?.let { it is com.lulabs.consolu.desktop.session.PaneNode.Split && it.dir == com.lulabs.consolu.desktop.session.SplitDir.DOWN } == true && waitUntil(40_000) { live(z2) })
     sw { com.lulabs.consolu.desktop.term.LayoutKeys.forceForTest(com.lulabs.consolu.desktop.term.LayoutKeys.US); z2?.terminal?.focus() }
-    Thread.sleep(600)
+    waitUntil(3_000) { focusedTerminal(engine) === z2 }
     postKey(KeyEvent.VK_RIGHT_PARENTHESIS, InputEvent.ALT_DOWN_MASK or InputEvent.SHIFT_DOWN_MASK)
     Thread.sleep(800)
     ck("negative control: on US English Alt+Shift+) splits nothing", engine.tabObjects.size == 2)
@@ -670,6 +671,11 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     sw { r1!!.terminal!!.focus(); engine.activate(r1!!.id) }; Thread.sleep(500)
     typeKeys("echo saved line\n")
     ck("save output: command ran", waitUntil(4_000) { lines(r1, "saved line") == 1 })
+    // wide (CJK) characters and a line longer than the pane (the terminal wraps it)
+    val longLine = "L" + "0123456789".repeat(40)
+    sw { r1!!.terminal!!.type("echo 中文寬字元 ok\r"); r1!!.terminal!!.type("echo $longLine\r") }
+    waitUntil(4_000) { screenOf(r1).lines().count { it.startsWith("0123456789") } >= 2 && screenOf(r1).contains("中") }
+    Thread.sleep(300)
     val outItem = tabMenuItem(w, r1!!, com.lulabs.consolu.desktop.i18n.tr("out.save"))
     ck("save output: the tab menu offers it", outItem != null)
     robot.keyPress(KeyEvent.VK_ESCAPE); robot.keyRelease(KeyEvent.VK_ESCAPE); Thread.sleep(300)
@@ -678,6 +684,8 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     sw { wrote = engine.saveOutputTo(r1!!.id, outFile) }
     val saved = if (outFile.isFile) outFile.readText() else ""
     ck("save output: the file has the pane's lines (${saved.length} chars)", wrote && saved.lines().any { it.trimEnd() == "saved line" } && saved.contains("ready"))
+    ck("save output: CJK text has no filler cells", saved.lines().any { it.trimEnd() == "中文寬字元 ok" } && !saved.contains('\uE000'))
+    ck("save output: a wrapped line is saved as one line", saved.lines().any { it.trimEnd() == longLine })
     ck("save output: no empty rows at the end", saved.isNotEmpty() && !saved.trimEnd('\r', '\n').endsWith("\n") && !saved.endsWith("\n\n") && !saved.endsWith("\r\n\r\n"))
     sw { engine.closeTabs(engine.tabObjects.map { it.id }) }
     waitUntil(5_000) { engine.tabObjects.isEmpty() }
@@ -689,8 +697,8 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     sw { engine.split(o1!!.id, com.lulabs.consolu.desktop.session.SplitDir.RIGHT) }
     ck("reopen: split into two panes", waitUntil(40_000) { engine.tabObjects.size == 2 && engine.tabObjects.all { live(it) } })
     sw { engine.requestCloseTab(o1!!.id) }
-    // connected: the Close card asks first; Enter = Close tab (it has the focus)
-    if (waitUntil(3_000) { engine.closeAsk != null }) { Thread.sleep(500); chord(KeyEvent.VK_ENTER) }
+    // connected: the Close card asks first; click its Close tab button
+    if (waitUntil(3_000) { engine.closeAsk != null }) { Thread.sleep(600); clickUntil(w, "close-confirm", 4_000) { engine.closeAsk == null } }
     ck("reopen: the tab closed", waitUntil(5_000) { engine.tabObjects.isEmpty() })
     ck("reopen: remembered (${engine.closedTabs.size})", engine.closedTabs.size == 1 && engine.closedTabs[0].tabs.size == 2)
     sw { com.lulabs.consolu.desktop.ui.openPalette(app) }

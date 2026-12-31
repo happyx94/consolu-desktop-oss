@@ -4,22 +4,22 @@ Small things that save time every day, and split shortcuts that work on more key
 
 ## New
 
-- **Reconnect all dropped tabs.** After the PC sleeps for a long time or the network changes, every dropped session comes back with one click, from any tab's right-click menu or the command palette (Ctrl+Shift+P). It only shows when two or more tabs are down.
+- **Reconnect all dropped tabs.** After the PC sleeps for a long time or the network changes, every dropped session comes back with one click, from any tab's right-click menu or the command palette (Ctrl+Shift+P). It shows when two or more tabs have dropped (a split tab counts once).
 - **Reopen closed tab.** Closed a tab by mistake? Find **Reopen closed tab** in the palette. It opens the same host again with the same name and route, and a split tab comes back split. It has no shortcut by default; you can give it one in **Settings → Keyboard**. The last 10 closed tabs are remembered until you quit.
 - **Save output…** in the tab menu (and **Save output to a file** in the palette) saves what the pane shows, scrollback included, as a plain text file.
 
 ## Fixes
 
-- **Split shortcuts on French, Belgian and Japanese keyboards.** Alt+Shift+= and Alt+Shift+- need a key that types = or - without Shift, which those keyboards don't have. Consolu now also accepts the key in the same place on the keyboard: on AZERTY, **Alt+Shift+)** splits down; on a Japanese keyboard, **Alt+Shift+^** splits right. **Settings → Keyboard** and the shortcut sheet (Ctrl+/) show which key it is. German, Spanish, Italian, UK and US keyboards keep working as before.
-- Keys that Java has no name for (such as ß or ù) can now be used in your own shortcuts.
+- **Split shortcuts on keyboards without a separate - or = key.** Alt+Shift+= and Alt+Shift+- need a key outside the number pad that types = or - without Shift. French AZERTY types - on the 6 key, which counts as the 6 key for shortcuts, so **Alt+Shift+)**, the key in the same place as the US -, now splits down too. The same rule applies to any other layout that lacks those keys. **Settings → Keyboard** and the shortcut sheet (Ctrl+/) show which key it is. German, Belgian, Spanish, UK and US keyboards keep working as before.
+- Keys such as ß or ù can now be used in your own shortcuts.
 
 ## Tested on every build
 
-On top of the 1.1.0 checks, each Windows build now also goes through, with real mouse and keyboard input:
+On top of the 1.1.0 checks, each Windows build now also goes through:
 
-- the French AZERTY key for Split down, and Settings → Keyboard naming it
+- the French AZERTY key for Split down (simulated layout), and Settings → Keyboard naming it
 - Reconnect all dropped tabs from the tab menu
-- Save output, and Reopen closed tab bringing back a split tab with both panes
+- Save output writing the file (wide Chinese characters and long wrapped lines included), and Reopen closed tab from the palette bringing back a split tab with both panes
 - the What's new card showing once after an upgrade and not again on the next start
 - the What's new card and the paste card in Traditional Chinese
 
@@ -33,22 +33,22 @@ On top of the 1.1.0 checks, each Windows build now also goes through, with real 
 
 ## 新功能
 
-- **全部重新連線。** 電腦睡眠很久或網路換過之後，從任一分頁的右鍵選單或命令面板（Ctrl+Shift+P）按一下，就能把所有中斷的工作階段接回來。只有兩個以上分頁中斷時才會出現。
+- **全部重新連線。** 電腦睡眠很久或網路變更後，從任一分頁的右鍵選單或命令面板（Ctrl+Shift+P）按一下，就能重新連上所有中斷的工作階段。有兩個以上分頁中斷時才會出現（分割的分頁算一個）。
 - **重新開啟已關閉的分頁。** 不小心關掉分頁？在命令面板找「重新開啟已關閉的分頁」。它會用同樣的名稱和路線重新連到同一台主機，分割的分頁也會恢復分割。預設沒有快速鍵，可以在「設定 → 鍵盤」指定。關閉程式前，最近關閉的 10 個分頁都會記得。
 - 分頁選單的 **「儲存輸出內容…」**（命令面板裡是「把輸出內容存成檔案」）會把窗格目前的內容（含捲動緩衝區）存成文字檔。
 
 ## 修正
 
-- **法文、比利時和日文鍵盤的分割快速鍵。** Alt+Shift+= 和 Alt+Shift+- 需要一個不按 Shift 就能打出 = 或 - 的鍵，這些鍵盤沒有。現在 Consolu 也接受鍵盤上同一位置的按鍵：AZERTY 鍵盤用 **Alt+Shift+)** 向下分割；日文鍵盤用 **Alt+Shift+^** 向右分割。「設定 → 鍵盤」和快速鍵一覽（Ctrl+/）會顯示是哪個鍵。德文、西班牙文、義大利文、英式和美式鍵盤照舊可用。
-- Java 沒有名稱的按鍵（例如 ß 或 ù）現在也能用在自訂快速鍵。
+- **沒有單獨 - 或 = 鍵的鍵盤也能用分割快速鍵。** Alt+Shift+= 和 Alt+Shift+- 需要數字鍵台以外、不按 Shift 就能打出 = 或 - 的鍵。法文 AZERTY 鍵盤是用 6 鍵打 -，但快速鍵會把它當成 6 鍵，所以現在和美式 - 鍵同位置的 **Alt+Shift+)** 也能向下分割。其他缺少這些鍵的鍵盤配置也適用同樣的規則。「設定 → 鍵盤」和快速鍵一覽（Ctrl+/）會顯示是哪個鍵。德文、比利時、西班牙文、英式和美式鍵盤照舊可用。
+- ß、ù 這類按鍵現在也能用在自訂快速鍵。
 
 ## 每次建置都會測試
 
-除了 1.1.0 的檢查，每次 Windows 建置還會用實際的滑鼠和鍵盤操作檢查：
+除了 1.1.0 的檢查，每次 Windows 建置還會檢查：
 
-- AZERTY 鍵盤的向下分割按鍵，以及「設定 → 鍵盤」的說明
+- 法文 AZERTY 鍵盤的向下分割按鍵（模擬鍵盤配置），以及「設定 → 鍵盤」的說明
 - 從分頁選單全部重新連線
-- 儲存輸出內容，以及重新開啟已關閉的分割分頁（兩個窗格都回來）
+- 儲存輸出內容（含中文全形字和自動換行的長行），以及從命令面板重新開啟已關閉的分割分頁（兩個窗格都回來）
 - 「新功能」卡片在升級後只出現一次，下次啟動不會再出現
 - 繁體中文的「新功能」卡片和貼上確認卡片
 

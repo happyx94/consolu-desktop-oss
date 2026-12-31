@@ -59,6 +59,12 @@ class LayoutKeysTest {
         // setting exactly the shown defaults is "no change"
         Keymap.set(AppShortcut.SPLIT_DOWN, Keymap.defaults(AppShortcut.SPLIT_DOWN))
         assertTrue(!Keymap.isCustom(AppShortcut.SPLIT_DOWN))
+        // removing the extra key (× on its chip) sticks: only Alt+Shift+- is left
+        Keymap.set(AppShortcut.SPLIT_DOWN, Keymap.bindings(AppShortcut.SPLIT_DOWN) - altShift(KeyEvent.VK_RIGHT_PARENTHESIS))
+        assertTrue(Keymap.isCustom(AppShortcut.SPLIT_DOWN))
+        assertEquals(listOf("Alt+Shift+-"), Keymap.labels(AppShortcut.SPLIT_DOWN))
+        assertNull(Keymap.lookup(altShift(KeyEvent.VK_RIGHT_PARENTHESIS)))
+        Keymap.reset(AppShortcut.SPLIT_DOWN)
     }
 
     @Test fun japaneseSplitsRightWithTheCaretKey() {
@@ -82,6 +88,12 @@ class LayoutKeysTest {
         assertEquals("Alt+Shift+ß", KeyChord(0x010000DF, alt = true, shift = true).label)
         assertEquals(0x010000DF, LayoutKeys.javaKey('ß'))
         assertEquals(KeyEvent.VK_RIGHT_PARENTHESIS, LayoutKeys.javaKey(')'))
+        assertEquals(KeyEvent.VK_CIRCUMFLEX, LayoutKeys.javaKey('^'))
+        assertEquals(KeyEvent.VK_MINUS, LayoutKeys.javaKey('-'))
+        // a letter with an accent (Hungarian ó in the US = place) gets the code AWT reports for it
+        assertEquals(KeyEvent.getExtendedKeyCodeForChar('ó'.code), LayoutKeys.javaKey('ó'))
+        // Ctrl+Alt on such a key types an AltGr character: not offered as an app key
+        assertEquals(Keymap.Verdict.SHELL_KEY, Keymap.check(KeyChord(0x010000DF, ctrl = true, alt = true)).verdict)
         // stored and read back like any other key
         assertEquals(KeyChord(0x010000DF, ctrl = true, alt = true), KeyChord.decode(KeyChord(0x010000DF, ctrl = true, alt = true).encode()))
     }

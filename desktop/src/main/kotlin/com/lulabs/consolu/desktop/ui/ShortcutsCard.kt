@@ -76,6 +76,7 @@ object KeyboardShortcuts {
 
 fun openShortcuts(app: AppState) {
     if (app.modals.any { it.tag == "shortcuts" }) return
+    com.lulabs.consolu.desktop.term.LayoutKeys.refresh(0)
     app.push(tag = "shortcuts") { close ->
         val t = LocalTokens.current
         DialogCard(tr("ux.keys.title"), width = 600.dp, subtitle = tr("ux.keys.sub"), buttons = {

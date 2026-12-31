@@ -56,9 +56,6 @@ import javax.swing.SwingUtilities
  * Also sets up [TerminalPrefs] (persisted next to the other stores when the shell passes its data dir to
  * [SessionEngine]'s stores).
  */
-/** How many closed tabs Reopen closed tab remembers. */
-private const val MAX_CLOSED = 10
-
 fun installSessionEngine() {
     SessionsFactory.create = { stores, shell -> SessionEngine(stores, shell) }
 }
@@ -489,7 +486,7 @@ class SessionEngine(
             }
         }
         // a group whose layout didn't come back: its panes become tabs of their own
-        for (t in tabList) if (t.group != t.id && layouts[t.group] == null) t.group = t.id
+        for (t in tabList.subList(before, tabList.size)) if (t.group != t.id && layouts[t.group] == null) t.group = t.id
         activate((activeTab ?: tabList[before]).id)
         return tabList.size - before
     }
@@ -512,10 +509,11 @@ class SessionEngine(
 
     /** Opens the tab closed last again (a new session; splits come back split). False when there is nothing to reopen. */
     fun reopenClosed(): Boolean {
-        while (closedTabs.isNotEmpty()) {
-            val st = closedTabs.removeAt(closedTabs.size - 1)
-            if (restore(st, append = true) > 0) return true
-        }
+        if (closedTabs.isEmpty()) return false
+        val st = closedTabs.removeAt(closedTabs.size - 1)
+        if (restore(st, append = true) > 0) return true
+        // its host was deleted meanwhile: say so rather than opening an older tab
+        shell.notify(tr("reopen.gone"))
         return false
     }
 
@@ -527,9 +525,13 @@ class SessionEngine(
     fun reconnectAll(): Int {
         val list = droppedTabs()
         for (t in list) reconnect(t.id)
-        if (list.isNotEmpty()) shell.notify(com.lulabs.consolu.desktop.i18n.trn("reco.all_done", list.size))
+        val tabs = list.map { it.group }.distinct().size
+        if (list.isNotEmpty()) shell.notify(com.lulabs.consolu.desktop.i18n.trn("reco.all_done", tabs))
         return list.size
     }
+
+    /** How many tabs (a split tab counts once) have a dropped session: Reconnect all shows from 2. */
+    fun droppedTabCount(): Int = droppedTabs().map { it.group }.distinct().size
 
     // ------------------------------------------------------------------------------------------ 1.2.0 save output
     /** Tab menu → Save output…: the pane's screen and scrollback as a text file (the native Save dialog first). */
@@ -544,7 +546,7 @@ class SessionEngine(
     /** [saveOutput] without the dialog (tests): true once written. */
     fun saveOutputTo(id: String, f: java.io.File): Boolean {
         val view = tabById(id)?.terminal ?: return false
-        val text = com.lulabs.consolu.desktop.term.SessionLogs.outputText(view.screenText())
+        val text = com.lulabs.consolu.desktop.term.SessionLogs.outputText(view.outputText())
         return try {
             com.lulabs.consolu.data.AtomicFiles.writeText(f, text)
             shell.notify(tr("out.saved", f.name)); true
@@ -1124,3 +1126,6 @@ class SessionEngine(
 
 /** The notice when closing kept [n] tabs because of unsaved editor changes (pure; tested). */
 internal fun unsavedNotice(n: Int): String = if (n <= 1) tr("session.unsavedEditor") else com.lulabs.consolu.desktop.i18n.trn("session.unsavedEditor_n", n)
+
+/** How many closed tabs Reopen closed tab remembers. */
+private const val MAX_CLOSED = 10

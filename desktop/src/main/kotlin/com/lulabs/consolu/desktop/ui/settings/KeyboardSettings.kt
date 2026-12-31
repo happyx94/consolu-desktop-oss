@@ -96,10 +96,7 @@ internal fun KeyboardSettings(app: AppState) {
         if (extra == null || Keymap.isCustom(a)) null else tr("kbd.layout", ch, extra.label, tr(Keymap.META[a]!!.labelKey))
     }
     if (layoutNotes.isNotEmpty()) {
-        Column(Modifier.fillMaxWidth().probe("keys-layout-note").background(t.surface2, RoundedCornerShape(10.dp)).padding(horizontal = 12.dp, vertical = 8.dp)) {
-            for (n in layoutNotes) Text(n, color = t.text, fontSize = 13.sp)
-            Text(tr("kbd.layout_change"), color = t.muted, fontSize = 12.5.sp)
-        }
+        Column(Modifier.fillMaxWidth().probe("keys-layout-note")) { for (n in layoutNotes) MutedText(n) }
     }
     for (g in KeyGroup.values()) {
         val rows = Keymap.META.filter { it.value.group == g }

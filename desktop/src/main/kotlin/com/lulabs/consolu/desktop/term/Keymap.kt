@@ -223,9 +223,9 @@ object Keymap {
 
     /** Sets [a]'s keys ([keys] empty = no shortcut). Saved at once. */
     fun set(a: AppShortcut, keys: List<KeyChord>) {
-        val defaults = META[a]?.defaults.orEmpty()
         val rest = overrides.filter { it.first != a }
-        overrides = if (keys == defaults || keys == defaults(a)) rest else listOf(a to keys) + rest
+        // the defaults as shown on this keyboard (with a layout's extra split key); removing that extra key is a real change
+        overrides = if (keys == defaults(a)) rest else listOf(a to keys) + rest
         save()
     }
 
@@ -272,7 +272,8 @@ object Keymap {
         if (onlyCtrl && (code in LETTERS_ETC || code in EDIT_KEYS) && code != KeyEvent.VK_COMMA && code != KeyEvent.VK_TAB &&
             code != KeyEvent.VK_PAGE_UP && code != KeyEvent.VK_PAGE_DOWN) return Check(Verdict.SHELL_KEY)
         if (k.alt && !k.ctrl && (code in LETTERS_ETC || code == KeyEvent.VK_ENTER || code == KeyEvent.VK_BACK_SPACE) && !(k.shift && code in setOf(KeyEvent.VK_EQUALS, KeyEvent.VK_PLUS, KeyEvent.VK_MINUS))) return Check(Verdict.SHELL_KEY)
-        if (k.ctrl && k.alt && code in LETTERS_ETC) return Check(Verdict.SHELL_KEY)
+        // keys Java names by their character (ß, ù …): Ctrl+Alt types AltGr characters on them too (Ctrl+Alt+ß = \ on German)
+        if (k.ctrl && k.alt && (code in LETTERS_ETC || code >= 0x01000000)) return Check(Verdict.SHELL_KEY)
         return Check(Verdict.OK)
     }
 

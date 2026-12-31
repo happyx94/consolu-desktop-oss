@@ -37,8 +37,8 @@ object TabMenu {
             else -> "bcast.menu.include" to Broadcast.isLive(tab)
         },
         if (Broadcast.isOn(engine)) "bcast.menu.stop" to true else null,
-        // 1.2.0: several sessions dropped (sleep, Wi-Fi): bring them all back at once
-        if (engine.droppedTabs().size >= 2) "reco.all" to true else null,
+        // 1.2.0: several tabs dropped (sleep, Wi-Fi): bring them all back at once
+        if (engine.droppedTabCount() >= 2) "reco.all" to true else null,
         "uic.tab.close_others" to (engine.groupIds().size > 1),
         "session.tab.close" to true,
     )

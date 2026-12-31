@@ -53,9 +53,6 @@ jobs:
         run: ./gradlew --no-daemon :desktop:test
       - name: Alt+Arrow and Alt+Shift+= keep the next typed key (real window)
         run: ./gradlew --no-daemon :desktop:altPaneCheck
-      - name: Split keys on other keyboard layouts (report only)
-        continue-on-error: true
-        run: ./gradlew --no-daemon :desktop:layoutProbe
       - name: Larger screen for the app check
         id: screen
         shell: pwsh
@@ -76,6 +73,10 @@ jobs:
           retention-days: 7
           path: desktop/build/win-app-shots/
           if-no-files-found: ignore
+      # after the app check: loading layouts must not change what the check types
+      - name: Split keys on other keyboard layouts (report only)
+        continue-on-error: true
+        run: ./gradlew --no-daemon :desktop:layoutProbe
       - name: List failed tests
         if: failure()
         shell: pwsh

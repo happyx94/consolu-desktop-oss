@@ -199,7 +199,7 @@ internal fun CloseTabsCard(engine: SessionEngine, ids: List<String>, close: () -
     val one = tabs.size == 1 || groups == 1
     com.lulabs.consolu.desktop.ui.common.DialogCard(if (one) tr("ui.close.title", tabs[0].title) else tr("ui.close.title_n", groups), width = 460.dp, scroll = false, buttons = {
         com.lulabs.consolu.desktop.ui.common.QuietButton(tr("common.cancel"), color = LocalTokens.current.muted) { close(); engine.tabById(engine.activeId)?.terminal?.focus() }
-        com.lulabs.consolu.desktop.ui.common.DangerButton(tr(if (one) "ui.close.confirm" else "ui.close.confirm_n"), modifier = Modifier.focusRequester(confirmFocus)) {
+        com.lulabs.consolu.desktop.ui.common.DangerButton(tr(if (one) "ui.close.confirm" else "ui.close.confirm_n"), modifier = Modifier.focusRequester(confirmFocus).probe("close-confirm")) {
             if (dontAsk) DisconnectConfirm.set(false)
             close()
             engine.closeTabs(tabs.map { it.id }, remember = true)

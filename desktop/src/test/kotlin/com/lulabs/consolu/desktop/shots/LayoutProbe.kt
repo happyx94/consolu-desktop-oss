@@ -16,14 +16,18 @@ fun main() {
         "00000409" to (emptyList<String>() to emptyList()),
         "00000407" to (emptyList<String>() to emptyList()),
         "0000040C" to (emptyList<String>() to listOf("Alt+Shift+)")),
-        "0000080C" to (emptyList<String>() to listOf("Alt+Shift+)")),
-        "00000411" to (listOf("Alt+Shift+^") to emptyList()),
+        // Belgian AZERTY has its own - key (right of the ) key): nothing to add
+        "0000080C" to (emptyList<String>() to emptyList()),
+        // the runner has a 101-key keyboard, so Japanese loads its US-style key map here (a JIS keyboard gets Alt+Shift+^)
+        "00000411" to (emptyList<String>() to emptyList()),
         "00000809" to (emptyList<String>() to emptyList()),
         "0000040A" to (emptyList<String>() to emptyList()),
     )
+    // layouts the runner already had stay; the ones loaded here are unloaded again (and never shown in the language bar)
+    val before = layouts(u)
     for ((id, exp) in want) {
         try {
-            val hkl = u.LoadKeyboardLayoutW(com.sun.jna.WString(id), 0)
+            val hkl = u.LoadKeyboardLayoutW(com.sun.jna.WString(id), 0x80 /* KLF_NOTELLSHELL */)
             if (hkl == null) { println("LAYOUT SKIP $id (not available)"); continue }
             val l = LayoutKeys.read(hkl)
             val right = LayoutKeys.extras(AppShortcut.SPLIT_RIGHT, l).map { it.label }
@@ -32,10 +36,22 @@ fun main() {
             println("LAYOUT ${if (ok) "OK" else "DIFF"} $id read=$l right=$right down=$down")
         } catch (t: Throwable) { println("LAYOUT ERROR $id ${t.javaClass.simpleName}: ${t.message}") }
     }
+    for (h in layouts(u)) if (h !in before) {
+        try { u.UnloadKeyboardLayout(com.sun.jna.platform.win32.WinDef.HKL(com.sun.jna.Pointer(h))) } catch (_: Throwable) { }
+    }
+    println("LAYOUT done: ${before.size} layout(s) before, ${layouts(u).size} after")
 }
 
-/** LoadKeyboardLayoutW isn't in jna-platform's User32. */
+private fun layouts(u: KL): Set<Long> {
+    val arr = arrayOfNulls<com.sun.jna.Pointer>(64)
+    val n = u.GetKeyboardLayoutList(arr.size, arr)
+    return (0 until n).mapNotNull { arr[it]?.let { p -> com.sun.jna.Pointer.nativeValue(p) } }.toSet()
+}
+
+/** Keyboard layout calls jna-platform's User32 doesn't have. */
 private interface KL : com.sun.jna.win32.StdCallLibrary {
     fun LoadKeyboardLayoutW(id: com.sun.jna.WString, flags: Int): com.sun.jna.platform.win32.WinDef.HKL?
+    fun GetKeyboardLayoutList(n: Int, list: Array<com.sun.jna.Pointer?>): Int
+    fun UnloadKeyboardLayout(hkl: com.sun.jna.platform.win32.WinDef.HKL): Boolean
     companion object { val INSTANCE: KL = com.sun.jna.Native.load("user32", KL::class.java) }
 }

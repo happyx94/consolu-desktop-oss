@@ -9,13 +9,13 @@ import java.awt.event.KeyEvent
  * 1.2.0: the split keys on keyboards that aren't US English.
  *
  * Split right is Alt+Shift+= (or +) and Split down Alt+Shift+-. Java names a punctuation key after the character it types
- * without Shift, so these work wherever such a key exists (German has its own + and - keys, Japanese its own -). Some
- * layouts have no such key: French and Belgian AZERTY type - with the 6 key, Japanese types = and + only with Shift. On
- * those, the key in the US key's place (to the right of 0 for -, the next one for =) also works: on AZERTY that is the )
- * key, so Alt+Shift+) splits down. The shortcut sheet and Settings → Keyboard list it next to the default.
+ * without Shift, so these work wherever such a key exists outside the number pad (German has its own + and - keys). Some
+ * layouts have none: French AZERTY types - with the 6 key, a Japanese (JIS) keyboard types = and + only with Shift. On
+ * those, the key in the US key's place (to the right of 0 for -, the next one for =) also works: on French AZERTY that
+ * is the ) key, so Alt+Shift+) splits down. The shortcut sheet and Settings → Keyboard list it next to the default.
  *
- * [current] follows the Windows input language (read on start, when the window comes to the front and before an Alt+Shift
- * key is looked up); elsewhere it stays [US]. [of] is the pure part (tests).
+ * [current] follows the Windows input language (read on start, when Settings → Keyboard or the shortcut sheet opens and
+ * before an Alt+Shift key is looked up); elsewhere it stays [US]. [of] is the pure part (tests).
  */
 object LayoutKeys {
     /** Scan codes of the keys in the US - and = places (set 1, the same on every PC keyboard). */
@@ -24,7 +24,7 @@ object LayoutKeys {
 
     /**
      * What one keyboard layout offers: whether a key types =, + or - without Shift, and the Java key codes of the keys in
-     * the US - and = places (0 = none, or a dead key).
+     * the US - and = places (0 = none, or a dead key). [id] = the HKL as hex (input language + layout), for logs.
      */
     data class Layout(val id: String, val hasEquals: Boolean, val hasPlus: Boolean, val hasMinus: Boolean, val keyAtMinus: Int, val keyAtEquals: Int)
 
@@ -62,20 +62,11 @@ object LayoutKeys {
     }
 
     /**
-     * The Java key code a key typing [c] (without Shift) gets on Windows: the named codes for ASCII punctuation, else the
-     * extended code (0x01000000 + the character, e.g. ß), as [KeyEvent.getExtendedKeyCode] reports it.
+     * The Java key code a key typing [c] (without Shift) gets on Windows: the named code (VK_MINUS, VK_RIGHT_PARENTHESIS …)
+     * or the extended one (ß), the same table AWT uses for [KeyEvent.getExtendedKeyCode].
      */
-    fun javaKey(c: Char): Int = PUNCT[c] ?: if (c.isLetterOrDigit() && c.code < 128) c.uppercaseChar().code else 0x01000000 + c.code
+    fun javaKey(c: Char): Int = KeyEvent.getExtendedKeyCodeForChar(c.code).takeIf { it != KeyEvent.VK_UNDEFINED } ?: (0x01000000 + c.code)
 
-    private val PUNCT: Map<Char, Int> = mapOf(
-        '-' to KeyEvent.VK_MINUS, '=' to KeyEvent.VK_EQUALS, '+' to KeyEvent.VK_PLUS, ',' to KeyEvent.VK_COMMA, '.' to KeyEvent.VK_PERIOD,
-        '/' to KeyEvent.VK_SLASH, '\\' to KeyEvent.VK_BACK_SLASH, ';' to KeyEvent.VK_SEMICOLON, '\'' to KeyEvent.VK_QUOTE, '`' to KeyEvent.VK_BACK_QUOTE,
-        '[' to KeyEvent.VK_OPEN_BRACKET, ']' to KeyEvent.VK_CLOSE_BRACKET, ')' to KeyEvent.VK_RIGHT_PARENTHESIS, '(' to KeyEvent.VK_LEFT_PARENTHESIS,
-        '^' to KeyEvent.VK_CIRCUMFLEX, '$' to KeyEvent.VK_DOLLAR, '!' to KeyEvent.VK_EXCLAMATION_MARK, ':' to KeyEvent.VK_COLON, '#' to KeyEvent.VK_NUMBER_SIGN,
-        '<' to KeyEvent.VK_LESS, '>' to KeyEvent.VK_GREATER, '*' to KeyEvent.VK_ASTERISK, '&' to KeyEvent.VK_AMPERSAND, '"' to KeyEvent.VK_QUOTEDBL,
-        '_' to KeyEvent.VK_UNDERSCORE, '@' to KeyEvent.VK_AT, '{' to KeyEvent.VK_BRACELEFT, '}' to KeyEvent.VK_BRACERIGHT,
-        '\u00a1' to KeyEvent.VK_INVERTED_EXCLAMATION_MARK, '\u20ac' to KeyEvent.VK_EURO_SIGN,
-    )
 
     // ------------------------------------------------------------------------------------------------ Windows
     @Volatile private var lastRead = 0L

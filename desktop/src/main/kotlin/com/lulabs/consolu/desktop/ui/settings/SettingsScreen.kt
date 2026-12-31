@@ -381,7 +381,7 @@ private fun confirmErase(app: AppState) {
             QuietButton(tr("common.cancel"), color = LocalTokens.current.muted) { close() }
             DangerButton(tr("set.erase_btn"), enabled = typed.trim().equals(word, ignoreCase = true)) {
                 // every session closes, as the card says; unsaved editor changes go too (the card counted them)
-                app.sessions?.let { s -> engine?.let { it.closeTabs(s.tabs.map { t -> t.id }, discardUnsaved = true); it.editors.closeAll() } ?: s.tabs.map { it.id }.forEach { s.close(it) } }
+                app.sessions?.let { s -> engine?.let { it.closeTabs(s.tabs.map { t -> t.id }, discardUnsaved = true); it.editors.closeAll(); it.closedTabs.clear() } ?: s.tabs.map { it.id }.forEach { s.close(it) } }
                 app.stores.eraseAll()
                 app.updatePrefs { it.copy(lastResults = emptyMap()) }
                 close()

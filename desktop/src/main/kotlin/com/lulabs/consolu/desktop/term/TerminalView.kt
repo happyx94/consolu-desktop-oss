@@ -1327,6 +1327,24 @@ class TerminalView(openUrlRaw: (String) -> Unit) {
         try { c.write(text) } catch (_: Exception) { }
     }
 
+    /**
+     * 1.2.0 Save output: screen + scrollback as the user reads it: lines the terminal wrapped are joined again and the
+     * second cell of wide (CJK) characters is left out.
+     */
+    fun outputText(): String {
+        val b = widget.terminalTextBuffer
+        b.lock()
+        try {
+            val sb = StringBuilder()
+            for (i in -b.historyLinesCount until b.height) {
+                val l = b.getLine(i)
+                val t = l.text.replace("\uE000", "")
+                if (l.isWrapped) sb.append(t) else sb.append(t.trimEnd()).append('\n')
+            }
+            return sb.toString()
+        } finally { b.unlock() }
+    }
+
     /** Current screen + scrollback as text (tests, "copy all"). */
     fun screenText(): String {
         val b = widget.terminalTextBuffer

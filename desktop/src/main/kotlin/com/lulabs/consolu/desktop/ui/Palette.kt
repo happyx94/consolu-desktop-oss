@@ -156,7 +156,7 @@ internal fun paletteEntries(app: AppState, dark: Boolean, setQuery: (String) -> 
         act("reconnect", icon = Icons.Outlined.Refresh) { app.nav = Nav.SESSIONS; sessions.reconnect(activeTab.id) }
     }
     // 1.2.0: every dropped session at once, the tab closed last, and the pane's output as a file
-    if (engine != null && engine.droppedTabs().size >= 2) act("reconnect_all", icon = Icons.Outlined.Refresh) { app.nav = Nav.SESSIONS; engine.reconnectAll() }
+    if (engine != null && engine.droppedTabCount() >= 2) act("reconnect_all", icon = Icons.Outlined.Refresh) { app.nav = Nav.SESSIONS; engine.reconnectAll() }
     if (engine != null && engine.closedTabs.isNotEmpty()) act("reopen_closed", keys(com.lulabs.consolu.desktop.term.AppShortcut.REOPEN_CLOSED), Icons.Outlined.Restore) { app.nav = Nav.SESSIONS; engine.reopenClosed() }
     if (engine != null && activeTab != null && engine.tabById(activeTab.id)?.terminal != null) act("save_output", icon = Icons.Outlined.Save) { app.nav = Nav.SESSIONS; engine.saveOutput(activeTab.id) }
     act("run_snippet", icon = Icons.Outlined.PlayArrow) { setQuery("#") }
