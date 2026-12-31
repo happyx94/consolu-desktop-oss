@@ -174,9 +174,10 @@ class SftpSession(
     /**
      * 1.9.0: Go to folder: [typed] as a shell reads it ([GoToFolder.resolve]). A folder (or a link to one) is listed; a
      * file opens its folder and [onFile] gets the file's path so the panel can pick it; a path that isn't there leaves
-     * the panel where it was and says which path. Returns false when nothing was typed (or an operation is running).
+     * the panel where it was and says which path. [onFound] runs (on the UI thread) once the panel is somewhere new, so
+     * a mistyped path can stay in the field to fix. Returns false when nothing was typed (or an operation is running).
      */
-    fun goTo(typed: String, onFile: (String) -> Unit = {}): Boolean {
+    fun goTo(typed: String, onFile: (String) -> Unit = {}, onFound: () -> Unit = {}): Boolean {
         if (busy) return false
         val target = GoToFolder.resolve(typed, cwd, home) ?: return false
         op {
@@ -187,11 +188,11 @@ class SftpSession(
             }
             if (e.isDirectoryLike) {
                 val list = listSorted(target)
-                post { cwd = target; entries = list; error = null }
+                post { cwd = target; entries = list; error = null; onFound() }
             } else {
                 val dir = SftpPaths.parent(target)
                 val list = listSorted(dir)
-                post { cwd = dir; entries = list; error = null; onFile(target) }
+                post { cwd = dir; entries = list; error = null; onFile(target); onFound() }
             }
         }
         return true

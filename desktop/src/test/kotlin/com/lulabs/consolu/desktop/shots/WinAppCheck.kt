@@ -1306,6 +1306,17 @@ private fun enterReconnectCheck(app: AppState, engine: SessionEngine, lab: Host,
     ck("enter reconnect: the ended pane keeps the keyboard", waitUntil(4_000) { focusedTerminal(engine) === e1 })
     chord(KeyEvent.VK_ENTER)
     ck("enter reconnect: Enter connects it again (${shellsStarted.get() - shells} new shell)", waitUntil(40_000) { live(e1) && shellsStarted.get() > shells })
+    // a dropped session waiting for its next try (as after a sleep): Enter = Reconnect now
+    Thread.sleep(1_200)
+    shells = shellsStarted.get()
+    sw { engine.disconnect(e1!!.id) }
+    waitUntil(5_000) { e1!!.state == TabState.DISCONNECTED }
+    val ended = e1!!.info
+    sw { e1.info = ended?.copy(state = com.lulabs.consolu.service.SessionState.RECONNECTING, attempt = 2, nextRetryAtMs = System.currentTimeMillis() + 60_000) }
+    ck("enter reconnect: a pane waiting to reconnect shows Reconnect now", waitUntil(3_000) { UiProbe.rects["reconnect-now:" + e1.id] != null })
+    sw { e1.terminal!!.focus() }; waitUntil(4_000) { focusedTerminal(engine) === e1 }
+    chord(KeyEvent.VK_ENTER)
+    ck("enter reconnect: Enter there reconnects right away", waitUntil(40_000) { live(e1) && shellsStarted.get() > shells })
     // `exit` in Chinese: the Enter that ran it and a quick second tap don't dial back; a later Enter does
     sw { app.setLanguage("zh_TW") }; Thread.sleep(600)
     sw { e1!!.terminal!!.focus() }; waitUntil(4_000) { focusedTerminal(engine) === e1 }
@@ -1316,6 +1327,12 @@ private fun enterReconnectCheck(app: AppState, engine: SessionEngine, lab: Host,
     ck("[zh_TW] enter reconnect: exit ends the shell", waitUntil(5_000) { e1!!.state == TabState.DISCONNECTED })
     Thread.sleep(1_500)
     ck("negative control: the Enter right after exit didn't reconnect", e1!!.state == TabState.DISCONNECTED && shellsStarted.get() == shells)
+    // the grace itself, on the ended pane: an Enter within a second of one the shell got is dropped
+    sw { e1.terminal!!.focus() }; waitUntil(4_000) { focusedTerminal(engine) === e1 }
+    sw { e1.lastEnterAt = System.nanoTime() / 1_000_000 }
+    chord(KeyEvent.VK_ENTER)
+    Thread.sleep(1_200)
+    ck("negative control: an Enter within the grace on the ended pane doesn't reconnect", e1.state == TabState.DISCONNECTED && shellsStarted.get() == shells)
     val title = sw2 { com.lulabs.consolu.desktop.session.cardFor(engine, e1)?.title.orEmpty() }
     ck("[zh_TW] enter reconnect: the strip says the shell ended, in Chinese ($title)", title.any { it.code > 0x2E80 })
     shot(w, File(out, "41-enter-reconnect-zh.png"), 300)
@@ -1378,11 +1395,11 @@ private fun goToFolderCheck(app: AppState, engine: SessionEngine, lab: Host, w: 
     typeKeys("/gt/nope\n")
     ck("go to folder: a missing path says which (${UiProbe.texts["files-error"]})", waitUntil(5_000) { UiProbe.texts["files-error"].orEmpty().contains("/gt/nope") })
     ck("negative control: … and the folder stays (${cwd()})", cwd() == "/gt/etc")
+    ck("go to folder: … and the typed path stays in the field to fix", open() && UiProbe.texts["files-goto"] == "/gt/nope")
     shot(w, File(out, "44-goto-missing.png"), 200)
     // Esc puts the path back without going anywhere
-    chord(KeyEvent.VK_CONTROL, KeyEvent.VK_L)
-    waitUntil(3_000) { open() }
-    typeKeys("/gt/var")
+    chord(KeyEvent.VK_END)
+    typeKeys("/var")
     chord(KeyEvent.VK_ESCAPE)
     ck("go to folder: Esc puts the path back", waitUntil(3_000) { !open() })
     Thread.sleep(600)

@@ -221,7 +221,7 @@ fun FilesPanel(engine: SessionEngine, tab: Tab) {
         val p = pick ?: return@LaunchedEffect
         val rows = FileSort.sort(s.entries.filter { s.showHidden || !it.isHidden || it.path == p }, order)
         val i = rows.indexOfFirst { it.path == p }
-        if (i < 0) return@LaunchedEffect
+        if (i < 0) { if (!s.busy && com.lulabs.consolu.core.sftp.SftpPaths.parent(p) == s.cwd) pick = null; return@LaunchedEffect }
         if (!s.showHidden && rows[i].isHidden) s.showHidden = true
         selected = p; pick = null
         listState.scrollToItem(maxOf(0, i - 2))
@@ -296,7 +296,7 @@ fun FilesPanel(engine: SessionEngine, tab: Tab) {
             IconAction(if (s.showHidden) Icons.Outlined.Visibility else Icons.Outlined.VisibilityOff, tr(if (s.showHidden) "sftp.hideHidden" else "sftp.showHidden")) { s.showHidden = !s.showHidden }
         }
         if (goTo && s.phase == SftpSession.Phase.READY) PathField(s.cwd, onCancel = { goTo = false }) { typed ->
-            if (s.goTo(typed) { f -> pick = f }) { goTo = false; focusList() }
+            s.goTo(typed, onFile = { f -> pick = f }) { goTo = false; focusList() }
         } else Breadcrumb(s.cwd, onEdit = if (s.phase == SftpSession.Phase.READY) ({ goTo = true }) else null) { s.cd(it) }
         if (follow && tab.shellCwd == null) Text(tr("ui.sftp.follow.waiting"), Modifier.padding(horizontal = 12.dp, vertical = 2.dp).probe("files-follow-wait"),
             color = t.muted, fontSize = 11.5.sp, maxLines = 2)
@@ -320,7 +320,7 @@ fun FilesPanel(engine: SessionEngine, tab: Tab) {
                         fun open(e: RemoteEntry) { if (e.isDirectoryLike) s.cd(e.path) else engine.openEditor(tab, e.path) }
                         Row(Modifier.weight(1f).fillMaxWidth().probe("files-list")
                             .focusRequester(listFocus).onFocusChanged { listFocused = it.isFocused }
-                            .onPreviewKeyEvent { ev -> listKey(ev, list, selected, s, scope, listState,
+                            .onPreviewKeyEvent { ev -> listFocused && listKey(ev, list, selected, s, scope, listState,
                                 typed = typed, typedAt = typedAt, onTyped = { p, at -> typed = p; typedAt = at },
                                 onPick = { selected = it }, onPickAfterUp = { pick = it }, onOpen = ::open,
                                 onRename = { renaming = it }, onDelete = { deleting = it }) }
@@ -413,9 +413,11 @@ private fun listKey(
         ev.key == K.F2 -> { if (cur >= 0) onRename(list[cur]); return true }
         ev.key == K.Delete -> { if (cur >= 0) onDelete(list[cur]); return true }
     }
-    val c = ev.utf16CodePoint.takeIf { it in 0x21..0xFFFF }?.toChar() ?: return false
-    if (c.isISOControl()) return false
+    // a space counts once a name is being typed ("my f…"); on its own it's left alone
     val now = System.nanoTime() / 1_000_000
+    val lo = if (typed.isNotEmpty() && now - typedAt in 0 until FileListKeys.TYPE_AHEAD_MS) 0x20 else 0x21
+    val c = ev.utf16CodePoint.takeIf { it in lo..0xFFFF }?.toChar() ?: return false
+    if (c.isISOControl()) return false
     val p = FileListKeys.extend(typed, c, now - typedAt)
     onTyped(p, now)
     pickAt(FileListKeys.find(list.map { it.name }, p, cur))
@@ -424,10 +426,11 @@ private fun listKey(
 
 /** The parent folder, with the folder that was left picked there. */
 private fun up(s: SftpSession, onPickAfterUp: (String) -> Unit) {
-    if (s.cwd == "/" || s.cwd.isEmpty()) return
+    if (s.cwd == "/" || s.cwd.isEmpty() || s.busy) return
     val from = s.cwd
     s.up()
-    onPickAfterUp(from)
+    // a hidden folder isn't picked while hidden files are off (picking it would turn them on)
+    if (s.showHidden || !from.substringAfterLast('/').startsWith(".")) onPickAfterUp(from)
 }
 
 /**

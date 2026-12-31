@@ -13,6 +13,8 @@ object FileListKeys {
     /** The row to pick after moving by [delta] from [current] (-1 = none picked) in [size] rows; clamped. Null when empty. */
     fun move(current: Int, size: Int, delta: Int): Int? {
         if (size <= 0) return null
+        if (delta == Int.MIN_VALUE) return 0            // Home
+        if (delta == Int.MAX_VALUE) return size - 1     // End
         if (current < 0) return if (delta < 0) size - 1 else 0
         return (current.toLong() + delta).coerceIn(0, size - 1L).toInt()
     }

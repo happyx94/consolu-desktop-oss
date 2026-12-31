@@ -1035,7 +1035,8 @@ class SessionEngine(
 
     /**
      * 1.9.0: plain Enter in a terminal ([c] = the focused terminal component). In a pane whose session has ended
-     * (Disconnected, The shell ended, or a failure whose card offers Reconnect) it reconnects, so the keyboard alone
+     * (Disconnected, The shell ended, or a failure whose card offers Reconnect), or is waiting to try again on its own
+     * (Reconnect now), it reconnects, so the keyboard alone
      * brings a tab back after a sleep or a dropped network: true = taken (the key goes no further). In a live pane it
      * only notes the time: an Enter within [DeadEnter.GRACE_MS] of one the shell got (the one that ran `exit`, or a
      * double tap) doesn't reconnect.
@@ -1043,9 +1044,12 @@ class SessionEngine(
     fun enterOnPane(c: java.awt.Component, nowMs: Long = System.nanoTime() / 1_000_000): Boolean {
         val tab = tabList.firstOrNull { t -> t.terminal?.let { v -> javax.swing.SwingUtilities.isDescendingFrom(c, v.widget) } == true } ?: return false
         val st = tab.state
-        if (st == TabState.CONNECTED || st == TabState.CONNECTING || tab.pending) { tab.lastEnterAt = nowMs; return false }
-        val card = cardFor(this, tab)
-        return when (DeadEnter.decide(card?.primary, card?.reconnect == true, nowMs - tab.lastEnterAt)) {
+        // a dropped session counting down to its next try (after a sleep or a network drop): Enter = Reconnect now
+        val waiting = tab.info?.state == SessionState.RECONNECTING && !tab.pending
+        if (!waiting && (st == TabState.CONNECTED || st == TabState.CONNECTING || tab.pending)) { tab.lastEnterAt = nowMs; return false }
+        val card = if (waiting) null else cardFor(this, tab)
+        val primary = if (waiting) FixAction.RECONNECT else card?.primary
+        return when (DeadEnter.decide(primary, card?.reconnect == true, nowMs - tab.lastEnterAt)) {
             DeadEnter.Outcome.PASS -> false
             DeadEnter.Outcome.SWALLOW -> true
             DeadEnter.Outcome.RECONNECT -> { tab.lastEnterAt = nowMs; reconnect(tab.id); true }

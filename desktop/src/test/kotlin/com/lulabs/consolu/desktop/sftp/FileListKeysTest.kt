@@ -15,6 +15,8 @@ class FileListKeysTest {
         assertEquals(4, FileListKeys.move(1, 5, 10))      // Page Down past the end
         assertEquals(0, FileListKeys.move(3, 5, Int.MIN_VALUE)) // Home
         assertEquals(4, FileListKeys.move(0, 5, Int.MAX_VALUE)) // End
+        assertEquals(0, FileListKeys.move(-1, 5, Int.MIN_VALUE)) // Home with nothing picked: the top, not the bottom
+        assertEquals(4, FileListKeys.move(-1, 5, Int.MAX_VALUE))
     }
 
     @Test fun typeAhead() {

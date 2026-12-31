@@ -744,7 +744,7 @@ private fun TerminalStrip(engine: SessionEngine, tab: Tab) {
         Text(text, Modifier.weight(1f).semantics { contentDescription = text }, color = t.text, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (reconnecting) {
             StripButton(tr("common.cancel"), primary = false, probe = "reconnect-cancel:" + tab.id) { engine.disconnect(tab.id) }
-            StripButton(tr("reconnect.now"), primary = true, probe = "reconnect-now:" + tab.id) { engine.reconnect(tab.id) }
+            StripButton(tr("reconnect.now"), primary = true, probe = "reconnect-now:" + tab.id, key = tr("reconnect.enterKey")) { engine.reconnect(tab.id) }
         }
         if (card != null) {
             // 1.9.0: Enter in the terminal does the same (DeadEnter); the button that does it shows the key
