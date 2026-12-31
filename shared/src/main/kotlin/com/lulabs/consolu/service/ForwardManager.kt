@@ -30,7 +30,7 @@ import java.util.concurrent.RejectedExecutionException
  * Several sessions of one saved host (split panes, duplicated tabs) share its autoStart forwards (1.13.0): the first
  * one to connect starts them, the others leave them be (the port is taken anyway), and when that session ends a sibling
  * that is still connected picks them up, unless they were switched off by hand there.
- When the session that tried one couldn't start it, the other sessions of the host show why and can try it again
+ * When the session that tried one couldn't start it, the other sessions of the host show why and can try it again
  * themselves (1.14.0).
  * A one-off forward (not saved on the host) that failed stays listed as FAILED until it's started again or dismissed
  * with [stop] (1.13.0; before, it vanished and only a notice said why).
@@ -68,6 +68,8 @@ class ForwardManager(
         /** Started from the panel while not saved on the host: a failure stays listed (1.13.0). */
         var oneOff = false
         var last: ForwardStatus = ForwardStatus.stopped(spec)
+        /** When [last] became a failed start (1.14.0: the newest of several siblings' failures is the one shown). */
+        var failedAt = 0L
         fun status(): ForwardStatus = fw?.status() ?: last
     }
 
@@ -143,6 +145,11 @@ class ForwardManager(
             val f = e.fw
             if (f == null) {
                 if (wasShown) { s.entries.remove(forwardId); notifyListeners(s.id) } // a dismissed one-off is forgotten
+                else if (!e.oneOff && e.last.state == ForwardState.FAILED) {
+                    // 1.14.0: a saved forward's failure dismissed (here or from another tab of the host): gone everywhere
+                    e.last = ForwardStatus.stopped(e.spec)
+                    notifyHost(s)
+                }
                 return
             }
             e.fw = null
@@ -191,6 +198,7 @@ class ForwardManager(
      * TESTS ONLY (1.14.0): called on the worker just before a forward binds its port, so a check can hold a start (two
      * panes connecting at once) and decide its outcome. Production never sets it.
      */
+    @com.lulabs.consolu.core.VisibleForTesting
     @Volatile var beforeBindForTests: ((ForwardSpec) -> Unit)? = null
 
     /** Stops everything (process teardown / tests). */
@@ -303,9 +311,9 @@ class ForwardManager(
     /** Under [lock]: a sibling of [s] whose last start of [forwardId] failed (not switched off by hand since, not a session end). */
     private fun siblingFailureSession(s: Sess, forwardId: String): Sess? {
         val owner = s.savedHostId ?: return null
-        return sessions.values.firstOrNull { o ->
+        return sessions.values.filter { o ->
             o !== s && o.savedHostId == owner && o.entries[forwardId]?.let { e -> failedAttempt(e) } == true
-        }
+        }.maxByOrNull { it.entries[forwardId]?.failedAt ?: 0L }
     }
 
     private fun failedAttempt(e: Entry) = e.fw == null && !e.userStopped && !e.oneOff && e.spec.autoStart &&
@@ -408,14 +416,14 @@ class ForwardManager(
         notifyListeners(s.id)
         val ok = async {
             old?.stop() // closes its listener now, so a restart on the same port can bind
-            beforeBindForTests?.let { h -> try { h(spec) } catch (_: RuntimeException) { } }
+            beforeBindForTests?.let { h -> try { h(spec) } catch (_: Throwable) { } }
             val st = fw.start()
             log("fwd start ${tag(s.id, spec)} -> ${st.state}${st.errorCode?.let { " $it" } ?: ""}")
             post {
                 if (st.state == ForwardState.FAILED) {
                     synchronized(lock) {
                         val e = s.entries[spec.id]
-                        if (e != null && e.fw === fw) { e.fw = null; e.last = st }
+                        if (e != null && e.fw === fw) { e.fw = null; e.last = st; e.failedAt = System.nanoTime() }
                     }
                     releaseIfIdle(s)
                 } else if (st.state == ForwardState.LISTENING) synchronized(lock) {
@@ -444,7 +452,7 @@ class ForwardManager(
             if (f.state == ForwardState.FAILED) {
                 val dropped = synchronized(lock) {
                     val e = s.entries[f.spec.id]
-                    if (e != null && e.fw === f) { e.fw = null; e.last = f.status(); true } else false
+                    if (e != null && e.fw === f) { e.fw = null; e.last = f.status(); e.failedAt = System.nanoTime(); true } else false
                 }
                 if (dropped) { log("fwd failed ${tag(s.id, f.spec)} ${f.status().errorCode}"); releaseIfIdle(s) }
             }

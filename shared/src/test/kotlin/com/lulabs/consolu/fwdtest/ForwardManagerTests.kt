@@ -471,6 +471,87 @@ fun forwardManagerTests() {
             expectEq("s3", echoOnce(p, "s3"), "echo rides s3")
         } finally { gate.countDown(); taken.close(); w.close() }
     }
+    T.check("fm.failedHandOverSkipsSwitchedOff(1.14.0: a failed start goes to a pane that wants it, not one switched off by hand)") {
+        val taken = ServerSocket(); taken.bind(InetSocketAddress(LO4, 0))
+        val p = taken.localPort
+        val a = ForwardSpec("a", ForwardKind.LOCAL, p, "consolu-testbed-echo", 7777, autoStart = true)
+        val w = World(listOf(a))
+        val gate = CountDownLatch(1); val entered = CountDownLatch(1)
+        w.fm.beforeBindForTests = { spec -> if (spec.id == "a") { entered.countDown(); gate.await(10, TimeUnit.SECONDS) } }
+        try {
+            val s1 = w.connect()
+            waitFor("s1's start held before the bind") { entered.count == 0L }
+            val s2 = w.connect(pane = 2)
+            waitFor("s2 shares it") { w.log.any { it.startsWith("fwd autostart sid=$s2 n=0 shared=1") } }
+            w.fm.beforeBindForTests = null
+            gate.countDown()
+            waitFor("s1 FAILED") { w.state(s1, "a") == ForwardState.FAILED }
+            expectEq(ForwardState.FAILED, w.start(s2, a).state, "s2 tries too: still taken")
+            w.onMain { w.fm.stop(s2, "a") }
+            waitFor("s2 switched off by hand: plain Stopped") { w.state(s2, "a") == ForwardState.STOPPED }
+            val s3 = w.connect(pane = 3)
+            waitFor("s3 tried on connect") { w.state(s3, "a") == ForwardState.FAILED }
+            taken.close()
+            val n2 = w.log.count { it.startsWith("fwd start sid=$s2 ") }
+            w.onMain { w.reg.close(s1) }
+            if (!waitFor2(10_000) { w.state(s3, "a") == ForwardState.LISTENING }) throw AssertionError("s3 takes it: ${w.state(s3, "a")} log=${w.log}")
+            expect(w.log.any { it.startsWith("fwd handover sid=$s1 to=$s3 n=1") }) { "handover to s3, not s2: ${w.log}" }
+            Thread.sleep(300)
+            expectEq(n2, w.log.count { it.startsWith("fwd start sid=$s2 ") }, "negative control: s2 (off by hand) never started it again")
+            expectEq(ForwardState.STOPPED, w.state(s2, "a"), "s2 shows it's off (on in another tab)")
+        } finally { gate.countDown(); taken.close(); w.close() }
+    }
+    T.check("fm.failedHandOverBounded(1.14.0: an heir whose own try fails too stops after the bounded retries)") {
+        val taken = ServerSocket(); taken.bind(InetSocketAddress(LO4, 0))
+        val p = taken.localPort
+        val a = ForwardSpec("a", ForwardKind.LOCAL, p, "consolu-testbed-echo", 7777, autoStart = true)
+        val w = World(listOf(a))
+        val gate = CountDownLatch(1); val entered = CountDownLatch(1)
+        w.fm.beforeBindForTests = { spec -> if (spec.id == "a") { entered.countDown(); gate.await(10, TimeUnit.SECONDS) } }
+        try {
+            val s1 = w.connect()
+            waitFor("s1's start held before the bind") { entered.count == 0L }
+            val s3 = w.connect(pane = 3)
+            waitFor("s3 shares it") { w.log.any { it.startsWith("fwd autostart sid=$s3 n=0 shared=1") } }
+            w.fm.beforeBindForTests = null
+            gate.countDown()
+            waitFor("s1 FAILED") { w.state(s1, "a") == ForwardState.FAILED }
+            w.onMain { w.reg.close(s1) } // the port is still taken by someone else
+            waitFor("handed over") { w.log.any { it.startsWith("fwd handover sid=$s1 to=$s3") } }
+            Thread.sleep(4_000)
+            val n = w.log.count { it.startsWith("fwd start sid=$s3 ") }
+            expect(n in 1..11) { "bounded tries: $n" }
+            Thread.sleep(1_000)
+            expectEq(n, w.log.count { it.startsWith("fwd start sid=$s3 ") }, "and then it stops trying")
+            expectEq(ForwardState.FAILED, w.state(s3, "a"), "s3 shows its own failure")
+            expectEq(ForwardErrors.PORT_IN_USE, w.list(s3).single().errorCode, "... with the reason")
+            expectEq(null, w.onMain { w.fm.failedIn(s3, "a") }, "... as its own, not borrowed")
+        } finally { gate.countDown(); taken.close(); w.close() }
+    }
+    T.check("fm.dismissBorrowedFailure(1.14.0: dismissing a host's failed start clears it in every pane)") {
+        val taken = ServerSocket(); taken.bind(InetSocketAddress(LO4, 0))
+        val p = taken.localPort
+        val a = ForwardSpec("a", ForwardKind.LOCAL, p, "consolu-testbed-echo", 7777, autoStart = true)
+        val w = World(listOf(a))
+        val gate = CountDownLatch(1); val entered = CountDownLatch(1)
+        w.fm.beforeBindForTests = { spec -> if (spec.id == "a") { entered.countDown(); gate.await(10, TimeUnit.SECONDS) } }
+        try {
+            val s1 = w.connect()
+            waitFor("s1's start held before the bind") { entered.count == 0L }
+            val s2 = w.connect(pane = 2)
+            waitFor("s2 shares it") { w.log.any { it.startsWith("fwd autostart sid=$s2 n=0 shared=1") } }
+            w.fm.beforeBindForTests = null
+            gate.countDown()
+            waitFor("s2 shows s1's failure") { w.state(s2, "a") == ForwardState.FAILED }
+            val n = w.changed.size
+            w.onMain { w.fm.stop(w.fm.failedIn(s2, "a")!!, "a") }
+            waitFor("gone in s1") { w.state(s1, "a") == ForwardState.STOPPED }
+            waitFor("gone in s2") { w.state(s2, "a") == ForwardState.STOPPED }
+            expectEq(null, w.list(s2).single().errorCode, "no reason left")
+            expectEq(null, w.onMain { w.fm.failedIn(s2, "a") }, "nothing borrowed")
+            waitFor("listeners told") { w.changed.size > n }
+        } finally { gate.countDown(); taken.close(); w.close() }
+    }
     T.check("fm.savedFailedThenRemoved(1.13.0: only one-off failures linger; a saved one that's removed from the host goes)") {
         val taken = ServerSocket(); taken.bind(InetSocketAddress(LO4, 0))
         val d = ForwardSpec("d", ForwardKind.DYNAMIC, taken.localPort)

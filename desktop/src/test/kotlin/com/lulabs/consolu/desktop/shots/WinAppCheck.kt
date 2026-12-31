@@ -1659,6 +1659,7 @@ private fun batch114Check(app: AppState, engine: SessionEngine, lab: Host, w: ja
         ck("negative control: … not plain Stopped", UiProbe.texts["fwd-extra:" + auto.id]?.startsWith(tr("fwd.state.stopped")) == false)
         ck("fwd retry: … its switch is off and can be flipped", UiProbe.texts["fwd-switch-enabled:" + auto.id] == "true" && UiProbe.texts["fwd-switch-on:" + auto.id] == "false")
         ck("fwd retry: … and the switch is inside the window", inside(w, "fwd-switch:" + auto.id))
+        ck("fwd retry: … with a Dismiss button for the borrowed failure", UiProbe.rects["fwd-dismiss:" + auto.id] != null && inside(w, "fwd-dismiss:" + auto.id))
         shot(w, File(out, "57-forward-failed-elsewhere.png"), 300)
         // the other program lets go of the port: the switch in the second tab takes the forward over
         busy.close()
@@ -1676,7 +1677,7 @@ private fun batch114Check(app: AppState, engine: SessionEngine, lab: Host, w: ja
             waitUntil(3_000) { UiProbe.texts["fwd-extra:" + auto.id]?.startsWith(tr("fwd.state.elsewhere")) == true })
         sw { app.setLanguage("zh_TW") }
         ck("[zh_TW] failed-elsewhere reads as written (${com.lulabs.consolu.desktop.i18n.tr("fwd.state.failedElsewhere", "X")})",
-            com.lulabs.consolu.desktop.i18n.tr("fwd.state.failedElsewhere", "X") == "這台主機的另一個分頁無法啟動：X打開開關即可在這裡重試。" &&
+            com.lulabs.consolu.desktop.i18n.tr("fwd.state.failedElsewhere", "X") == "這台主機的另一個分頁無法啟動這個轉送：X打開開關就能在這裡重試。" &&
                 tr("wn.fwdretry") == "共用的轉送失敗時會說明原因" && tr("wn.openapp") == "用自己的程式開啟遠端檔案")
         sw { app.setLanguage("en") }
         sw { engine.closeTabs(engine.tabObjects.map { it.id }) }
@@ -1693,6 +1694,9 @@ private fun batch114Check(app: AppState, engine: SessionEngine, lab: Host, w: ja
     val root = File(dir, "sftp-root")
     val remote = File(root, "oa/notes.txt").apply { parentFile.mkdirs(); writeText("v1\n") }
     File(root, "oa/run.bat").writeText("echo hi\r\n")
+    File(root, "oa/report.xlsm").writeText("macro")
+    // sparse: big on paper, nothing on disk (it's never fetched: the check stops at the question)
+    java.io.RandomAccessFile(File(root, "oa/big.log"), "rw").use { it.setLength(210L * 1024 * 1024) }
     val opened = java.util.concurrent.atomic.AtomicReference<File?>(null)
     com.lulabs.consolu.desktop.platform.Platform.openFileHook = { f -> opened.set(f); true }
     try {
@@ -1732,6 +1736,18 @@ private fun batch114Check(app: AppState, engine: SessionEngine, lab: Host, w: ja
             shot(w, File(out, "60-open-in-app-changed.png"), 200)
             sw { app.snackClicked() }
             ck("open in app: Upload anyway sends it (${remote.readText().trim()})", waitUntil(12_000) { remote.readText() == "v3\n" })
+            ck("open in app: … and it says so (${app.snack})", waitUntil(4_000) { app.snack == com.lulabs.consolu.desktop.i18n.tr("sftp.open_app.sent", "notes.txt") })
+            // opened again after the server's copy moved on (no edits here): the newer copy is fetched before it's shown
+            Thread.sleep(1_500)
+            remote.writeText("newer on the server\n"); remote.setLastModified(System.currentTimeMillis() + 20_000)
+            opened.set(null)
+            clickUntil(w, "file-menu:notes.txt") { UiProbe.rects["file-open-app:notes.txt"] != null }
+            click(w, "file-open-app:notes.txt")
+            ck("open in app: opening it again shows the same copy (${opened.get()})", waitUntil(10_000) { opened.get() == local })
+            ck("open in app: … refreshed from the server first (${local.readText().trim()})", local.readText() == "newer on the server\n")
+            Thread.sleep(2_500)
+            ck("negative control: … and the refresh isn't sent back as a save", remote.readText() == "newer on the server\n" &&
+                t!!.sftp!!.transfers.count { it.dir == com.lulabs.consolu.desktop.sftp.SftpSession.Dir.UP } == 2)
         }
         // a script from the server is never opened on the PC
         opened.set(null); sw { app.toast("") }
@@ -1740,12 +1756,39 @@ private fun batch114Check(app: AppState, engine: SessionEngine, lab: Host, w: ja
         ck("open in app: a .bat says it isn't opened (${app.snack})", waitUntil(4_000) { app.snack == com.lulabs.consolu.desktop.i18n.tr("sftp.open_app.runs", "run.bat") })
         Thread.sleep(800)
         ck("negative control: … and nothing was opened", opened.get() == null)
+        // nor an Office file with macros
+        sw { app.toast("") }
+        clickUntil(w, "file-menu:report.xlsm") { UiProbe.rects["file-open-app:report.xlsm"] != null }
+        click(w, "file-open-app:report.xlsm")
+        ck("open in app: an .xlsm isn't opened either (${app.snack})", waitUntil(4_000) { app.snack == com.lulabs.consolu.desktop.i18n.tr("sftp.open_app.runs", "report.xlsm") })
+        Thread.sleep(500)
+        ck("negative control: … nothing opened", opened.get() == null)
+        // a big file asks first and fetches nothing until told
+        sw { app.toast("") }
+        clickUntil(w, "file-menu:big.log") { UiProbe.rects["file-open-app:big.log"] != null }
+        click(w, "file-open-app:big.log")
+        ck("open in app: a 210 MB file asks first (${app.snack})", waitUntil(4_000) { app.snack == com.lulabs.consolu.desktop.i18n.tr("sftp.open_app.large", "big.log", com.lulabs.consolu.desktop.sftp.TransferMeter.size(210L * 1024 * 1024)) &&
+            app.snackActionLabel == tr("sftp.open_app.open_anyway") })
+        Thread.sleep(800)
+        ck("negative control: … nothing fetched or opened", opened.get() == null &&
+            t!!.sftp!!.transfers.none { it.name == "big.log" })
+        shot(w, File(out, "61-open-in-app-large.png"), 200)
         sw { app.setLanguage("zh_TW") }
         ck("[zh_TW] Open in default app reads as written (${tr("sftp.open_app")})", tr("sftp.open_app") == "用預設程式開啟" &&
-            tr("sftp.open_app.upload_anyway") == "仍要上傳" && com.lulabs.consolu.desktop.i18n.tr("sftp.open_app.sent", "a.txt") == "已上傳 a.txt")
+            tr("sftp.open_app.upload_anyway") == "仍要上傳" && com.lulabs.consolu.desktop.i18n.tr("sftp.open_app.sent", "a.txt") == "已上傳 a.txt" &&
+            com.lulabs.consolu.desktop.i18n.tr("sftp.open_app.changed", "a.txt") == "伺服器上的 a.txt 在你開啟後已被修改，這次存檔沒有上傳。" &&
+            listOf("sftp.open_app.large", "sftp.open_app.open_anyway", "sftp.open_app.no_space", "sftp.open_app.unsent_one", "sftp.open_app.unsent_many").all { k -> tr(k).any { it.code > 0x2E80 } })
         sw { app.setLanguage("en"); app.toast("") }
+        // a save that hasn't gone yet when the tab closes is named, with Show in folder; the copy stays on the PC
+        if (local != null) local.writeText("not sent yet\n")
         sw { engine.closeTabs(engine.tabObjects.map { it.id }) }
         waitUntil(5_000) { engine.tabObjects.isEmpty() }
+        ck("open in app: closing the tab names the save that didn't go (${app.snack})", waitUntil(4_000) { app.snack == com.lulabs.consolu.desktop.i18n.tr("sftp.open_app.unsent_one", "notes.txt") })
+        ck("open in app: … with Show in folder (${app.snackActionLabel})", app.snackActionLabel == tr("sftp.show_in_folder"))
+        ck("open in app: … and the copy stays on the PC", local?.readText() == "not sent yet\n")
+        ck("negative control: … not uploaded", remote.readText() == "newer on the server\n")
+        shot(w, File(out, "62-open-in-app-unsent.png"), 200)
+        sw { app.toast("") }
         local?.parentFile?.deleteRecursively()
     } finally {
         com.lulabs.consolu.desktop.platform.Platform.openFileHook = null

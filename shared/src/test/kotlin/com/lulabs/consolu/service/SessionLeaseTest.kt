@@ -292,8 +292,10 @@ class SessionLeaseTest {
         assertTrue("lease survives the drop", lease.isActive)
         sched.runNext()
         waitState(id, SessionState.CONNECTED)
-        waitFor("reconnected event") { ev.reconnected.isNotEmpty() }
-        assertEquals(listOf(2), ev.reconnected.toList())
+        waitFor("reconnected event") { ev.reconnected.contains(2) }
+        // the lease can be taken between CONNECTED being published and the first connection's notice (a lease taken while
+        // connecting hears that one too), so an epoch-1 notice may arrive first under load: only the reconnect's counts here
+        assertEquals(listOf(2), ev.reconnected.filter { it >= 2 })
         assertEquals(2, lease.epoch)
         assertNotNull("the shell came back too", reg.transport(id))
         assertTrue(ev.ended.isEmpty())

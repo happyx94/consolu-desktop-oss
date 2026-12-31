@@ -66,6 +66,8 @@ class SftpSession(
         @Volatile internal var fingerprint: com.lulabs.consolu.core.sftp.ResumePlan.Fingerprint? = null
         /** false = a drag-out: a lost connection fails it (Explorer already gave up) instead of resuming it later. */
         @Volatile internal var autoResume = true
+        /** 1.14.0: an upload that refuses a symlink at its path instead of writing through it (Open in default app). */
+        @Volatile internal var noFollow = false
         internal var local: File? = null
         internal var remote: String = ""
         internal var policy: ConflictPolicy = ConflictPolicy.KEEP_BOTH
@@ -88,6 +90,10 @@ class SftpSession(
     @Volatile private var rootFs: RemoteFs? = null
     @Volatile private var lease: SessionLease? = null
     @Volatile private var closed = false
+    /** 1.14.0: the session ended (the lease said so); nothing more can be sent over it. */
+    @Volatile private var ended = false
+    /** 1.14.0: the saved host this session dials (opened files only carry over to a new session of the same host). */
+    private val hostKey: String? = registry.session(sessionId)?.host?.id
     /** 1.5.0: the tab is gone (its rows no longer count on the taskbar). */
     val isClosed: Boolean get() = closed
     private val transferNo = AtomicInteger()
@@ -113,7 +119,10 @@ class SftpSession(
                 l.setListener(object : LeaseListener {
                     override fun onReconnected(sessionId: String, epoch: Int) { if (!closed) reopen() }
                     override fun onConnectionLost(sessionId: String) { post { phase = Phase.LOST } }
-                    override fun onEnded(sessionId: String, info: SessionInfo?) { post { phase = Phase.CLOSED } }
+                    override fun onEnded(sessionId: String, info: SessionInfo?) {
+                        ended = true // 1.14.0: Open in default app stops watching; saves not sent yet are named once
+                        post { phase = Phase.CLOSED; warnUnsent() }
+                    }
                 })
                 startClient()
                 val (start, list) = nearestListable(cwd.ifEmpty { home }) { listSorted(it) }
@@ -344,6 +353,12 @@ class SftpSession(
             when (t.dir) {
                 Dir.UP -> {
                     val local = t.local ?: throw FsException(FsError.FAILURE, t.remote, tr("sftp.err.generic"))
+                    if (t.noFollow) {
+                        // the same no-follow write as the editor's save (secfix03): a link that appeared there is refused
+                        local.inputStream().buffered(256 * 1024).use { f.uploadNoFollow(it, local.length(), t.remote, t.policy) }
+                        finish(t, Status.DONE, null)
+                        return true
+                    }
                     val r = if (f is SftpClient) f.uploadResumable(local, t.remote, t.policy, prog, t.cancel, resume, keep)
                     else com.lulabs.consolu.core.sftp.ResumeResult(local.inputStream().buffered(256 * 1024).use { f.upload(it, local.length(), t.remote, t.policy, prog, t.cancel) }, 0)
                     val real = r.write.finalPath?.let { SftpPaths.name(it) }?.takeIf { it.isNotEmpty() }
@@ -436,26 +451,42 @@ class SftpSession(
     }
 
     /** Download [e] to [dest] through the queue (progress, speed, Cancel / Keep partial / Resume; continues after a reconnect). */
-    fun download(e: RemoteEntry, dest: File, done: ((Boolean) -> Unit)? = null) {
+    fun download(e: RemoteEntry, dest: File, done: ((Boolean) -> Unit)? = null): Transfer {
         val t = Transfer(transferNo.incrementAndGet(), e.name, Dir.DOWN, e.size).also { it.local = dest; it.remote = e.path }
         post { transfers.add(0, t); TaskbarProgress.kick() }
         dest.parentFile?.mkdirs()
         enqueue(t) { done?.let { cb -> post { cb(t.status == Status.DONE) } } }
+        return t
     }
 
     // ---------------------------------------------------------------------------------------------------- 1.14.0
-    // Open in default app: the file is downloaded to its own temp folder and opened in its Windows program; a save there
-    // (the file's size or time changed and then stayed put for a tick) sends it back over the same path, as a normal
-    // upload row. If the file changed on the server since it was fetched, nothing is overwritten: a notice offers
-    // "Upload anyway". Watching ends with this SFTP session (tab closed, disconnected).
+    // Open in default app: the file is downloaded to its own temp folder (marked as from the internet on Windows, so
+    // Office opens it in Protected View) and opened in its Windows program; a save there (the file's size or time changed
+    // and then stayed put for a tick) sends it back over the same path, as a normal upload row. The server's size + time
+    // taken when the download started is the reference: if the file changed on the server since (or that can't be told),
+    // nothing is overwritten and a notice offers "Upload anyway". Watching ends with the session; saves not sent by then
+    // are named in a notice, and the files carry over to the tab's next session of the same host (Enter to reconnect).
 
     /** One remote file open in its program. */
-    class OpenedFile internal constructor(val remote: String, val local: File) {
+    class OpenedFile internal constructor(val remote: String, val local: File, internal val link: Boolean, internal val hostKey: String?) {
         @Volatile internal var base: OpenInApp.Stamp? = OpenInApp.Stamp.of(local)   // as last fetched or sent
         @Volatile internal var seen: OpenInApp.Stamp? = base                         // the last tick's look
         @Volatile internal var remoteFp: com.lulabs.consolu.core.sftp.ResumePlan.Fingerprint? = null
-        @Volatile internal var sending = false
+        internal val sending = java.util.concurrent.atomic.AtomicBoolean(false)
+        /** A save that didn't reach the server (refused for a server change, or the upload failed). */
+        @Volatile internal var unsent = false
         val name: String get() = SftpPaths.name(remote)
+
+        /** Holds a change that isn't on the server. */
+        internal fun pending(): Boolean = unsent || sending.get() || OpenInApp.Stamp.of(local).let { it != null && it != base }
+
+        /** A copy for the next session: anything not sent yet goes on its first look. */
+        internal fun carried(): OpenedFile = OpenedFile(remote, local, link, hostKey).also { c ->
+            c.remoteFp = remoteFp
+            c.unsent = pending()
+            c.base = if (c.unsent) NOT_SENT else base
+            c.seen = null
+        }
     }
 
     /** Short notices (the app's snackbar); set by the engine. */
@@ -463,30 +494,44 @@ class SftpSession(
     /** A notice with one action button; set by the engine. */
     var noticeAction: (message: String, label: String, action: () -> Unit) -> Unit = { m, _, _ -> notice(m) }
     private val opened = java.util.concurrent.CopyOnWriteArrayList<OpenedFile>()
+    /** Paths being fetched or refreshed for opening (a double-click doesn't fetch twice). */
+    private val opening = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private var watch: java.util.concurrent.ScheduledFuture<*>? = null
+    @Volatile private var warned = false
 
     /** Files open in their programs right now. */
     fun openedFiles(): List<OpenedFile> = opened.toList()
 
     /** Opens [e] in its Windows program (fetching it first); a save there uploads it back. UI thread. */
-    fun openInApp(e: RemoteEntry) {
+    fun openInApp(e: RemoteEntry, confirmed: Boolean = false) {
         if (OpenInApp.runsWhenOpened(e.name)) { notice(tr("sftp.open_app.runs", e.name)); return }
-        // already open: show it again (the copy there may hold edits that aren't sent yet)
-        opened.firstOrNull { it.remote == e.path && it.local.isFile }?.let { o ->
-            if (!com.lulabs.consolu.desktop.platform.Platform.openFile(o.local)) notice(tr("sftp.open_app.no_app", e.name))
+        if (closed || !opening.add(e.path)) return
+        // already open: show it again; a newer copy on the server is fetched first unless this one holds edits
+        opened.firstOrNull { it.remote == e.path && it.local.isFile }?.let { o -> showAgain(o, e); return }
+        if (!confirmed && e.size > OpenInApp.LARGE_BYTES) {
+            opening.remove(e.path)
+            noticeAction(tr("sftp.open_app.large", e.name, TransferMeter.size(e.size)), tr("sftp.open_app.open_anyway")) { openInApp(e, true) }
             return
         }
-        val dest = File(OpenInApp.newFolder(), LocalNames.safe(e.name))
-        download(e, dest) { ok ->
-            if (!ok || closed) return@download
-            dest.deleteOnExit()
-            val o = OpenedFile(e.path, dest)
-            worker.execute {
-                o.remoteFp = remoteFingerprint(o.remote)
-                if (closed) return@execute
-                opened.add(o)
-                startWatch()
-                post {
+        val folder = OpenInApp.newFolder()
+        if (!OpenInApp.fits(e.size, folder.usableSpace)) {
+            folder.delete(); opening.remove(e.path)
+            notice(tr("sftp.open_app.no_space", e.name)); return
+        }
+        worker.execute {
+            // a link is written through as before (that's the file you meant); anything else never through a link that appears later
+            val link = try { fs?.lstat(e.path)?.type == EntryType.SYMLINK } catch (_: Exception) { false }
+            post {
+                val dest = File(folder, OpenInApp.shortName(LocalNames.safe(e.name)))
+                lateinit var t: Transfer
+                t = download(e, dest) { ok ->
+                    if (!ok || closed) { opening.remove(e.path); folder.deleteRecursively(); return@download }
+                    OpenInApp.markFromInternet(dest)
+                    val o = OpenedFile(e.path, dest, link, hostKey)
+                    o.remoteFp = t.fingerprint // the server's size + time when this copy was read
+                    opened.add(o)
+                    opening.remove(e.path)
+                    startWatch()
                     if (com.lulabs.consolu.desktop.platform.Platform.openFile(dest)) notice(tr("sftp.open_app.opened", o.name))
                     else notice(tr("sftp.open_app.no_app", o.name))
                 }
@@ -494,9 +539,31 @@ class SftpSession(
         }
     }
 
-    private fun remoteFingerprint(path: String): com.lulabs.consolu.core.sftp.ResumePlan.Fingerprint? = try {
-        fs?.stat(path)?.let { com.lulabs.consolu.core.sftp.ResumePlan.Fingerprint(it.size, it.mtimeSec) }
-    } catch (_: Exception) { null }
+    /** [o] is open already: refresh it from the server when the server's copy moved on and this one has no edits, then show it. */
+    private fun showAgain(o: OpenedFile, e: RemoteEntry) {
+        fun show() {
+            opening.remove(e.path)
+            if (!com.lulabs.consolu.desktop.platform.Platform.openFile(o.local)) notice(tr("sftp.open_app.no_app", o.name))
+        }
+        if (!o.sending.compareAndSet(false, true)) { show(); return }
+        worker.execute {
+            val cur = try { fs?.stat(o.remote)?.let { com.lulabs.consolu.core.sftp.ResumePlan.Fingerprint(it.size, it.mtimeSec) } } catch (_: Exception) { null }
+            val fresh = cur != null && cur != o.remoteFp && !o.unsent && OpenInApp.Stamp.of(o.local) == o.base
+            post {
+                if (!fresh || closed) { o.sending.set(false); show(); return@post }
+                lateinit var t: Transfer
+                t = download(e, o.local) { ok ->
+                    if (ok) {
+                        o.remoteFp = t.fingerprint
+                        o.base = OpenInApp.Stamp.of(o.local); o.seen = o.base
+                        OpenInApp.markFromInternet(o.local)
+                    }
+                    o.sending.set(false)
+                    show()
+                }
+            }
+        }
+    }
 
     @Synchronized private fun startWatch() {
         if (watch != null || closed) return
@@ -504,10 +571,12 @@ class SftpSession(
             OpenInApp.TICK_MS, OpenInApp.TICK_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
     }
 
+    @Synchronized private fun stopWatch() { watch?.cancel(false); watch = null }
+
     private fun tick() {
-        if (closed) return
+        if (closed || ended) return
         for (o in opened) {
-            if (o.sending) continue
+            if (o.sending.get()) continue
             val now = OpenInApp.Stamp.of(o.local)
             val seen = o.seen
             o.seen = now
@@ -516,32 +585,42 @@ class SftpSession(
         }
     }
 
-    /** Sends [o] back to its path (a REPLACE upload row), unless the server's copy changed since it was fetched. */
+    /** Sends [o] back to its path (an upload row), unless the server's copy isn't the one that was fetched. */
     private fun sendBack(o: OpenedFile, now: OpenInApp.Stamp, force: Boolean) {
-        o.sending = true
+        if (!o.sending.compareAndSet(false, true)) return
         worker.execute {
             val f = fs
-            if (f == null || !f.isOpen || closed) { o.sending = false; return@execute } // tried again on the next tick
-            val cur = remoteFingerprint(o.remote)
-            if (!force && o.remoteFp != null && cur != o.remoteFp) {
-                o.base = now; o.sending = false                       // asked once per save, not every second
+            if (f == null || !f.isOpen || closed || ended) { o.sending.set(false); return@execute } // tried again on the next tick
+            val cur = try {
+                f.stat(o.remote).let { com.lulabs.consolu.core.sftp.ResumePlan.Fingerprint(it.size, it.mtimeSec) }
+            } catch (x: FsException) {
+                if (x.error == FsError.CONNECTION_LOST || x.error == FsError.CANCELLED) { o.sending.set(false); return@execute }
+                null // gone or unreadable: can't vouch for it
+            } catch (_: Exception) { null }
+            if (OpenInApp.decide(force, o.remoteFp, cur) == OpenInApp.Send.CONFLICT) {
+                o.base = now; o.unsent = true; o.sending.set(false) // asked once per save, not every second
                 post {
                     noticeAction(tr("sftp.open_app.changed", o.name), tr("sftp.open_app.upload_anyway")) {
-                        OpenInApp.Stamp.of(o.local)?.let { st -> if (!o.sending && !closed) sendBack(o, st, force = true) }
+                        OpenInApp.Stamp.of(o.local)?.let { st -> if (!closed) sendBack(o, st, force = true) }
                     }
                 }
                 return@execute
             }
             o.base = now
             val t = Transfer(transferNo.incrementAndGet(), o.name, Dir.UP, o.local.length())
-                .also { it.local = o.local; it.remote = o.remote; it.policy = ConflictPolicy.REPLACE }
+                .also { it.local = o.local; it.remote = o.remote; it.policy = ConflictPolicy.REPLACE; it.noFollow = !o.link }
             post { transfers.add(0, t); TaskbarProgress.kick() }
             enqueue(t) {
                 post {   // the final status is posted before this runs
-                    if (t.status != Status.DONE) { o.sending = false; notice(tr("sftp.open_app.failed", o.name, t.error ?: tr("sftp.err.generic"))); return@post }
+                    if (t.status != Status.DONE) {
+                        o.unsent = true; o.sending.set(false)
+                        if (!closed) notice(tr("sftp.open_app.failed", o.name, t.error ?: tr("sftp.err.generic")))
+                        return@post
+                    }
                     worker.execute {
-                        o.remoteFp = remoteFingerprint(o.remote)
-                        o.sending = false
+                        o.remoteFp = try { f.stat(o.remote).let { com.lulabs.consolu.core.sftp.ResumePlan.Fingerprint(it.size, it.mtimeSec) } } catch (_: Exception) { null }
+                        o.unsent = false
+                        o.sending.set(false)
                         post { notice(tr("sftp.open_app.sent", o.name)) }
                         try { val list = listSorted(cwd); post { entries = list } } catch (_: Exception) { }
                     }
@@ -550,12 +629,46 @@ class SftpSession(
         }
     }
 
+    /** Once per session end: names the opened files whose last save isn't on the server, with Show in folder. UI thread. */
+    private fun warnUnsent() {
+        if (warned) return
+        warned = true
+        val left = opened.filter { it.pending() }
+        if (left.isEmpty()) return
+        val first = left.first().local
+        val msg = if (left.size == 1) tr("sftp.open_app.unsent_one", left.first().name) else tr("sftp.open_app.unsent_many", left.size)
+        noticeAction(msg, tr("sftp.show_in_folder")) { com.lulabs.consolu.desktop.platform.Platform.showInFolder(first) }
+    }
+
+    /**
+     * The session is being replaced (it ended, or the tab was disconnected): the opened files, for the tab's next
+     * session. Saves not sent yet are named once here. UI thread.
+     */
+    fun handOff(): List<OpenedFile> {
+        warnUnsent()
+        stopWatch()
+        val out = opened.map { it.carried() }
+        opened.clear()
+        return out
+    }
+
+    /** Opened files from the tab's previous session of the same host: watched from here (unsent saves go first). */
+    fun adopt(files: List<OpenedFile>) {
+        val mine = files.filter { it.hostKey == hostKey && it.local.isFile }
+        if (mine.isEmpty()) return
+        opened.addAll(mine)
+        startWatch()
+    }
+
     /** Clears done / failed / cancelled rows; a kept partial (Resume) and waiting transfers stay. */
     fun clearFinished() { transfers.removeAll { it.finished && it.status != Status.KEPT } }
 
     fun close() {
         closed = true
-        synchronized(this) { watch?.cancel(false); watch = null }
+        stopWatch()
+        // 1.14.0: the tab is gone: saves that didn't reach the server are named (their copies stay); the rest are removed
+        warnUnsent()
+        for (o in opened) if (!o.pending()) try { o.local.parentFile?.deleteRecursively() } catch (_: Exception) { }
         opened.clear()
         queue.clear()
         for (t in transfers) t.cancel.cancel()
@@ -576,6 +689,9 @@ class SftpSession(
     private fun post(r: () -> Unit) = ui.post(Runnable(r))
 
     companion object {
+        /** A base no file ever has: the next look at a carried file counts as a save to send. */
+        internal val NOT_SENT = OpenInApp.Stamp(-1, -1)
+
         /** [start] or, when it no longer exists, its nearest parent that lists (up to "/"). Other errors are thrown. */
         internal fun <T> nearestListable(start: String, list: (String) -> T): Pair<String, T> {
             var p = start

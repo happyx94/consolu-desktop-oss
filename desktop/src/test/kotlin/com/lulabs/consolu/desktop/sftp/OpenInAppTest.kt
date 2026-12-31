@@ -8,9 +8,12 @@ import org.junit.Test
 /** 1.14.0: Open in default app: which files are never opened, and when a save counts as done. */
 class OpenInAppTest {
     @Test fun scriptsAndProgramsAreNeverOpened() {
-        for (n in listOf("setup.exe", "run.BAT", "deploy.ps1", "x.vbs", "app.jar", "tool.py", "a.lnk", "evil.bat.", "evil.bat  ", "go.cmd", "k.reg", "h.hta"))
+        for (n in listOf("setup.exe", "run.BAT", "deploy.ps1", "x.vbs", "app.jar", "tool.py", "a.lnk", "evil.bat.", "evil.bat  ", "go.cmd", "k.reg", "h.hta",
+                          "budget.XLSM", "letter.docm", "deck.pptm", "notes.one", "db.accdb.mdb", "server.rdp", "disk.iso", "vm.vhdx",
+                          "dark.theme", "q.search-ms", "x.appinstaller", "app.jnlp"))
             assertTrue(n, OpenInApp.runsWhenOpened(n))
-        for (n in listOf("notes.txt", "nginx.conf", "app.log", "data.csv", "photo.JPG", "report.xlsx", "Makefile", ".bashrc", "bat", "exe.txt"))
+        for (n in listOf("notes.txt", "nginx.conf", "app.log", "data.csv", "photo.JPG", "report.xlsx", "Makefile", ".bashrc", "bat", "exe.txt",
+                          "budget.xlsx", "letter.docx", "deck.pptx", "image.png"))
             assertFalse(n, OpenInApp.runsWhenOpened(n))
     }
 
@@ -33,5 +36,81 @@ class OpenInAppTest {
             assertTrue(a != b)
             assertEquals(a.parentFile, b.parentFile)
         } finally { a.delete(); b.delete() }
+    }
+
+    @Test fun aSaveOnlyOverwritesWhatWasFetched() {
+        val a = com.lulabs.consolu.core.sftp.ResumePlan.Fingerprint(10, 100)
+        val b = com.lulabs.consolu.core.sftp.ResumePlan.Fingerprint(11, 101)
+        assertEquals(OpenInApp.Send.UPLOAD, OpenInApp.decide(false, a, a))
+        assertEquals("changed on the server", OpenInApp.Send.CONFLICT, OpenInApp.decide(false, a, b))
+        assertEquals("no fingerprint from the fetch: can't vouch, ask", OpenInApp.Send.CONFLICT, OpenInApp.decide(false, null, a))
+        assertEquals("gone or unreadable now: ask", OpenInApp.Send.CONFLICT, OpenInApp.decide(false, a, null))
+        assertEquals("Upload anyway", OpenInApp.Send.UPLOAD, OpenInApp.decide(true, a, b))
+        assertEquals(OpenInApp.Send.UPLOAD, OpenInApp.decide(true, null, null))
+    }
+
+    @Test fun anUnsentSaveIsSentAfterAReconnect() {
+        val dir = OpenInApp.newFolder()
+        try {
+            val f = java.io.File(dir, "a.conf").apply { writeText("v1") }
+            val o = SftpSession.OpenedFile("/etc/a.conf", f, false, "h1")
+            assertFalse("fresh copy: nothing to send", o.pending())
+            val clean = o.carried()
+            assertFalse(clean.unsent)
+            assertEquals(o.base, clean.base)
+            // saved while the session was down: the next session sends it once it has looked twice
+            f.writeText("v2 edited"); f.setLastModified(f.lastModified() + 5_000)
+            assertTrue(o.pending())
+            val c = o.carried()
+            assertTrue(c.unsent)
+            val now = OpenInApp.Stamp.of(f)
+            assertFalse("first look after the reconnect: still settling", OpenInApp.saveDone(c.base!!, c.seen, now))
+            assertTrue("second look: sent", OpenInApp.saveDone(c.base!!, now, now))
+            // an upload that was running when the session ended counts as not sent too
+            val o2 = SftpSession.OpenedFile("/etc/b.conf", f, false, "h1")
+            o2.sending.set(true)
+            assertTrue(o2.carried().unsent)
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun longNamesKeepTheirExtension() {
+        assertEquals("short.txt", OpenInApp.shortName("short.txt"))
+        val long = "x".repeat(300) + ".conf"
+        val s = OpenInApp.shortName(long)
+        assertEquals(120, s.length)
+        assertTrue(s.endsWith(".conf"))
+        assertEquals(120, OpenInApp.shortName("y".repeat(300)).length)
+    }
+
+    @Test fun freeSpaceAndSize() {
+        assertTrue(OpenInApp.fits(10, 1L shl 30))
+        assertFalse(OpenInApp.fits(1L shl 30, 1L shl 30))
+        assertTrue("unknown free space doesn't block", OpenInApp.fits(1L shl 40, 0))
+        assertTrue(OpenInApp.LARGE_BYTES == 200L * 1024 * 1024)
+    }
+
+    @Test fun oldTempFoldersAreSweptNewOnesStay() {
+        val root = java.nio.file.Files.createTempDirectory("open-sweep").toFile()
+        try {
+            val old = java.io.File(root, "old1").apply { mkdirs() }
+            java.io.File(old, "a.txt").apply { writeText("x"); setLastModified(1_000) }
+            old.setLastModified(1_000)
+            val fresh = java.io.File(root, "new1").apply { mkdirs() }
+            java.io.File(fresh, "b.txt").writeText("y")
+            assertEquals(1, OpenInApp.sweep(root, System.currentTimeMillis()))
+            assertFalse(old.exists())
+            assertTrue(fresh.exists())
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun zoneMarkIsWindowsOnly() {
+        val dir = OpenInApp.newFolder()
+        try {
+            val f = java.io.File(dir, "a.docx").apply { writeText("x") }
+            assertFalse(OpenInApp.markFromInternet(f, windows = false))
+            assertEquals("[ZoneTransfer]\r\nZoneId=3\r\n", OpenInApp.ZONE_IDENTIFIER)
+            assertEquals(null, OpenInApp.Stamp.of(java.io.File(dir, "missing")))
+            assertEquals(null, OpenInApp.Stamp.of(dir))
+        } finally { dir.deleteRecursively() }
     }
 }

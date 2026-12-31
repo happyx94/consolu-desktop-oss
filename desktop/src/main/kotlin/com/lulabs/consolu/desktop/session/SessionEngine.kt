@@ -84,6 +84,8 @@ class Tab internal constructor(override val id: String, host: Host, routeId: Str
     internal var terminal by mutableStateOf<TerminalView?>(null)
     /** SFTP for the current session (opened on first use of the Files panel / editor). */
     internal var sftp: SftpSession? = null
+    /** 1.14.0: files open in their Windows programs from a session that ended, watched again by the next one. */
+    internal var openCarry: List<SftpSession.OpenedFile> = emptyList()
     @Volatile var connector: SshTtyConnector? = null; internal set
     /** 0.1.15: a bell / notify sequence arrived while you weren't looking at this tab (dot on the tab until viewed). */
     var bellBadge by mutableStateOf(false)
@@ -224,6 +226,8 @@ class SessionEngine(
         com.lulabs.consolu.desktop.term.Keymap.init(stores.dir)
         com.lulabs.consolu.desktop.sftp.FilesPrefs.init(stores.dir)
         DisconnectConfirm.init(stores.dir)
+        // 1.14.0: Open in default app's temp copies left by earlier runs (old enough, and not held open by a program)
+        Thread({ try { com.lulabs.consolu.desktop.sftp.OpenInApp.sweep() } catch (_: Exception) { } }, "consolu-open-sweep").apply { isDaemon = true }.start()
         registry.promptHandler = PromptHandler { p -> prompts.offer(p) }
         registry.addListener(object : SessionListener {
             override fun onSessionsChanged(sessions: List<SessionInfo>) = sync(sessions)
@@ -287,10 +291,13 @@ class SessionEngine(
             if (i == null) { // closed by the registry (shell ended with no lease, host deleted…)
                 t.sessionId = null
                 t.info = t.info?.copy(state = SessionState.DISCONNECTED)
-                dropFiles(t)
+                dropFiles(t, carry = true)
             } else {
                 if (i.state == SessionState.RECONNECTING) t.dropped = true
                 t.info = i
+                // 1.14.0: files opened in apps from the tab's last session: watched (and unsent saves sent) once it's back
+                if (i.state == SessionState.CONNECTED && (t.openCarry.isNotEmpty() ||
+                        t.sftp?.let { it.phase == SftpSession.Phase.CLOSED && it.openedFiles().isNotEmpty() } == true)) files(t)
             }
         }
     }
@@ -670,7 +677,7 @@ class SessionEngine(
         tab.info = tab.info?.copy(state = SessionState.DISCONNECTED, failure = null, failureMessage = null)
         tab.lastExit = TerminalExit.closedByUser()
         prompts.cancelFor(sid)
-        dropFiles(tab)
+        dropFiles(tab, carry = true)
         registry.close(sid)
     }
 
@@ -1161,12 +1168,18 @@ class SessionEngine(
     fun files(tab: Tab): SftpSession? {
         val sid = tab.sessionId ?: return null
         val cur = tab.sftp
-        if (cur != null && cur.sessionId == sid && cur.phase != SftpSession.Phase.CLOSED) return cur
+        if (cur != null && cur.sessionId == sid && cur.phase != SftpSession.Phase.CLOSED) {
+            if (tab.openCarry.isNotEmpty()) { cur.adopt(tab.openCarry); tab.openCarry = emptyList() }
+            return cur
+        }
+        val carry = tab.openCarry + (cur?.handOff() ?: emptyList())
+        tab.openCarry = emptyList()
         cur?.close()
         return SftpSession(registry, sid, worker, notifier).also {
             it.notice = { m -> shell.notify(m) }
             it.noticeAction = { m, label, action -> shell.notifyAction(m, label, action) }
             tab.sftp = it; it.open()
+            it.adopt(carry)
         }
     }
 
@@ -1307,7 +1320,13 @@ class SessionEngine(
     /** Opens a remote file of [tab]'s host in an editor window. */
     fun openEditor(tab: Tab, path: String) = editors.open(tab, path)
 
-    private fun dropFiles(tab: Tab) { tab.sftp?.close(); tab.sftp = null }
+    /** [carry] = the tab stays (disconnected): files opened in apps are kept for its next session (1.14.0). */
+    private fun dropFiles(tab: Tab, carry: Boolean = false) {
+        val s = tab.sftp
+        if (carry && s != null) tab.openCarry = tab.openCarry + s.handOff()
+        s?.close(); tab.sftp = null
+        if (!carry) tab.openCarry = emptyList()
+    }
 
     /** Closes [tab]'s Files panel and its SFTP channel (the soak check opens / closes Files this way). */
     fun closeFiles(tab: Tab) { if (tab.panel == SidePanel.FILES) tab.panel = SidePanel.NONE; dropFiles(tab) }

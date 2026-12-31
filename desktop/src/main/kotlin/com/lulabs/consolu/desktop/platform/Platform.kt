@@ -91,6 +91,7 @@ object Platform {
     }
 
     /** 1.14.0: tests catch [openFile] here instead of starting a program. */
+    @com.lulabs.consolu.core.VisibleForTesting
     @Volatile var openFileHook: ((File) -> Boolean)? = null
 
     /**

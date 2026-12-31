@@ -162,7 +162,7 @@ private fun ForwardRow(engine: SessionEngine, tab: Tab, sid: String, st: Forward
                 com.lulabs.consolu.desktop.ui.common.UiProbe.texts["fwd-switch-enabled:" + st.spec.id] = (!elsewhere).toString()
                 com.lulabs.consolu.desktop.ui.common.UiProbe.texts["fwd-switch-on:" + st.spec.id] = on.toString()
             }
-            Text(extra, style = MaterialTheme.typography.labelSmall, color = if (st.state == ForwardState.FAILED) cs.error else cs.onSurfaceVariant, maxLines = if (failedThere) 4 else 2)
+            Text(extra, style = MaterialTheme.typography.labelSmall, color = if (st.state == ForwardState.FAILED) cs.error else cs.onSurfaceVariant, maxLines = if (failedThere) 6 else 2)
         }
         Spacer(Modifier.width(8.dp)) // a long address never runs into the switch
         val tk = com.lulabs.consolu.desktop.ui.theme.LocalTokens.current
@@ -172,6 +172,10 @@ private fun ForwardRow(engine: SessionEngine, tab: Tab, sid: String, st: Forward
             changed()
         }, modifier = Modifier.probe("fwd-switch:" + st.spec.id), colors = SwitchDefaults.colors(checkedTrackColor = tk.accent, checkedThumbColor = tk.onAccent, uncheckedThumbColor = tk.muted, uncheckedBorderColor = tk.muted)) // the app's switch colours (off: a visible thumb on dark)
         // 1.13.0: a one-off forward that failed stays listed (with why) until it's dismissed here or switched on again
+        // 1.14.0: a failure borrowed from another tab of this host can be dismissed here too: it clears in every tab
+        val failedSid = if (failedThere) engine.forwards.failedIn(sid, st.spec.id) else null
+        if (failedSid != null) IconButton(onClick = { engine.forwards.stop(failedSid, st.spec.id); changed() },
+            modifier = Modifier.probe("fwd-dismiss:" + st.spec.id)) { Icon(Icons.Outlined.Close, tr("fwd.dismiss"), tint = cs.onSurfaceVariant) }
         if (!saved && st.state == ForwardState.FAILED) IconButton(onClick = { engine.forwards.stop(sid, st.spec.id); changed() },
             modifier = Modifier.probe("fwd-dismiss:" + st.spec.id)) { Icon(Icons.Outlined.Close, tr("fwd.dismiss"), tint = cs.onSurfaceVariant) }
         if (saved) IconButton(onClick = {
