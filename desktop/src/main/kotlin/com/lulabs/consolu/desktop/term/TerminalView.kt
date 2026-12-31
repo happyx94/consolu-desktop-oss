@@ -1114,15 +1114,15 @@ class TerminalView(openUrlRaw: (String) -> Unit) {
     private fun tickNear(y: Int): com.jediterm.terminal.model.TerminalLine? =
         paintedTickLines.filter { kotlin.math.abs(it.first - y) <= TICK_HIT_PX }.minByOrNull { kotlin.math.abs(it.first - y) }?.second
 
-    /** 1.8.0: hovering a tick names its command (the prompt line as shown) and, for a failed one, its exit code. EDT. */
+    /** 1.8.0: hovering a tick names its command (the prompt line as shown) and, for a failed one, its exit code (1.11.0: and how long it ran). EDT. */
     private fun tickTip(y: Int): String? {
         val l = tickNear(y) ?: return null
         val b = widget.terminalTextBuffer
         val text = b.tryLock().let { ok -> if (!ok) return null; try { tickTipText(l.text) } finally { b.unlock() } }
         if (text.isEmpty()) return null
         val shown = text.take(TICK_TIP_CHARS).let { if (text.length > TICK_TIP_CHARS) it.dropLast(1) + "\u2026" else it }
-        val code = marks.exitCode(l)
-        return if (code != null) tr("mark.tip.failed", shown, code) else shown
+        // 1.11.0: and how long it ran
+        return CommandTime.tip(shown, marks.exitCode(l), marks.tookMs(l))
     }
 
     /**

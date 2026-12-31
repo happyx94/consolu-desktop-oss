@@ -661,6 +661,9 @@ private fun Transfers(s: SftpSession) {
                                 TextButton(onClick = { s.cancel(t, keepPart = true) }, Modifier.probe("xfer-keep:" + t.id)) { Text(tr("sftp.keep_partial")) }
                             TextButton(onClick = { s.cancel(t) }, Modifier.probe("xfer-cancel:" + t.id)) { Text(tr("common.cancel")) }
                         }
+                        // 1.11.0: a finished download: open File Explorer with the file selected (not drag-outs: Explorer has those)
+                        t.status == SftpSession.Status.DONE && t.dir == SftpSession.Dir.DOWN && t.autoResume && t.local != null ->
+                            TextButton(onClick = { t.local?.let { com.lulabs.consolu.desktop.platform.Platform.showInFolder(it) } }, Modifier.probe("xfer-show:" + t.id)) { Text(tr("sftp.show_in_folder")) }
                         t.canResume -> Row {
                             TextButton(onClick = { s.resume(t) }, Modifier.probe("xfer-resume:" + t.id)) { Text(tr("sftp.resume")) }
                             if (t.status == SftpSession.Status.KEPT)

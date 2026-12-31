@@ -321,7 +321,8 @@ class SftpSession(
         if (t.cancel.isCancelled || closed) { finish(t, if (t.keepPart && !closed) Status.KEPT else Status.CANCELLED, null); return false }
         val f = fs
         if (f == null || !f.isOpen) { finish(t, Status.WAITING, null); return false }
-        post { t.status = Status.RUNNING; t.error = null; t.finished = false }
+        // 1.11.0: look at once, so even a transfer that ends before the next tick holds the PC awake while it runs
+        post { t.status = Status.RUNNING; t.error = null; t.finished = false; TaskbarProgress.kick() }
         val meter = TransferMeter()
         val prog = com.lulabs.consolu.core.sftp.FsProgress { d, tot ->
             val now = System.nanoTime() / 1_000_000

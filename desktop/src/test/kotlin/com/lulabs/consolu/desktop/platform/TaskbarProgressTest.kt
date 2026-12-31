@@ -28,18 +28,18 @@ class TaskbarProgressTest {
     }
 }
 
-/** 1.10.0: the PC stays awake only while a transfer actually moves. */
+/** 1.10.0: the PC stays awake only while a transfer actually moves (1.11.0: queued rows don't count). */
 class KeepAwakeTest {
     @Test fun onlyMovingTransfersHoldIt() {
-        org.junit.Assert.assertTrue(KeepAwake.wants(TaskbarProgress.Mode.NORMAL))
-        org.junit.Assert.assertFalse(KeepAwake.wants(TaskbarProgress.Mode.PAUSED)) // only waiting for a dropped connection
-        org.junit.Assert.assertFalse(KeepAwake.wants(TaskbarProgress.Mode.OFF))
-        val S = com.lulabs.consolu.desktop.sftp.SftpSession.Status.RUNNING
-        val W = com.lulabs.consolu.desktop.sftp.SftpSession.Status.WAITING
-        org.junit.Assert.assertTrue(KeepAwake.wants(TaskbarProgress.summarize(listOf(TaskbarProgress.Item(1, 10, S), TaskbarProgress.Item(0, 10, W))).mode))
-        org.junit.Assert.assertFalse(KeepAwake.wants(TaskbarProgress.summarize(listOf(TaskbarProgress.Item(0, 10, W))).mode))
-        org.junit.Assert.assertFalse(KeepAwake.wants(TaskbarProgress.summarize(emptyList()).mode))
-        // set() only counts real changes (each hold is one request, each release one)
+        val R = Status.RUNNING; val W = Status.WAITING; val Q = Status.QUEUED; val D = Status.DONE
+        org.junit.Assert.assertTrue(KeepAwake.wants(listOf(Item(1, 10, R), Item(0, 10, W))))
+        org.junit.Assert.assertTrue(KeepAwake.wants(listOf(Item(0, 10, Q), Item(1, 10, R))))
+        org.junit.Assert.assertFalse(KeepAwake.wants(listOf(Item(0, 10, W))))               // only waiting for a dropped connection
+        org.junit.Assert.assertFalse(KeepAwake.wants(listOf(Item(0, 10, Q), Item(0, 5, Q)))) // queued, nothing moving yet
+        org.junit.Assert.assertFalse(KeepAwake.wants(listOf(Item(10, 10, D))))
+        org.junit.Assert.assertFalse(KeepAwake.wants(emptyList()))
+        // the taskbar still shows queued rows as a normal bar; only the sleep hold is stricter
+        assertEquals(Mode.NORMAL, TaskbarProgress.summarize(listOf(Item(0, 10, Q))).mode)
         val n = KeepAwake.holds
         KeepAwake.set(true); KeepAwake.set(true)
         org.junit.Assert.assertEquals(n + 1, KeepAwake.holds); org.junit.Assert.assertTrue(KeepAwake.held)

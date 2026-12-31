@@ -29,6 +29,9 @@ class PromptMarks {
     /** 1.7.0: prompts of commands that ended with a non-zero exit code (by identity) → the code. */
     private val failed = java.util.IdentityHashMap<TerminalLine, Int>()
     private var cmdPrompt: TerminalLine? = null
+    /** 1.11.0: prompts of commands that ran for [MIN_TOOK_MS] or longer (by identity) → how long, in ms (133 C → D). */
+    private val took = java.util.IdentityHashMap<TerminalLine, Long>()
+    private var outAt = 0L
     /** Moves on whenever the prompts or failures change (the scrollbar redraws its marks then). */
     @Volatile var rev = 0
         private set
@@ -77,6 +80,7 @@ class PromptMarks {
                     val gone = clearedLines(t.from, at)
                     prompts.removeAll { it !== t.from.line && gone.containsKey(it) }
                     failed.keys.removeIf { it !== t.from.line && gone.containsKey(it) }
+                    took.keys.removeIf { it !== t.from.line && gone.containsKey(it) }
                     rev++
                     // the new prompt's line is a prompt even if a jump pruned the old mark meanwhile
                     addPrompt(t.from.line)
@@ -87,12 +91,15 @@ class PromptMarks {
                 out
             }
             Hit.PromptStart -> { addPrompt(at.line); "" }
-            Hit.OutputStart -> { outStart = at; cmdPrompt = prompts.lastOrNull(); tidy?.let { t -> t.outStart = at }; "" }
+            Hit.OutputStart -> { outStart = at; outAt = now; cmdPrompt = prompts.lastOrNull(); tidy?.let { t -> t.outStart = at }; "" }
             is Hit.OutputEnd -> {
                 outStart?.let { lastOutput = it to at }; outStart = null
                 // 1.7.0: a command that failed: its prompt gets a red mark on the scrollbar
                 val cp = cmdPrompt; cmdPrompt = null
                 if (cp != null && hit.exit != null && hit.exit != 0) { failed[cp] = hit.exit; rev++ }
+                // 1.11.0: how long it ran (the scrollbar mark's tooltip says it)
+                if (cp != null && outAt > 0 && now - outAt >= MIN_TOOK_MS) took[cp] = now - outAt
+                outAt = 0
                 tidy?.let { t -> t.output = t.outStart?.let { a -> try { printed(a, at) } catch (e: VirtualMachineError) { throw e } catch (_: Throwable) { true } } }
                 ""
             }
@@ -114,7 +121,7 @@ class PromptMarks {
     private fun addPrompt(l: TerminalLine) {
         if (prompts.lastOrNull() === l) return
         prompts.addLast(l)
-        while (prompts.size > MAX_PROMPTS) failed.remove(prompts.removeFirst())
+        while (prompts.size > MAX_PROMPTS) prompts.removeFirst().let { failed.remove(it); took.remove(it) }
         rev++
     }
 
@@ -160,7 +167,7 @@ class PromptMarks {
     }
 
     /** A new connection in the same terminal: what the old one started doesn't pair with the new one's marks. */
-    @Synchronized fun newSession(): Int { outStart = null; tidy = null; lastReport = null; cmdPrompt = null; return ++session }
+    @Synchronized fun newSession(): Int { outStart = null; outAt = 0; tidy = null; lastReport = null; cmdPrompt = null; return ++session }
 
     /** Which connection marks belong to now ([newSession] moves it on); a [MarkWatch] passes the one it was made for. */
     @Volatile var session = 0
@@ -169,7 +176,7 @@ class PromptMarks {
     /** Forgets prompts no longer in the buffer ([present] = by identity). */
     @Synchronized fun prunePrompts(present: (TerminalLine) -> Boolean) {
         val n = prompts.size + failed.size
-        prompts.retainAll { present(it) }; failed.keys.removeIf { !present(it) }
+        prompts.retainAll { present(it) }; failed.keys.removeIf { !present(it) }; took.keys.removeIf { !present(it) }
         if (prompts.size + failed.size != n) rev++
     }
 
@@ -178,6 +185,9 @@ class PromptMarks {
 
     /** 1.8.0: the exit code of the failed command at prompt [l], null when it didn't fail (or isn't known). */
     @Synchronized fun exitCode(l: TerminalLine): Int? = failed[l]
+
+    /** 1.11.0: how long the command at prompt [l] ran (ms), null when it was quick (under [MIN_TOOK_MS]) or isn't known. */
+    @Synchronized fun tookMs(l: TerminalLine): Long? = took[l]
 
     /** Prompt lines, oldest first (EDT; the caller looks them up in the buffer). */
     @Synchronized fun promptLines(): List<TerminalLine> = prompts.toList()
@@ -201,11 +211,15 @@ class PromptMarks {
         val fs = HashMap<Int, Int>()   // index in ps → exit code (identity keys move with their prompt)
         for ((i, p) in ps.withIndex()) failed[p]?.let { fs[i] = it }
         failed.clear()
+        val ts = HashMap<Int, Long>()
+        for ((i, p) in ps.withIndex()) took[p]?.let { ts[i] = it }
+        took.clear()
         for ((i, p) in ps.withIndex()) {
             val o = map[p] ?: continue
             locate(o.first, o.second)?.let { sp ->
                 if (prompts.lastOrNull() !== sp.line) prompts.addLast(sp.line)
                 fs[i]?.let { failed[sp.line] = it }
+                ts[i]?.let { took[sp.line] = it }
             }
         }
         cmdPrompt = cmdPrompt?.let { cp -> map[cp]?.let { o -> locate(o.first, o.second)?.line } }
@@ -221,6 +235,8 @@ class PromptMarks {
 
     companion object {
         const val MAX_PROMPTS = 2_000
+        /** 1.11.0: quicker commands get no time on their mark (it would only be noise). */
+        const val MIN_TOOK_MS = 1_000L
 
         /**
          * Runs [resize] (JediTerminal.resize, which rewraps the buffer) with [marks] following along. Holds the buffer

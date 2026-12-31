@@ -5,6 +5,8 @@ package com.lulabs.consolu.desktop.platform
  * slept on its idle timer; now Consolu asks Windows to stay awake (SetThreadExecutionState, the way Explorer does during
  * a copy) while any transfer runs, and lets go the moment none does. The screen can still turn off, and transfers that
  * only wait for a dropped connection don't hold it (a laptop on battery isn't kept up for nothing).
+ * 1.11.0: rows that are only queued (their connection still opening, or waiting their turn) don't hold it either;
+ * only bytes moving do.
  *
  * Called from [TaskbarProgress] on the Swing thread only: the request belongs to the thread that made it.
  */
@@ -12,8 +14,9 @@ object KeepAwake {
     private const val ES_CONTINUOUS = 0x80000000.toInt()
     private const val ES_SYSTEM_REQUIRED = 0x00000001
 
-    /** Whether the PC is held awake for [mode] (pure, KeepAwakeTest). */
-    fun wants(mode: TaskbarProgress.Mode): Boolean = mode == TaskbarProgress.Mode.NORMAL
+    /** Whether the PC is held awake for [items]: only while one of them is actually running (pure, KeepAwakeTest). */
+    fun wants(items: List<TaskbarProgress.Item>): Boolean =
+        items.any { it.status == com.lulabs.consolu.desktop.sftp.SftpSession.Status.RUNNING }
 
     /** Held right now (tests). */
     @Volatile var held = false; private set

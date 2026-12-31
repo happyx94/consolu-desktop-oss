@@ -75,6 +75,19 @@ object Platform {
         return false
     }
 
+    /** 1.11.0: tests catch [showInFolder] here instead of opening a window. */
+    @Volatile var showInFolderHook: ((File) -> Boolean)? = null
+
+    /** 1.11.0: File Explorer with [file] selected (elsewhere: its folder). False when nothing could be opened. */
+    fun showInFolder(file: File): Boolean {
+        showInFolderHook?.let { return it(file) }
+        if (isWindows && file.exists()) try {
+            ProcessBuilder("explorer.exe", "/select,", file.absolutePath).start()
+            return true
+        } catch (_: Throwable) { }
+        return openFolder(file.parentFile ?: return false)
+    }
+
     fun openFolder(dir: File): Boolean = try {
         if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.OPEN)) { Desktop.getDesktop().open(dir); true } else false
     } catch (_: Throwable) { false }

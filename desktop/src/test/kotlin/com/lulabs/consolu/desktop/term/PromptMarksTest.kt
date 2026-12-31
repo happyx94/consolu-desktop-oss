@@ -10,6 +10,7 @@ import com.jediterm.terminal.model.JediTerminal
 import com.jediterm.terminal.model.StyleState
 import com.jediterm.terminal.model.TerminalSelection
 import com.jediterm.terminal.model.TerminalTextBuffer
+import com.lulabs.consolu.desktop.i18n.tr
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -336,6 +337,47 @@ class PromptMarksTest {
         f.close()
     }
 
+    /** 1.11.0: a command that ran a second or more keeps how long it took on its prompt; quick ones keep nothing. */
+    @Test fun howLongACommandTookIsKept() {
+        val f = Feed(); val t = Term(40, 8, f)
+        f.q.put(osc7("/srv") + "\$ ")
+        f.q.put("quick\r\n$esc]133;C\u0007x\r\n$esc]133;D;0\u0007" + osc7("/srv") + "\$ "); t.settle()
+        f.q.put("slow\r\n$esc]133;C\u0007"); t.settle()
+        Thread.sleep(1_200)
+        f.q.put("y\r\n$esc]133;D;3\u0007" + osc7("/srv") + "\$ "); t.settle()
+        fun took(): Map<String, Long?> { t.buf.lock(); try {
+            val all = t.all(); val ls = t.marks.promptLines()
+            return PromptMarks.rowsOf(ls, -t.buf.historyLinesCount, t.buf.height) { t.buf.getLine(it) }
+                .associate { r -> all[r + t.buf.historyLinesCount] to t.marks.tookMs(t.buf.getLine(r)) }
+        } finally { t.buf.unlock() } }
+        val m = took()
+        assertEquals(m.toString(), null, m["\$ quick"])
+        val ms = m["\$ slow"]
+        assertTrue(m.toString(), ms != null && ms >= 1_000 && ms < 60_000)
+        assertEquals(3, t.marks.exitCode(t.marks.promptLines().first { l -> t.marks.tookMs(l) != null }))
+        t.resize(25, 8)
+        assertTrue(took().toString(), took()["\$ slow"] == ms)
+        t.marks.prunePrompts { false }
+        assertTrue(t.marks.promptLines().isEmpty())
+        f.close()
+    }
+
+    /** 1.11.0: the words for it. */
+    @Test fun commandTimeWords() {
+        assertEquals(tr("took.s", 0L), CommandTime.short(400))
+        assertEquals(tr("took.s", 59L), CommandTime.short(59_999))
+        assertEquals(tr("took.ms", 1L, 0L), CommandTime.short(60_000))
+        assertEquals(tr("took.ms", 2L, 14L), CommandTime.short(134_000))
+        assertEquals(tr("took.hm", 1L, 3L), CommandTime.short(3_780_000))
+        assertEquals("\$ ls", CommandTime.tip("\$ ls", null, null))
+        assertEquals(tr("mark.tip.failed", "\$ false", 1), CommandTime.tip("\$ false", 1, null))
+        assertEquals(tr("mark.tip.took", "\$ make", tr("took.s", 4L)), CommandTime.tip("\$ make", null, 4_200))
+        assertEquals(tr("mark.tip.failed_took", "\$ make", 2, tr("took.s", 4L)), CommandTime.tip("\$ make", 2, 4_200))
+        assertEquals(tr("termx.notify.doneIn", tr("took.ms", 2L, 14L)), CommandTime.notice(134_000, 0))
+        assertEquals(tr("termx.notify.doneIn", tr("took.s", 12L)), CommandTime.notice(12_000, null))
+        assertEquals(tr("termx.notify.doneFailIn", tr("took.s", 40L), 2), CommandTime.notice(40_000, 2))
+    }
+
     /** 1.7.0: an old connection still draining after a reconnect writes no marks into the new session. */
     @Test fun aDrainingOldConnectionWritesNoMarks() {
         val m = PromptMarks()
@@ -497,6 +539,10 @@ class PromptMarksTest {
         val dir = File(System.getProperty("java.io.tmpdir"), "consolu-marks-" + System.nanoTime()).apply { mkdirs() }
         val target = File(dir, "app one").apply { mkdirs() }
         val home = File(dir, "home").apply { mkdirs() }
+        // 1.11.0 deflake: a distribution's system bashrc can print a sudo hint into a fresh HOME. .hushlogin keeps it out;
+        // and the cd is only armed once the screen has stopped changing, so nothing late lands after keep-me.
+        File(home, ".hushlogin").writeText("")
+        File(home, ".sudo_as_admin_successful").writeText("")
         try {
             val rc = File(home, if (shell == "zsh") ".zshrc" else ".bashrc")
             rc.writeText("stty cols 80 rows 24 2>/dev/null\n" + ShellSetup.snippet(shell) + rcBody + "\necho keep-me\n")
@@ -504,7 +550,7 @@ class PromptMarksTest {
                 mapOf("HOME" to home.path, "TERM" to "xterm-256color", "ZDOTDIR" to home.path, "HISTFILE" to File(home, "hist").path) + env)
             val t = Term(80, 24, f)
             assertTrue("prompt: ${t.screen()}", waitFor(10_000) { t.screen().any { it.contains("keep-me") } && promptShown(t.screen(), home) })
-            Thread.sleep(600)
+            assertTrue("screen settles: ${t.screen()}", settled(t))
             assertTrue(t.marks.armTidy(target.path))
             f.write(" cd '${target.path}'\recho started-here\r")
             assertTrue("after cd: ${t.screen()}", waitFor(10_000) { t.screen().count { it.trimEnd() == "started-here" } == 1 && t.screen().last { it.isNotBlank() }.let { l -> !l.contains("started-here") } })
@@ -525,6 +571,17 @@ class PromptMarksTest {
             f.write("exit\r")
             f.close()
         } finally { dir.deleteRecursively() }
+    }
+
+    /** The screen stayed the same for 600 ms in a row (10 s at most): the shell's startup output is all in. */
+    private fun settled(t: Term): Boolean {
+        var last = t.screen(); var since = System.currentTimeMillis(); val end = since + 10_000
+        while (System.currentTimeMillis() < end) {
+            Thread.sleep(100)
+            val now = t.screen()
+            if (now != last) { last = now; since = System.currentTimeMillis() } else if (System.currentTimeMillis() - since >= 600) return true
+        }
+        return false
     }
 
     private val twoLineBash = "PS1='\\n[\\w]\\n\$ '\n"

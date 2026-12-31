@@ -346,7 +346,7 @@ private fun QuickConnectField(app: AppState) {
             Icon(Icons.Outlined.Bolt, null, tint = t.muted, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
             Box(Modifier.weight(1f)) {
-                if (v.isEmpty()) Text(tr("ui.hosts.quick_hint"), color = t.faint, fontSize = 13.5.sp)
+                if (v.isEmpty()) Text(tr("ui.hosts.quick_hint"), color = t.faint, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 BasicTextField(v, { v = it }, singleLine = true, cursorBrush = SolidColor(t.accent), textStyle = TextStyle(color = t.text, fontSize = 13.5.sp, fontFamily = UiFonts.mono),
                     modifier = Modifier.fillMaxWidth().semantics { contentDescription = tr("ui.hosts.quick_label") }.onPreviewKeyEvent { e ->
                         if (e.type == KeyEventType.KeyDown && (e.key == Key.Enter || e.key == Key.NumPadEnter) && ok) { app.connectQuick(v.trim()); true } else false

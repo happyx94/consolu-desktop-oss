@@ -1183,7 +1183,7 @@ class SessionEngine(
         when (ev) {
             is com.lulabs.consolu.desktop.term.OscScanner.Event.Notify -> attention(tab, ev.body, ev.title)
             is com.lulabs.consolu.desktop.term.OscScanner.Event.CommandDone -> if (ev.durationMs >= LONG_COMMAND_MS)
-                attention(tab, if (ev.exitCode != null && ev.exitCode != 0) tr("termx.notify.doneFail", ev.exitCode) else tr("termx.notify.done"))
+                attention(tab, com.lulabs.consolu.desktop.term.CommandTime.notice(ev.durationMs, ev.exitCode))
             // once the shell sent an exact report (OSC 7 …), title guesses no longer apply for this tab; an OSC 7 report
             // that names another machine (a nested ssh) is ignored
             is com.lulabs.consolu.desktop.term.OscScanner.Event.Cwd -> when {

@@ -179,6 +179,8 @@ private class LineShell : Command, Runnable {
                             // 1.6.0: enough output to scroll
                             cmd.startsWith("rows ") -> w((1..(cmd.removePrefix("rows ").toIntOrNull() ?: 1)).joinToString("") { "row $it\r\n" })
                             cmd.startsWith("echo ") -> w(cmd.removePrefix("echo ") + "\r\n")
+                            // 1.11.0: a command that takes a while (ms)
+                            cmd.startsWith("sleep ") -> { Thread.sleep(cmd.removePrefix("sleep ").trim().toLongOrNull() ?: 0L); w("slept\r\n") }
                             // 1.7.0: a command that fails (exit code 1 in its OSC 133 D)
                             cmd == "false" -> code = 1
                             // 1.8.0: a full-screen program (vim, less, htop) and back
@@ -944,6 +946,29 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
         // the release call answers with the state it replaced: the system-required bit proves the hold was in place
         ck("keep awake: Windows had the hold in place (answer ${Integer.toHexString(ka.lastAnswer)})", ka.lastAnswer != 0 && ka.lastAnswer != -1 && (ka.lastAnswer and 1) != 0)
     ck("paste files: nothing typed into the shell", !screenOf(oc).contains("paste-up"))
+    // 1.11.0: a finished download offers Show in folder, which opens File Explorer with that file selected
+    val dl = File(dir, "dl/paste-up.txt")
+    var shownFile: File? = null
+    com.lulabs.consolu.desktop.platform.Platform.showInFolderHook = { f -> shownFile = f; true }
+    val ses = oc!!.sftp
+    var entry: com.lulabs.consolu.core.sftp.RemoteEntry? = null
+    ck("show in folder: the uploaded file is listed", waitUntil(8_000) {
+        sw { ses?.refreshQuiet() }; Thread.sleep(300)
+        sw { entry = ses?.entries?.firstOrNull { it.name == "paste-up.txt" } }; entry != null
+    })
+    entry?.let { e -> sw { ses!!.download(e, dl) } }
+    ck("show in folder: the download finished", waitUntil(15_000) { dl.isFile && dl.readText() == "pasted upload\n" })
+    var xid = -1
+    ck("show in folder: the finished download has the button", waitUntil(4_000) {
+        sw { xid = ses!!.transfers.firstOrNull { it.local == dl && it.status == com.lulabs.consolu.desktop.sftp.SftpSession.Status.DONE }?.id ?: -1 }
+        xid >= 0 && UiProbe.rects["xfer-show:$xid"] != null
+    })
+    Thread.sleep(300)
+    ck("show in folder: the button is inside the window", inside(w, "xfer-show:$xid"))
+    shot(w, File(out, "18b-show-in-folder.png"), 200)
+    if (xid >= 0) click(w, "xfer-show:$xid")
+    ck("show in folder: it opens the downloaded file (${shownFile})", waitUntil(3_000) { shownFile?.canonicalPath == dl.canonicalPath })
+    com.lulabs.consolu.desktop.platform.Platform.showInFolderHook = null
     shot(w, File(out, "18-paste-files.png"), 500)
     // a folder asks first; Cancel uploads nothing
     val folder = File(dir, "paste-folder").apply { mkdirs(); File(this, "inner.txt").writeText("x") }
@@ -1219,6 +1244,20 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     ck("tick click: Ctrl+Shift+Page Down carries on from there (${topLine(m1)})", waitUntil(2_000) { topLine(m1).first == "$ rows 80" })
     for (i in 1..6) if (topLine(m1).second != 0) jump(true)
     ck("tick click: back at the bottom", topLine(m1).second == 0)
+    // 1.11.0: a command that ran a second or more: hovering its mark says how long it took
+    sw { m1!!.terminal!!.focus() }; Thread.sleep(300)
+    typeKeys("sleep 1300\n")
+    ck("took: the slow command ran", waitUntil(8_000) { lines(m1, "slept") >= 1 } && settled(m1, 400, 5_000))
+    val tookWant = (1L..3L).map { s -> com.lulabs.consolu.desktop.i18n.tr("mark.tip.took", "$ sleep 1300", com.lulabs.consolu.desktop.i18n.tr("took.s", s)) }
+    var slowTip: String? = null
+    val gotSlow = waitUntil(3_000) {
+        readTicks(m1)
+        slowTip = ticks.map { it.first }.firstNotNullOfOrNull { p -> sw2 { m1!!.terminal!!.tickTipForTest(p) }?.takeIf { it.startsWith("$ sleep 1300") } }
+        slowTip in tookWant
+    }
+    ck("took: hovering the slow command's mark says how long it ran ($slowTip)", gotSlow)
+    val quickTip = ticks.map { it.first }.firstNotNullOfOrNull { p -> sw2 { m1!!.terminal!!.tickTipForTest(p) }?.takeIf { it.startsWith("$ rows 40") } }
+    ck("negative control: a quick command's mark has no time on it ($quickTip)", quickTip == "$ rows 40")
     // 1.8.0: a full-screen program: one repaint on the switch, then none; the ticks come back after it
     sw { m1!!.terminal!!.focus() }; Thread.sleep(300)
     val beforeFs = repaints(m1)
