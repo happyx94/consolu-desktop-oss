@@ -98,6 +98,12 @@ import javax.swing.SwingUtilities
  *  - Ctrl+Shift+Page Up / Page Down scroll to the previous / next command's prompt, and back to the bottom;
  *  - Copy last output (tab menu, English and Chinese) puts the last command's output on the clipboard;
  *  - the click-away check waits for the new pane to settle before typing (it used to race its cd).
+ * 1.8.0 adds:
+ *  - a click on a command's mark on the scrollbar scrolls to that command; hovering it names the command and exit code;
+ *  - an idle pane, and one in a full-screen program, ask for no scrollbar repaints (they used to, 4 times a second);
+ *  - the full-scrollback marks run with the scrollback really capped at 500 lines;
+ *  - Settings → Terminal → Run a pasted line right away (inside the window, English and Chinese) brings back running a
+ *    pasted line at once.
  * Screenshots go to the folder in args[0]. Prints `CHECK PASS|FAIL …`; exit 2 on any FAIL.
  */
 private val wr = ArrayList<String>()
@@ -168,6 +174,9 @@ private class LineShell : Command, Runnable {
                             cmd.startsWith("echo ") -> w(cmd.removePrefix("echo ") + "\r\n")
                             // 1.7.0: a command that fails (exit code 1 in its OSC 133 D)
                             cmd == "false" -> code = 1
+                            // 1.8.0: a full-screen program (vim, less, htop) and back
+                            cmd == "fullscreen" -> w("\u001b[?1049h\u001b[H\u001b[2Jfull screen app\r\n")
+                            cmd == "leave" -> w("\u001b[?1049l")
                             cmd.isEmpty() -> {}
                             else -> w("$cmd: done\r\n")
                         }
@@ -1092,6 +1101,10 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
             ck("[$lang] shell setup: Copy for $sh puts its lines on the clipboard", waitUntil(3_000) { clip() == com.lulabs.consolu.desktop.term.ShellSetup.snippet(sh) })
             ck("[$lang] shell setup: … and says where to paste them (${app.snack})", waitUntil(3_000) { app.snack?.contains(com.lulabs.consolu.desktop.term.ShellSetup.rcFile(sh)) == true })
         }
+        // 1.8.0: the switch that brings back running a pasted line at once
+        reveal(w, "set-paste-run", mid)
+        ck("[$lang] paste setting: Run a pasted line right away is inside the window", waitUntil(3_000) { UiProbe.rects["set-paste-run"] != null } && inside(w, "set-paste-run"))
+        shot(w, File(out, "23-paste-run-$lang.png"), 300)
     }
     sw { app.setLanguage("en"); app.toast("") }
     setClip("")
@@ -1164,6 +1177,37 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     val gpx = grey?.let { robot.getPixelColor(it.x, it.y) }
     ck("negative control: a passing command's tick isn't red ($gpx)", gpx != null && gpx.red - gpx.green < 40)
     shot(w, File(out, "25-scroll-marks.png"), 300)
+    // 1.8.0: an idle pane asks for no scrollbar repaints
+    fun repaints(t: Tab?): Int = sw2 { t!!.terminal!!.tickRepaintsForTest }
+    Thread.sleep(600)
+    val idle0 = repaints(m1); Thread.sleep(1_500); val idle1 = repaints(m1)
+    ck("idle: no scrollbar repaints while nothing happens (${idle1 - idle0} in 1.5 s)", idle1 - idle0 == 0)
+    // 1.8.0: hovering the red tick names the command and its exit code
+    val tip = red?.let { p -> sw2 { m1!!.terminal!!.tickTipForTest(p) } }
+    ck("tick hover: names the failed command and its exit code ($tip)", tip == com.lulabs.consolu.desktop.i18n.tr("mark.tip.failed", "$ false", 1))
+    // 1.8.0: a click on the red tick scrolls to that command (from the top of the scrollback, so the thumb is far away)
+    jump(false); jump(false); jump(false); jump(false)
+    if (red != null) { move(red); press(InputEvent.BUTTON1_DOWN_MASK) }
+    // (when its prompt is on the last screen the pane goes to the bottom instead; either way it is the top line or below)
+    ck("tick click: the failed command's prompt is in view (${topLine(m1)})", waitUntil(2_000) { topLine(m1).first == "$ false" || (topLine(m1).second == 0 && lines(m1, "$ false") == 1) })
+    // a tick deep in the scrollback: the click scrolls up to it, and Ctrl+Shift+Page Down carries on from there
+    val deep = ticks.map { it.first }.firstOrNull { p -> sw2 { m1!!.terminal!!.tickTipForTest(p) } == "$ echo first-cmd" }
+    ck("tick hover: a passing command's mark names it without an exit code ($deep)", deep != null)
+    if (deep != null) { move(deep); press(InputEvent.BUTTON1_DOWN_MASK) }
+    ck("tick click: a command far up the scrollback scrolls to the top line (${topLine(m1)})", waitUntil(2_000) { topLine(m1).first == "$ echo first-cmd" && topLine(m1).second < 0 })
+    jump(true)
+    ck("tick click: Ctrl+Shift+Page Down carries on from there (${topLine(m1)})", topLine(m1).first == "$ rows 80")
+    for (i in 1..6) if (topLine(m1).second != 0) jump(true)
+    ck("tick click: back at the bottom", topLine(m1).second == 0)
+    // 1.8.0: a full-screen program: one repaint on the switch, then none; the ticks come back after it
+    sw { m1!!.terminal!!.focus() }; Thread.sleep(300)
+    typeKeys("fullscreen\n")
+    ck("full screen: the program has the screen", waitUntil(4_000) { sw2 { m1!!.terminal!!.fullScreenForTest() } } && waitUntil(3_000) { screenOf(m1).contains("full screen app") })
+    Thread.sleep(800)
+    val fs0 = repaints(m1); Thread.sleep(1_500); val fs1 = repaints(m1)
+    ck("full screen: no scrollbar repaints while it shows (${fs1 - fs0} in 1.5 s)", fs1 - fs0 == 0)
+    typeKeys("leave\n")
+    ck("full screen: back at the shell, every tick is back", waitUntil(4_000) { !sw2 { m1!!.terminal!!.fullScreenForTest() } } && waitUntil(4_000) { readTicks(m1); ticks.size == wantTicks && ticks.count { it.second } == 1 })
     // … also with a full scrollback, where the scroll range stops changing and old lines drop off the top
     sw { com.lulabs.consolu.desktop.term.TerminalPrefs.get().update { it.copy(scrollback = 500) } }
     var fb: Tab? = null
@@ -1172,6 +1216,11 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     sw { fb!!.terminal!!.focus() }; Thread.sleep(300)
     typeKeys("rows 700\n")
     ck("full scrollback: the scrollback is full", waitUntil(8_000) { lines(fb, "row 700") >= 1 } && settled(fb, 400, 5_000))
+    ck("full scrollback: … capped at 500 lines (${sw2 { fb!!.terminal!!.historyLinesForTest() }})", sw2 { fb!!.terminal!!.historyLinesForTest() } == 500)
+    // 1.8.0: after all that output was painted, the pane goes quiet again (a busy paint used to leave it repainting)
+    Thread.sleep(600)
+    val busy0 = sw2 { fb!!.terminal!!.tickRepaintsForTest }; Thread.sleep(1_500); val busy1 = sw2 { fb!!.terminal!!.tickRepaintsForTest }
+    ck("idle after a busy paint: no scrollbar repaints (${busy1 - busy0} in 1.5 s)", busy1 - busy0 == 0)
     typeKeys("echo filler\n"); waitUntil(3_000) { lines(fb, "filler") >= 1 }; settled(fb, 400, 3_000)
     typeKeys("false\n")
     ck("full scrollback: the failed command gets a red tick without anything else moving", waitUntil(3_000) { readTicks(fb); ticks.count { it.second } == 1 && ticks.size == wantTicks })
@@ -1179,6 +1228,7 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     typeKeys("rows 60\n")
     val moved = waitUntil(4_000) { lines(fb, "row 60") >= 1 } && waitUntil(3_000) { readTicks(fb); (ticks.firstOrNull { it.second }?.first?.y ?: Int.MAX_VALUE) < y0 - 3 && ticks.size == wantTicks }
     ck("full scrollback: … and it moves up as lines drop off the top ($y0 → ${ticks.firstOrNull { it.second }?.first?.y})", moved)
+    ck("full scrollback: still capped at 500 lines (${sw2 { fb!!.terminal!!.historyLinesForTest() }})", sw2 { fb!!.terminal!!.historyLinesForTest() } == 500)
     sw { com.lulabs.consolu.desktop.term.TerminalPrefs.get().update { it.copy(scrollback = 10_000) }; engine.closeTabs(listOf(fb!!.id)) }
     waitUntil(5_000) { engine.tabObjects.none { it.id == fb!!.id } }
     sw { engine.activate(m1!!.id) }; Thread.sleep(400)
@@ -1196,6 +1246,13 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     chord(KeyEvent.VK_CONTROL, KeyEvent.VK_V)
     ck("negative control: two lines still ask first", waitUntil(3_000) { app.modals.size == 1 && UiProbe.rects["paste-ok"] != null })
     chord(KeyEvent.VK_ESCAPE); waitUntil(2_000) { app.modals.isEmpty() }
+    // 1.8.0: Settings → Terminal → Run a pasted line right away brings back the old way
+    sw { com.lulabs.consolu.desktop.term.TerminalPrefs.get().update { it.copy(pasteRunsLine = true) } }
+    setClip("echo pasted-runs\n")
+    sw { m1!!.terminal!!.focus() }; Thread.sleep(300)
+    chord(KeyEvent.VK_CONTROL, KeyEvent.VK_V)
+    ck("paste setting on: the line runs at once, no Enter", waitUntil(3_000) { lines(m1, "pasted-runs") == 1 } && app.modals.isEmpty())
+    sw { com.lulabs.consolu.desktop.term.TerminalPrefs.get().update { it.copy(pasteRunsLine = false) } }
     // Copy last output: a multi-line output, from the tab menu
     sw { m1!!.terminal!!.focus() }; waitUntil(4_000) { focusedTerminal(engine) === m1 }; Thread.sleep(300)
     typeKeys("rows 3\n")

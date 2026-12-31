@@ -284,6 +284,10 @@ private fun TerminalCard(modifier: Modifier = Modifier, toast: (String) -> Unit 
         Line(tr("uic.set.paste_warn")) {
             Segmented(listOf(true to tr("common.on"), false to tr("common.off")), v.warnMultiLinePaste, { on -> tp.update { it.copy(warnMultiLinePaste = on) } })
         }
+        // 1.8.0: one pasted line waits for Enter (1.7.0); this brings back running it at once
+        Line(tr("set.paste_run")) {
+            Segmented(listOf(true to tr("common.on"), false to tr("common.off")), v.pasteRunsLine, { on -> tp.update { it.copy(pasteRunsLine = on) } }, Modifier.probe("set-paste-run"))
+        }
         Line(tr("termx.set.ctrlv")) {
             Segmented(listOf(true to tr("common.on"), false to tr("common.off")), v.ctrlVSendsLiteral, { on -> tp.update { it.copy(ctrlVSendsLiteral = on) } })
         }

@@ -323,8 +323,10 @@ object PasteText {
     fun normalize(text: String): String = text.replace("\r\n", "\r").replace('\n', '\r')
 
     /**
-     * 1.7.0: a single line with line breaks around it (blank lines before, a line break and spaces after) loses them, so a pasted command waits for Enter instead
-     * of running at once. Text of two or more lines, and text with no trailing line break, stays as it is.
+     * 1.7.0: a single line with line breaks around it loses them, so a pasted command waits for Enter instead of running
+     * at once: blank lines before it go (`"\nls"` → `"ls"`), and so do a line break and spaces after it (`"ls\n "` → `"ls"`).
+     * Text of two or more lines, and one line with no line break at all, stays as it is. Settings → Terminal → Run a
+     * pasted line right away (1.8.0) skips this.
      */
     fun dropTrailingBreak(text: String): String {
         val t = text.trimEnd('\r', '\n', ' ', '\t').trimStart('\r', '\n')

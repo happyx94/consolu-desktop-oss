@@ -93,7 +93,7 @@ class PromptMarks {
                 // 1.7.0: a command that failed: its prompt gets a red mark on the scrollbar
                 val cp = cmdPrompt; cmdPrompt = null
                 if (cp != null && hit.exit != null && hit.exit != 0) { failed[cp] = hit.exit; rev++ }
-                tidy?.let { t -> t.output = t.outStart?.let { a -> try { printed(a, at) } catch (_: Throwable) { true } } }
+                tidy?.let { t -> t.output = t.outStart?.let { a -> try { printed(a, at) } catch (_: Exception) { true } } }
                 ""
             }
         }
@@ -175,6 +175,9 @@ class PromptMarks {
 
     /** 1.7.0: prompts of the commands that failed (EDT; looked up in the buffer by identity). */
     @Synchronized fun failedLines(): List<TerminalLine> = failed.keys.toList()
+
+    /** 1.8.0: the exit code of the failed command at prompt [l], null when it didn't fail (or isn't known). */
+    @Synchronized fun exitCode(l: TerminalLine): Int? = failed[l]
 
     /** Prompt lines, oldest first (EDT; the caller looks them up in the buffer). */
     @Synchronized fun promptLines(): List<TerminalLine> = prompts.toList()

@@ -224,6 +224,59 @@ class PromptMarksTest {
         f.close()
     }
 
+    /**
+     * 1.8.0: the cursor row isn't found before a resize but is after (a height change keeps every line): 1.6.0 counted
+     * from row -1 and moved each prompt mark past the end of the buffer, so they were all lost. Now they stay put.
+     */
+    @Test fun heightResizeWithoutTheCursorRowBeforeKeepsTheMarks() {
+        val f = Feed(); val t = Term(40, 8, f)
+        fun cmd(c: String, out: String) = f.q.put("$c\r\n$esc]133;C\u0007$out$esc]133;D;0\u0007" + osc7("/srv") + "\$ ")
+        f.q.put(osc7("/srv") + "\$ ")
+        for (i in 1..6) cmd("n$i", "o$i\r\n")
+        t.settle()
+        val before = t.promptRows().size
+        assertTrue("prompts marked: $before", before >= 6)
+        var calls = 0
+        PromptMarks.resizing(t.marks, t.buf, { if (calls++ == 0) -100_000 else t.term.cursorY - 1 }) { t.term.resize(TermSize(40, 14), com.jediterm.terminal.RequestOrigin.User) }
+        val all = t.all()
+        val rows = t.promptRows()
+        assertEquals("$rows $all", before, rows.size)
+        for (r in rows) assertTrue("$r $all", all[r + t.buf.historyLinesCount].startsWith("\$"))
+    }
+
+    /**
+     * 1.8.0: a selection across a line the terminal wrapped copies as the one line it was: no line break where it
+     * wrapped and a space at the very edge kept. A wide character that didn't fit in the last column leaves a blank
+     * cell there, which the buffer can't tell from a typed space, so that one copies with a space before it (as in
+     * several other terminals); still one line.
+     */
+    @Test fun copyAcrossAWrappedLineKeepsItWhole() {
+        val f = Feed(); val t = Term(20, 6, f)
+        val cases = listOf(
+            "echo " + "a".repeat(14) + "bbbb",      // wraps in the middle of a word
+            "x".repeat(19) + " yyyy",               // a space in the last column
+        )
+        val wide = "x".repeat(19) + "\u4e2d\u6587 ok"     // a wide character that doesn't fit in the last column
+        for (c in cases) {
+            f.q.put("$esc[H$esc[2J" + c); t.settle()
+            t.buf.lock()
+            val text = try {
+                assertTrue("row 0 is wrapped for '$c'", t.buf.getLine(0).isWrapped)
+                com.jediterm.terminal.model.SelectionUtil.getSelectionText(
+                    TerminalSelection(com.jediterm.core.compatibility.Point(0, 0), com.jediterm.core.compatibility.Point(19, 1)), t.buf)
+            } finally { t.buf.unlock() }
+            // the selection runs to the end of the second row, which ends the line: one line break there, none inside
+            assertEquals(c + "\n", CopyText.trimLines(text))
+        }
+        f.q.put("$esc[H$esc[2J" + wide); t.settle()
+        t.buf.lock()
+        val text = try {
+            com.jediterm.terminal.model.SelectionUtil.getSelectionText(
+                TerminalSelection(com.jediterm.core.compatibility.Point(0, 0), com.jediterm.core.compatibility.Point(19, 1)), t.buf)
+        } finally { t.buf.unlock() }
+        assertEquals("x".repeat(19) + " \u4e2d\u6587 ok\n", CopyText.trimLines(text))
+    }
+
     /** 1.7.0: when the cursor row can't be found, a resize moves no spot to a wrong line. */
     @Test fun resizeWithoutTheCursorRowMovesNothingWrong() {
         val f = Feed(); val t = Term(40, 8, f)
@@ -235,7 +288,6 @@ class PromptMarksTest {
         val all = t.all()
         // whatever is left must sit on prompts: no mark moved onto output rows
         for (r in t.promptRows()) assertTrue("$r $all", all[r + t.buf.historyLinesCount].startsWith("\$"))
-        assertTrue(t.promptRows().size <= 13)
         // and the marks keep working: the prompt after the next command is found, and that command's output
         // (the prompt that was open during the resize may lose its mark: its row couldn't be followed)
         cmd("after", "x\r\n"); t.settle()

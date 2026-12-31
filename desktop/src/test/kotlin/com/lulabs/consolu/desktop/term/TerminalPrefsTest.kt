@@ -37,12 +37,14 @@ class TerminalPrefsTest {
         val dir = Files.createTempDirectory("consolu-tp3").toFile()
         val other = Files.createTempDirectory("consolu-tp4").toFile()
         try {
-            TerminalPrefs.init(dir).update { it.copy(ctrlVSendsLiteral = true, notifyBell = false, fontSize = 3) }
+            assertEquals(false, TerminalPrefs.Values().pasteRunsLine)   // 1.8.0: a pasted line waits for Enter by default
+            TerminalPrefs.init(dir).update { it.copy(ctrlVSendsLiteral = true, notifyBell = false, fontSize = 3, pasteRunsLine = true) }
             assertEquals(TerminalPrefs.MIN_SIZE, TerminalPrefs.get().values.fontSize)
             TerminalPrefs.init(other)
             val back = TerminalPrefs.init(dir).values
             assertEquals(true, back.ctrlVSendsLiteral)
             assertEquals(false, back.notifyBell)
+            assertEquals(true, back.pasteRunsLine)
         } finally { dir.deleteRecursively(); other.deleteRecursively() }
     }
 

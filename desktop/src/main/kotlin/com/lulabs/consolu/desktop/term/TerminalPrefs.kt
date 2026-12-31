@@ -45,6 +45,8 @@ class TerminalPrefs private constructor(internal val file: File?) {
         val remoteClipboard: Boolean = true,
         /** 1.4.0: Duplicate / Split / reopened tabs open in the folder the shell reported ([com.lulabs.consolu.desktop.session.StartIn]). */
         val sameFolder: Boolean = true,
+        /** 1.8.0: one pasted line with its line break runs at once, as before 1.7.0 (off = it waits for Enter). */
+        val pasteRunsLine: Boolean = false,
     )
 
     var values by mutableStateOf(load())
@@ -91,6 +93,7 @@ class TerminalPrefs private constructor(internal val file: File?) {
                 cursorBlink = p.getProperty("cursorBlink")?.toBoolean() ?: d.cursorBlink,
                 remoteClipboard = p.getProperty("remoteClipboard")?.toBoolean() ?: d.remoteClipboard,
                 sameFolder = p.getProperty("sameFolder")?.toBoolean() ?: d.sameFolder,
+                pasteRunsLine = p.getProperty("pasteRunsLine")?.toBoolean() ?: d.pasteRunsLine,
             )
         } catch (_: Exception) { Values() }
     }
@@ -107,6 +110,7 @@ class TerminalPrefs private constructor(internal val file: File?) {
             p["cursorStyle"] = v.cursorStyle; p["cursorBlink"] = v.cursorBlink.toString()
             p["remoteClipboard"] = v.remoteClipboard.toString()
             p["sameFolder"] = v.sameFolder.toString()
+            p["pasteRunsLine"] = v.pasteRunsLine.toString()
             f.parentFile?.mkdirs()
             // File.renameTo never replaces an existing file on Windows: write through AtomicFiles like the other stores
             val text = java.io.StringWriter().also { p.store(it, "Consolu terminal") }.toString()

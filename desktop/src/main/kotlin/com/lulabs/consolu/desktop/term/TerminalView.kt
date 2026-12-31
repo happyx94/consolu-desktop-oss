@@ -696,7 +696,8 @@ class TerminalView(openUrlRaw: (String) -> Unit) {
             val raw = try { java.awt.Toolkit.getDefaultToolkit().systemClipboard.getData(java.awt.datatransfer.DataFlavor.stringFlavor) as? String } catch (_: Throwable) { null }
             if (raw.isNullOrEmpty()) { pasteFiles(); return }
             // 1.7.0: one line copied with its line break (from a web page or a chat) waits for Enter instead of running
-            val text = PasteText.dropTrailingBreak(raw)
+            // 1.8.0: Settings → Terminal can bring back the old way (the line runs at once)
+            val text = if (prefs.values.pasteRunsLine) raw else PasteText.dropTrailingBreak(raw)
             val ask = confirmPaste
             val n = PasteGuard.lineCount(text)
             val elsewhere = try { pasteAlsoElsewhere?.invoke() == true } catch (_: Throwable) { false }
@@ -1010,7 +1011,12 @@ class TerminalView(openUrlRaw: (String) -> Unit) {
         override fun requestFocusInWindow(): Boolean { input.selectAll(); return input.requestFocusInWindow() }
     }
     @Volatile private var findBar: FindBar? = null
-    private companion object { const val FIND_DEBOUNCE_MS = 160; const val FIND_DEBOUNCE_LINES = 20_000; const val FIND_REFOCUS_MS = 800L }
+    private companion object {
+        const val FIND_DEBOUNCE_MS = 160; const val FIND_DEBOUNCE_LINES = 20_000; const val FIND_REFOCUS_MS = 800L
+        /** 1.8.0: how close (px) a click or hover has to be to a tick on the scrollbar. */
+        const val TICK_HIT_PX = 4
+        const val TICK_TIP_CHARS = 80
+    }
 
     /** 1.7.0: the command ticks last painted on the scrollbar (y in the scrollbar, failed); for the checks. */
     @Volatile private var paintedTicks: List<Pair<Int, Boolean>> = emptyList()
@@ -1023,6 +1029,15 @@ class TerminalView(openUrlRaw: (String) -> Unit) {
     /** The ticks on screen may be out of date (the buffer was busy, or a recount was held back): the timer repaints. */
     private var tickStale = false
     private var tickList: List<Pair<Float, Boolean>> = emptyList()
+    /** 1.8.0: the prompt line of each tick in [tickList] (same order), for a click or hover on a tick. */
+    private var tickLines: List<com.jediterm.terminal.model.TerminalLine> = emptyList()
+    /** 1.8.0: the ticks painted last, as (y in the scrollbar, prompt line); for a click or hover. */
+    @Volatile private var paintedTickLines: List<Pair<Int, com.jediterm.terminal.model.TerminalLine>> = emptyList()
+    /** 1.8.0: the pane was showing a full-screen program (vim, less, htop) at the timer's last look. */
+    private var tickAltSeen = false
+    /** 1.8.0 checks: how often the timer asked the scrollbar to repaint (an idle pane must not). */
+    @Volatile var tickRepaintsForTest = 0
+        private set
 
     /**
      * 1.7.0: where the marked commands sit in the whole buffer (0 = top of the scrollback, 1 = bottom of the screen) and
@@ -1033,9 +1048,10 @@ class TerminalView(openUrlRaw: (String) -> Unit) {
         val b = widget.terminalTextBuffer
         if (!b.tryLock()) { tickStale = true; return tickList }
         try {
-            if (b.isUsingAlternateBuffer) return emptyList()
+            if (b.isUsingAlternateBuffer) { tickStale = false; return emptyList() }
             val top = b.getLine(-b.historyLinesCount)
-            if (marks.rev == tickRev && b.historyLinesCount == tickHist && b.height == tickH && top === tickTop) return tickList
+            // 1.8.0: an up-to-date answer also clears a stale flag left by a busy paint (it kept the timer repainting)
+            if (marks.rev == tickRev && b.historyLinesCount == tickHist && b.height == tickH && top === tickTop) { tickStale = false; return tickList }
             val now = System.currentTimeMillis()
             if (now - tickAt < 200 && marks.rev == tickRev && b.height == tickH) { tickStale = true; return tickList }
             tickRev = marks.rev; tickHist = b.historyLinesCount; tickH = b.height; tickTop = top; tickAt = now; tickStale = false
@@ -1043,8 +1059,12 @@ class TerminalView(openUrlRaw: (String) -> Unit) {
             val total = (b.historyLinesCount + b.height).coerceAtLeast(1)
             val bad = java.util.IdentityHashMap<com.jediterm.terminal.model.TerminalLine, Boolean>().apply { marks.failedLines().forEach { put(it, true) } }
             val out = ArrayList<Pair<Float, Boolean>>()
-            for (r in PromptMarks.rowsOf(marks.promptLines(), first, b.height) { b.getLine(it) }) out.add((r - first).toFloat() / total to bad.containsKey(b.getLine(r)))
-            tickList = out
+            val ls = ArrayList<com.jediterm.terminal.model.TerminalLine>()
+            for (r in PromptMarks.rowsOf(marks.promptLines(), first, b.height) { b.getLine(it) }) {
+                val l = b.getLine(r)
+                out.add((r - first).toFloat() / total to bad.containsKey(l)); ls.add(l)
+            }
+            tickList = out; tickLines = ls
             return out
         } finally { b.unlock() }
     }
@@ -1054,12 +1074,61 @@ class TerminalView(openUrlRaw: (String) -> Unit) {
         val s = bar ?: return
         if (marks.rev == 0 && tickList.isEmpty()) return
         val b = widget.terminalTextBuffer
-        var redo = tickStale || marks.rev != tickRev
-        if (!redo && b.tryLock()) {
-            try { redo = b.historyLinesCount != tickHist || b.height != tickH || b.getLine(-b.historyLinesCount) !== tickTop } finally { b.unlock() }
-        }
-        if (redo) s.repaint()
+        if (!b.tryLock()) { if (tickStale || marks.rev != tickRev) repaintTicks(s); return }
+        val redo = try {
+            if (b.isUsingAlternateBuffer) {
+                // 1.8.0: vim / less / htop: no ticks, so one repaint on the switch and then nothing (it was 4 a second)
+                val first = !tickAltSeen; tickAltSeen = true; first
+            } else if (tickAltSeen) {
+                tickAltSeen = false; tickRev = -1; true      // back at the shell: count again once
+            } else tickStale || marks.rev != tickRev || b.historyLinesCount != tickHist || b.height != tickH || b.getLine(-b.historyLinesCount) !== tickTop
+        } finally { b.unlock() }
+        if (redo) repaintTicks(s)
     }
+
+    private fun repaintTicks(s: javax.swing.JScrollBar) { tickRepaintsForTest++; s.repaint() }
+
+    /** 1.8.0: the tick painted within a few pixels of [y] (scrollbar coordinates), the nearest one; null if none. */
+    private fun tickNear(y: Int): com.jediterm.terminal.model.TerminalLine? =
+        paintedTickLines.filter { kotlin.math.abs(it.first - y) <= TICK_HIT_PX }.minByOrNull { kotlin.math.abs(it.first - y) }?.second
+
+    /** 1.8.0: hovering a tick names its command (the prompt line as shown) and, for a failed one, its exit code. EDT. */
+    private fun tickTip(y: Int): String? {
+        val l = tickNear(y) ?: return null
+        val b = widget.terminalTextBuffer
+        val text = b.tryLock().let { ok -> if (!ok) return null; try { l.text.trimEnd() } finally { b.unlock() } }
+        val shown = text.take(TICK_TIP_CHARS).let { if (text.length > TICK_TIP_CHARS) it.dropLast(1) + "\u2026" else it }
+        val code = marks.exitCode(l)
+        return if (code != null) tr("mark.tip.failed", shown, code) else shown.ifEmpty { null }
+    }
+
+    /**
+     * 1.8.0: a click on a tick scrolls that command's prompt to the top (a prompt already on the bottom screen: back to
+     * the bottom). Ctrl+Shift+Page Up / Down carry on from there. False when the prompt left the buffer. EDT.
+     */
+    fun jumpToPrompt(line: com.jediterm.terminal.model.TerminalLine): Boolean {
+        val b = widget.terminalTextBuffer
+        val model = (widget.terminalPanel as? com.jediterm.terminal.ui.TerminalPanel)?.verticalScrollModel ?: return false
+        val row: Int
+        b.lock()
+        try {
+            if (b.isUsingAlternateBuffer) return false
+            row = PromptMarks.rowsOf(listOf(line), -b.historyLinesCount, b.height) { b.getLine(it) }.firstOrNull() ?: return false
+        } finally { b.unlock() }
+        if (row >= 0) { model.value = 0; jumpRef = null; jumpTop = Int.MIN_VALUE; return true }
+        model.value = row.coerceIn(model.minimum, 0)
+        jumpRef = line; jumpTop = model.value
+        return true
+    }
+
+    /** 1.8.0 checks: the scrollback lines kept now (the Settings cap). EDT. */
+    fun historyLinesForTest(): Int { val b = widget.terminalTextBuffer; b.lock(); try { return b.historyLinesCount } finally { b.unlock() } }
+
+    /** 1.8.0 checks: the tooltip a hover at screen point [p] on the scrollbar would show. EDT. */
+    fun tickTipForTest(p: java.awt.Point): String? { val s = bar ?: return null; val q = java.awt.Point(p); SwingUtilities.convertPointFromScreen(q, s); return tickTip(q.y) }
+
+    /** 1.8.0 checks: true while the pane shows a full-screen program. EDT. */
+    fun fullScreenForTest(): Boolean { val b = widget.terminalTextBuffer; b.lock(); try { return b.isUsingAlternateBuffer } finally { b.unlock() } }
 
     /** 1.7.0 checks: how many marked prompts are in the buffer now. EDT. */
     fun promptRowsForTest(): Int {
@@ -1081,24 +1150,31 @@ class TerminalView(openUrlRaw: (String) -> Unit) {
         override fun createDecreaseButton(orientation: Int) = zero()
         override fun createIncreaseButton(orientation: Int) = zero()
         override fun getPreferredSize(c: javax.swing.JComponent?) = java.awt.Dimension(10, 10)
+        /** 1.8.0: the thumb's place, so a click on it (a drag) is never taken for a click on a tick under it. */
+        fun thumb(): java.awt.Rectangle = java.awt.Rectangle(thumbRect)
         override fun paintTrack(g: java.awt.Graphics, c: javax.swing.JComponent, r: java.awt.Rectangle) {
             g.color = java.awt.Color(colors.bg); g.fillRect(r.x, r.y, r.width, r.height)
             // 1.7.0: a tick per command the shell marked, red for one that failed (under the see-through thumb)
             val ticks = if (scrollbar.isEnabled && r.height > 0) scrollTicks() else emptyList()
             val drawn = ArrayList<Pair<Int, Boolean>>(ticks.size)
+            val drawnLines = ArrayList<Pair<Int, com.jediterm.terminal.model.TerminalLine>>(ticks.size)
+            val lines = tickLines
             if (ticks.isNotEmpty()) {
                 val fg = java.awt.Color(colors.fg)
                 val ok = java.awt.Color(fg.red, fg.green, fg.blue, 90)
                 val bad = java.awt.Color(0xE5, 0x53, 0x4B)
-                for (pass in 0..1) for ((f, failed) in ticks) {
+                for (pass in 0..1) for ((i, t) in ticks.withIndex()) {
+                    val (f, failed) = t
                     if (failed != (pass == 1)) continue
                     val y = r.y + (f * (r.height - 3)).toInt()
                     g.color = if (failed) bad else ok
                     g.fillRect(r.x + 2, y, r.width - 4, if (failed) 3 else 2)
                     drawn.add(y + 1 to failed)
+                    lines.getOrNull(i)?.let { drawnLines.add(y + 1 to it) }
                 }
             }
             paintedTicks = drawn
+            paintedTickLines = drawnLines
         }
         override fun paintThumb(g: java.awt.Graphics, c: javax.swing.JComponent, r: java.awt.Rectangle) {
             if (r.isEmpty || !scrollbar.isEnabled) return
@@ -1144,7 +1220,23 @@ class TerminalView(openUrlRaw: (String) -> Unit) {
             private val ticker = javax.swing.Timer(250) { refreshTicks() }.apply { isRepeats = true }
             override fun addNotify() { super.addNotify(); ticker.start() }
             override fun removeNotify() { ticker.stop(); super.removeNotify() }
+            // 1.8.0: a click on a command tick (outside the thumb) jumps to that command instead of paging
+            private var tickPress = false
+            override fun processMouseEvent(e: java.awt.event.MouseEvent) {
+                if (e.id == java.awt.event.MouseEvent.MOUSE_PRESSED && SwingUtilities.isLeftMouseButton(e) && e.clickCount == 1) {
+                    val onThumb = (ui as? ThinScrollBarUI)?.thumb()?.contains(e.point) == true
+                    val l = if (onThumb) null else tickNear(e.y)
+                    if (l != null && jumpToPrompt(l)) { tickPress = true; e.consume(); focusTerminal(); return }
+                }
+                if (tickPress && e.id != java.awt.event.MouseEvent.MOUSE_PRESSED) {
+                    if (e.id == java.awt.event.MouseEvent.MOUSE_RELEASED || e.id == java.awt.event.MouseEvent.MOUSE_CLICKED) { if (e.id == java.awt.event.MouseEvent.MOUSE_CLICKED) tickPress = false; e.consume(); return }
+                }
+                if (e.id == java.awt.event.MouseEvent.MOUSE_PRESSED) tickPress = false
+                super.processMouseEvent(e)
+            }
+            override fun getToolTipText(e: java.awt.event.MouseEvent): String? = tickTip(e.y)
         }.apply {
+            javax.swing.ToolTipManager.sharedInstance().registerComponent(this)
             setUI(ThinScrollBarUI()); isOpaque = true; isFocusable = false
             bar = this
             addMouseListener(object : java.awt.event.MouseAdapter() {
