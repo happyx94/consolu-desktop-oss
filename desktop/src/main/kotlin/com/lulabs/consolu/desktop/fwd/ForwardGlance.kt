@@ -24,7 +24,8 @@ object ForwardGlance {
         // the same saved forward already listening in another pane of the tab isn't a failure you need to see (a split
         // pane of a host whose forward starts on connect finds the port taken by the first pane); any other one is
         val onIds = listening.map { it.spec.id }.toSet()
-        val failed = list.filter { it.state == ForwardState.FAILED && it.spec.id !in onIds }.map { it.spec.bindPort }.distinct().sorted()
+        val failed = list.filter { it.state == ForwardState.FAILED && !(it.spec.id in onIds && it.errorCode == com.lulabs.consolu.core.fwd.ForwardErrors.PORT_IN_USE) }
+            .map { it.spec.bindPort }.distinct().sorted() // 1.13.0: the same rule as the panel's rows ([shown])
         return Summary(on, failed)
     }
 

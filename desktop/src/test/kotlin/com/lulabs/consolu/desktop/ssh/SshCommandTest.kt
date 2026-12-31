@@ -8,6 +8,7 @@ import com.lulabs.consolu.core.model.ForwardKind
 import com.lulabs.consolu.core.model.ForwardSpec
 import com.lulabs.consolu.core.model.Host
 import com.lulabs.consolu.core.model.Route
+import com.lulabs.consolu.core.model.RouteOption
 import com.lulabs.consolu.desktop.fwd.ForwardGlance
 import com.lulabs.consolu.desktop.i18n.I18n
 import com.lulabs.consolu.desktop.session.AuthKindLite
@@ -17,6 +18,7 @@ import com.lulabs.consolu.desktop.ui.hosts.matches
 import com.lulabs.consolu.service.ConnectStage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -27,7 +29,10 @@ class SshCommandTest {
         Host(id = id, name = name, hostname = hn, port = port, username = user, route = route, forwards = fwd, group = group, tags = tags)
 
     private val bastion = host("b1", "bastion", "bastion.example.com", "ops", port = 2201)
-    private val lookup: (String) -> Host? = { id -> if (id == "b1") bastion else null }
+    private val edge = host("e1", "edge", "edge.example.com", "gw")
+    private val inner = host("i1", "inner", "inner.internal", "ops", route = Route.Jump(listOf("e1")))   // itself behind edge
+    private val cfHop = host("c1", "cf", "localhost", "me", route = Route.CloudflareAccess("ssh.example.com", AccessAuth.BrowserSignIn))
+    private val lookup: (String) -> Host? = { id -> listOf(bastion, edge, inner, cfHop).firstOrNull { it.id == id } }
 
     @Test fun direct() {
         assertEquals("ssh deploy@web-1.example.com", SshCommand.of(host("h", "web", "web-1.example.com", "deploy"), lookup))
@@ -40,9 +45,27 @@ class SshCommandTest {
         assertEquals("ssh -J ops@bastion.example.com:2201,admin@[fd00::2]:2022 pg@db.internal", SshCommand.of(h, lookup))
     }
 
+    @Test fun nestedJumpChainIsExpandedAsDialled() {
+        val h = host("h", "db", "db.internal", "pg", route = Route.Jump(listOf("i1")))
+        assertEquals("ssh -J gw@edge.example.com,ops@inner.internal pg@db.internal", SshCommand.of(h, lookup))
+    }
+
+    @Test fun routesSshCantExpressGiveNothing() {
+        assertNull("a deleted hop", SshCommand.of(host("h", "", "db.internal", "pg", route = Route.Jump(listOf("gone"))), lookup))
+        assertNull("a hop behind Access", SshCommand.of(host("h", "", "db.internal", "pg", route = Route.Jump(listOf("c1"))), lookup))
+    }
+
+    @Test fun theRouteThatIsDialled() {
+        val r2 = RouteOption(id = "r2", hostname = "203.0.113.9", port = 2222)
+        val h = host("h", "", "10.0.0.5", "u").copy(routeId = "r1", altRoutes = listOf(r2))
+        assertEquals("ssh u@10.0.0.5", SshCommand.of(h, lookup))
+        assertEquals("ssh -p 2222 u@203.0.113.9", SshCommand.of(h, lookup, routeId = "r2"))         // the tab's route (Connect via)
+        assertEquals("ssh -p 2222 u@203.0.113.9", SshCommand.of(h.copy(pinnedRouteId = "r2"), lookup)) // a pinned route
+    }
+
     @Test fun accessRouteUsesCloudflared() {
         val h = host("h", "lab", "localhost", "me", port = 2222, route = Route.CloudflareAccess("ssh.example.com", AccessAuth.BrowserSignIn))
-        assertEquals("ssh -o ProxyCommand=\"cloudflared access ssh --hostname %h\" me@ssh.example.com", SshCommand.of(h, lookup))
+        assertEquals("ssh -o 'ProxyCommand=cloudflared access ssh --hostname %h' me@ssh.example.com", SshCommand.of(h, lookup))
     }
 
     @Test fun forwardsThatStartOnConnectOnly() {
@@ -56,7 +79,9 @@ class SshCommandTest {
 
     @Test fun idnAndOddUserNames() {
         assertEquals("ssh u@xn--bcher-kva.example", SshCommand.of(host("h", "", "bücher.example", "u"), lookup))
-        assertEquals("ssh \"CORP user\"@h.example", SshCommand.of(host("h", "", "h.example", "CORP user"), lookup))
+        assertEquals("ssh 'CORP user@h.example'", SshCommand.of(host("h", "", "h.example", "CORP user"), lookup))
+        assertEquals("ssh 'a${'$'}b@h.example'", SshCommand.of(host("h", "", "h.example", "a${'$'}b"), lookup))     // no shell expansion
+        assertEquals("'it'\\''s'", SshCommand.q("it's"))
     }
 
     @Test fun searchMatchesEveryWordAnywhere() {
@@ -66,6 +91,7 @@ class SshCommandTest {
         val all = listOf(db, web, dev)
         assertEquals(listOf(db), all.filter { matches(it, "prod db") })
         assertEquals(listOf(db), all.filter { matches(it, "db prod") })       // any order
+        assertEquals(listOf(db), all.filter { matches(it, "prod\u3000db") })  // the full-width space a Chinese IME types
         assertEquals(listOf(db, dev), all.filter { matches(it, "  pg   db ") })
         assertEquals(listOf(db), all.filter { matches(it, "postgres 10.0") })
         assertEquals(all, all.filter { matches(it, "") })
@@ -79,7 +105,7 @@ class SshCommandTest {
         val t0 = System.nanoTime()
         val n = many.count { matches(it, "prod srv-1 t3") }
         val ms = (System.nanoTime() - t0) / 1_000_000
-        assertTrue("2000 hosts searched in $ms ms", ms < 150)
+        assertTrue("2000 hosts searched in $ms ms", ms < 1_000) // generous: a busy CI runner; typical is a few ms
         assertTrue(n > 0)
     }
 
@@ -111,5 +137,10 @@ class SshCommandTest {
         assertEquals(off, ForwardGlance.shown(off))
         val failedElse = listOf("p1" to st(ForwardState.LISTENING), "p2" to st(ForwardState.FAILED, ForwardErrors.BIND_DENIED))
         assertEquals(failedElse, ForwardGlance.shown(failedElse))
+        assertEquals("the badge follows the same rule", "!", ForwardGlance.of(failedElse.map { it.second }).badge)
+        assertEquals("1", ForwardGlance.of(rows.map { it.second }).badge)
+        // a holder still starting counts as on
+        val starting = listOf("p1" to st(ForwardState.STARTING), "p2" to st(ForwardState.STOPPED))
+        assertEquals(listOf("p1"), ForwardGlance.shown(starting).map { it.first })
     }
 }

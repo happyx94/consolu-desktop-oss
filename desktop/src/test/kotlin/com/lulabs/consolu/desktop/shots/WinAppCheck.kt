@@ -1521,6 +1521,7 @@ private fun batch113Check(app: AppState, engine: SessionEngine, lab: Host, w: ja
         ck("fwd share: the second tab knows the first tab holds it", engine.forwards.holder(d!!.sessionId!!, auto.id) == p1!!.sessionId)
         ck("fwd share: the second tab says it's on in another tab (${UiProbe.texts["fwd-extra:" + auto.id]})",
             waitUntil(4_000) { UiProbe.texts["fwd-extra:" + auto.id]?.startsWith(tr("fwd.state.elsewhere")) == true })
+        ck("fwd share: … and its switch is off and can't be flipped into a port clash", UiProbe.texts["fwd-switch-enabled:" + auto.id] == "false")
         sw { engine.closeTabs(listOf(d!!.id)) }
         waitUntil(5_000) { engine.tabObjects.none { it === d } }
         // close the first pane: the split pane picks the forward up by itself
@@ -1543,7 +1544,8 @@ private fun batch113Check(app: AppState, engine: SessionEngine, lab: Host, w: ja
             ck("one-off failed: … and the badge is back to 1", waitUntil(3_000) { UiProbe.texts["fwd-button-badge"] == "1" })
         } finally { busy.close() }
         sw { app.setLanguage("zh_TW") }
-        ck("[zh_TW] forward strings are in Chinese", listOf("fwd.state.elsewhere", "fwd.dismiss", "stage.dns").all { k -> tr(k).any { it.code > 0x2E80 } })
+        ck("[zh_TW] forward strings read as written (${tr("fwd.state.elsewhere")} / ${tr("fwd.dismiss")})",
+            tr("fwd.state.elsewhere") == "已在這台主機的另一個分頁開啟" && tr("fwd.dismiss") == "移除" && com.lulabs.consolu.desktop.i18n.tr("stage.dns", "a.example") == "正在查詢 a.example 的位址…")
         sw { app.setLanguage("en") }
         sw { engine.closeTabs(engine.tabObjects.map { it.id }) }
         waitUntil(5_000) { engine.tabObjects.isEmpty() }
@@ -1586,7 +1588,10 @@ private fun batch113Check(app: AppState, engine: SessionEngine, lab: Host, w: ja
         ck("copy ssh: … and it says so (${app.snack})", waitUntil(3_000) { app.snack == com.lulabs.consolu.desktop.i18n.tr("hosts.copied_ssh", "ssh -p 2208 ops@10.9.0.8") })
         shot(w, File(out, "56-host-search-copy-ssh.png"), 300)
         sw { app.setLanguage("zh_TW") }
-        ck("[zh_TW] Copy SSH command and its notice are in Chinese", listOf("hosts.menu.copy_ssh", "hosts.copied_ssh", "palette.act.copy_ssh", "wn.copyssh", "wn.fwdshare", "wn.hostsearch").all { k -> tr(k).any { it.code > 0x2E80 } })
+        ck("[zh_TW] Copy SSH command reads as written (${tr("hosts.menu.copy_ssh")})", tr("hosts.menu.copy_ssh") == "複製 SSH 指令" &&
+            com.lulabs.consolu.desktop.i18n.tr("hosts.copied_ssh", "ssh x") == "已複製：ssh x" && tr("palette.act.copy_ssh") == "複製這台主機的 SSH 指令" &&
+            tr("wn.copyssh") == "把主機複製成 ssh 指令" && tr("wn.fwdshare") == "分割窗格共用主機的轉送" && tr("wn.hostsearch") == "用任何字詞找主機" &&
+            tr("hosts.copy_ssh_none").startsWith("這台主機的路線無法寫成"))
         sw { app.setLanguage("en"); app.toast("") }
         chord(KeyEvent.VK_ESCAPE)
     } finally {

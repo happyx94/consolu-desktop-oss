@@ -210,6 +210,12 @@ private class World(forwards: List<ForwardSpec>, budget: ConnectionBudget = Conn
     }
 }
 
+private fun waitFor2(ms: Long, cond: () -> Boolean): Boolean {
+    val end = System.currentTimeMillis() + ms
+    while (System.currentTimeMillis() < end) { if (cond()) return true; Thread.sleep(50) }
+    return cond()
+}
+
 fun forwardManagerTests() {
     T.check("fm.autoStartOnConnect(+list order, direct-tcpip on the session)") {
         val p1 = freePort(); val p2 = freePort()
@@ -367,7 +373,7 @@ fun forwardManagerTests() {
             expect(w.log.any { it.startsWith("fwd autostart sid=$s2 n=0 shared=1") }) { "log: ${w.log}" }
             expectEq(1, w.fm.listeningCount(), "one listener for the host")
             w.onMain { w.reg.close(s1) }
-            waitFor("s2 picks it up") { w.state(s2, "a") == ForwardState.LISTENING }
+            if (!waitFor2(10_000) { w.state(s2, "a") == ForwardState.LISTENING }) throw AssertionError("s2 picks it up: ${w.state(s2, "a")} ${w.list(s2).firstOrNull()?.errorCode} log=${w.log}")
             expectEq("moved", echoOnce(p, "moved"), "echo rides the second session now")
             expectEq(1, w.connector.connections[1].requests.size, "on s2's connection")
             expect(w.log.any { it.startsWith("fwd handover sid=$s1 to=$s2 n=1") }) { "handover logged: ${w.log}" }
@@ -381,6 +387,42 @@ fun forwardManagerTests() {
             Thread.sleep(400)
             expectEq(ForwardState.STOPPED, w.state(s2, "a"), "negative control: the heir that switched it off by hand doesn't take it over")
         } finally { w.close() }
+    }
+    T.check("fm.handOverSkipsAHeirThatSwitchedItOff(1.13.0: the next connected sibling takes it instead)") {
+        val p = freePort()
+        val a = ForwardSpec("a", ForwardKind.LOCAL, p, "consolu-testbed-echo", 7777, autoStart = true)
+        val w = World(listOf(a))
+        try {
+            val s1 = w.connect()
+            waitFor("s1 LISTENING") { w.state(s1, "a") == ForwardState.LISTENING }
+            val s2 = w.connect(pane = 2)
+            w.onMain { w.reg.close(s1) }
+            waitFor("s2 took it") { w.state(s2, "a") == ForwardState.LISTENING }
+            w.onMain { w.fm.stop(s2, "a") }                  // switched off by hand in s2
+            waitFor("port free") { portFree(p) }
+            val s3 = w.connect(pane = 3)
+            waitFor("s3 starts it (nobody holds it)") { w.state(s3, "a") == ForwardState.LISTENING }
+            val s4 = w.connect(pane = 4)
+            Thread.sleep(300)
+            expectEq(ForwardState.STOPPED, w.state(s4, "a"), "s4 shares it")
+            w.onMain { w.reg.close(s3) }
+            if (!waitFor2(10_000) { w.state(s4, "a") == ForwardState.LISTENING }) throw AssertionError("s4 takes it: ${w.state(s4, "a")} log=${w.log}")
+            expectEq(ForwardState.STOPPED, w.state(s2, "a"), "negative control: s2 stays off")
+            expectEq(1, w.fm.listeningCount(), "one listener")
+            expectEq("s4", echoOnce(p, "s4"), "echo rides s4")
+        } finally { w.close() }
+    }
+    T.check("fm.savedFailedThenRemoved(1.13.0: only one-off failures linger; a saved one that's removed from the host goes)") {
+        val taken = ServerSocket(); taken.bind(InetSocketAddress(LO4, 0))
+        val d = ForwardSpec("d", ForwardKind.DYNAMIC, taken.localPort)
+        val w = World(listOf(d))
+        try {
+            val sid = w.connect()
+            expectEq(ForwardState.FAILED, w.start(sid, d).state, "fails")
+            expectEq(listOf("d" to ForwardState.FAILED), w.list(sid).map { it.spec.id to it.state }, "listed (saved)")
+            w.hosts.save(w.host.copy(forwards = emptyList()))
+            waitFor("gone once removed from the host") { w.list(sid).isEmpty() }
+        } finally { taken.close(); w.close() }
     }
     T.check("fm.oneOffFailed(1.13.0: an unsaved forward that failed stays listed until dismissed or started again)") {
         val w = World(emptyList())

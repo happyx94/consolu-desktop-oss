@@ -168,8 +168,9 @@ internal fun paletteEntries(app: AppState, dark: Boolean, setQuery: (String) -> 
     // 1.6.0: the last command's output (shells that mark commands)
     if (engine != null && activeTab != null && engine.tabById(activeTab.id)?.terminal?.marks?.hasOutput() == true) act("copy_last_output", icon = Icons.Outlined.ContentCopy) { app.nav = Nav.SESSIONS; engine.copyLastOutput(activeTab.id) }
     // 1.13.0: the active tab's host as an OpenSSH command line
-    if (engine != null && activeTab != null) engine.tabById(activeTab.id)?.let { t -> (t.hostId ?: t.originHostId)?.let { id -> app.stores.hosts.get(id) } }?.let { h ->
-        act("copy_ssh", icon = Icons.Outlined.ContentCopy) { com.lulabs.consolu.desktop.ui.hosts.copySshCommand(app, h) }
+    if (engine != null && activeTab != null) engine.tabById(activeTab.id)?.let { t -> (t.hostId ?: t.originHostId)?.let { id -> app.stores.hosts.get(id) }?.let { h -> t to h } }?.let { (t, h) ->
+        // the route this tab dialled (Connect via route 2 copies route 2)
+        act("copy_ssh", icon = Icons.Outlined.ContentCopy) { com.lulabs.consolu.desktop.ui.hosts.copySshCommand(app, h, t.info?.routeId) }
     }
     act("run_snippet", icon = Icons.Outlined.PlayArrow) { setQuery("#") }
     act("import_backup", icon = Icons.Outlined.FileDownload) { openBackupImport(app) }

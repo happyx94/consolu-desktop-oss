@@ -131,7 +131,12 @@ fun ForwardsPanel(engine: SessionEngine, tab: Tab) {
 @Composable
 private fun ForwardRow(engine: SessionEngine, tab: Tab, sid: String, st: ForwardStatus, paneLabel: String? = null, changed: () -> Unit) {
     val cs = MaterialTheme.colorScheme
-    val saved = tab.hostId != null && tab.host.forwards.any { it.id == st.spec.id }
+    // the saved host as it is now (a duplicated tab's own copy misses forwards saved from another tab since)
+    val fresh = listOfNotNull(tab.hostId, tab.originHostId).firstNotNullOfOrNull { id -> try { engine.stores.hosts.get(id) } catch (_: Exception) { null } }
+    val saved = tab.hostId != null && (fresh ?: tab.host).forwards.any { it.id == st.spec.id }
+    // 1.13.0: a saved forward that starts on connect and is already on in another tab of this host says so
+    val holder = if (st.state == ForwardState.STOPPED && saved) engine.forwards.holder(sid, st.spec.id) else null
+    val elsewhere = holder != null
     val on = st.state == ForwardState.LISTENING || st.state == ForwardState.STARTING
     val dot = when (st.state) { ForwardState.LISTENING -> Color(0xFF2E9E5B); ForwardState.STARTING -> Color(0xFFE0A100); ForwardState.FAILED -> cs.error; else -> cs.outline }
     Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -141,19 +146,20 @@ private fun ForwardRow(engine: SessionEngine, tab: Tab, sid: String, st: Forward
             if (st.spec.label.isNotBlank()) Text(st.spec.label, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (paneLabel != null) Text(tr("fwd.on_pane", paneLabel), style = MaterialTheme.typography.labelSmall, color = cs.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(forwardLabel(st.spec), style = MaterialTheme.typography.bodySmall, fontFamily = com.lulabs.consolu.desktop.ui.theme.UiFonts.mono, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            // 1.13.0: a saved forward that starts on connect and is already on in another tab of this host says so
-            val elsewhere = st.state == ForwardState.STOPPED && saved && engine.forwards.holder(sid, st.spec.id) != null
             val extra = buildString {
                 append(if (elsewhere) tr("fwd.state.elsewhere") else forwardStateText(st))
                 if (st.totalConnections > 0) append(" · ↑ ${human(st.bytesUp)} ↓ ${human(st.bytesDown)}")
                 if (saved) append(" · ").append(tr(if (st.spec.autoStart) "fwd.savedAuto" else "fwd.saved"))
             }
-            if (com.lulabs.consolu.desktop.ui.common.UiProbe.enabled) androidx.compose.runtime.SideEffect { com.lulabs.consolu.desktop.ui.common.UiProbe.texts["fwd-extra:" + st.spec.id] = extra }
+            if (com.lulabs.consolu.desktop.ui.common.UiProbe.enabled) androidx.compose.runtime.SideEffect {
+                com.lulabs.consolu.desktop.ui.common.UiProbe.texts["fwd-extra:" + st.spec.id] = extra
+                com.lulabs.consolu.desktop.ui.common.UiProbe.texts["fwd-switch-enabled:" + st.spec.id] = (!elsewhere).toString()
+            }
             Text(extra, style = MaterialTheme.typography.labelSmall, color = if (st.state == ForwardState.FAILED) cs.error else cs.onSurfaceVariant, maxLines = 2)
         }
         Spacer(Modifier.width(8.dp)) // a long address never runs into the switch
         val tk = com.lulabs.consolu.desktop.ui.theme.LocalTokens.current
-        Switch(checked = on, onCheckedChange = { want ->
+        Switch(checked = on, enabled = !elsewhere, onCheckedChange = { want ->
             if (want) engine.forwards.start(sid, st.spec) { r -> changed(); if (r.state == ForwardState.FAILED) engine.shell.notify(forwardStateText(r)) }
             else engine.forwards.stop(sid, st.spec.id)
             changed()
@@ -163,6 +169,7 @@ private fun ForwardRow(engine: SessionEngine, tab: Tab, sid: String, st: Forward
             modifier = Modifier.probe("fwd-dismiss:" + st.spec.id)) { Icon(Icons.Outlined.Close, tr("fwd.dismiss"), tint = cs.onSurfaceVariant) }
         if (saved) IconButton(onClick = {
             engine.forwards.stop(sid, st.spec.id)
+            if (holder != null) engine.forwards.stop(holder, st.spec.id) // removed from the host: the tab holding it lets go too
             engine.saveHostChange(tab) { h -> h.copy(forwards = h.forwards.filterNot { it.id == st.spec.id }) }
             changed()
         }) { Icon(Icons.Outlined.Delete, tr("fwd.remove"), tint = cs.onSurfaceVariant) }

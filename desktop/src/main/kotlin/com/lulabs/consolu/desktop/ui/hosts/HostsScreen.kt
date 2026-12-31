@@ -151,9 +151,12 @@ fun HostGlyph(h: Host, size: Int) {
  * Search: every word of [q] has to appear somewhere on the host (name, user@address, group, tags, route names), in any
  * order, so "prod db" finds "db-1" in the group "prod" (1.13.0; before, the whole text had to appear in one field).
  */
+/** Spaces between search words, the full-width one a Chinese input method types (U+3000) too. */
+private val WORD_GAP = Regex("[\\s\\u3000]+")
+
 fun matches(h: Host, q: String): Boolean {
     if (q.isBlank()) return true
-    val words = q.trim().lowercase().split(' ', '\t').filter { it.isNotEmpty() }
+    val words = q.lowercase().split(WORD_GAP).filter { it.isNotEmpty() }
     val fields = buildList {
         add(h.displayName); add(h.address); h.group?.let(::add); addAll(h.tags)
         for (r in h.routes) { add(r.hostname); add(r.label) }
@@ -490,8 +493,9 @@ private fun HostRow(app: AppState, h: Host, selected: Boolean, now: Long, onSele
 }
 
 /** 1.13.0: the host's OpenSSH command line ([com.lulabs.consolu.desktop.ssh.SshCommand]) on the clipboard. */
-fun copySshCommand(app: AppState, h: Host) {
-    val cmd = com.lulabs.consolu.desktop.ssh.SshCommand.of(h) { id -> try { app.stores.hosts.get(id) } catch (_: Exception) { null } }
+fun copySshCommand(app: AppState, h: Host, routeId: String? = null) {
+    val cmd = com.lulabs.consolu.desktop.ssh.SshCommand.of(h, { id -> try { app.stores.hosts.get(id) } catch (_: Exception) { null } }, routeId)
+        ?: run { app.toast(tr("hosts.copy_ssh_none")); return }
     com.lulabs.consolu.desktop.platform.Platform.copyToClipboard(cmd)
     app.toast(tr("hosts.copied_ssh", cmd))
 }
