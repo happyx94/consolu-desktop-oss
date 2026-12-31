@@ -125,6 +125,8 @@ class Tab internal constructor(override val id: String, host: Host, routeId: Str
     internal var dropped = false
     /** 1.9.0: the palette asked the Files panel for Go to folder (the panel takes it and clears it). */
     var goToFolder by mutableStateOf(false)
+    /** 1.15.0: a path Ctrl+clicked in the terminal, for the Files panel to go to once it's ready (it clears it). */
+    var revealPath by mutableStateOf<String?>(null); internal set
     /** 1.9.0: monotonic ms of the last plain Enter this pane's live shell got ([SessionEngine.enterOnPane]). */
     internal var lastEnterAt = Long.MIN_VALUE / 2
 
@@ -346,6 +348,11 @@ class SessionEngine(
                 v.confirmFileUpload = { files, go -> shell.present { close -> UploadAskCard(files, { go(); close() }, close) { v.focus() } } }
                 v.onLogFailed = { f -> shell.notify(tr("log.write_failed", f.name)) }
                 v.dropFolder = { tab.sftp?.cwd?.takeIf { it.isNotEmpty() } ?: "~" }
+                // 1.15.0: paths printed in this tab are Ctrl+click links to the Files panel / editor
+                v.paths = com.lulabs.consolu.desktop.term.TerminalView.PathTarget(
+                    cwd = { tab.shellCwd },
+                    hostOk = { h -> com.lulabs.consolu.desktop.term.OscScanner.cwdHostOk(h, tab.cwdHost, tab.host.hostname) },
+                    open = { p, reveal -> openPath(tab, p, reveal) })
                 // a click into another pane's terminal of the same tab makes that pane the focused one
                 v.onFocus = {
                     if (activeId != tab.id && tabById(activeId)?.group == tab.group && tabList.any { it === tab } &&
@@ -1315,6 +1322,35 @@ class SessionEngine(
             catch (_: Throwable) { }
         }
         javax.swing.SwingUtilities.invokeLater { put(3) }
+    }
+
+    /**
+     * 1.15.0: a path Ctrl+clicked in [tab]'s terminal (absolute or `~/…`): a folder opens in the Files panel, a file in
+     * the editor (as a double-click in Files does), or in Files with it picked when [reveal] (the link's menu). A path
+     * that isn't on the server only says so.
+     */
+    fun openPath(tab: Tab, path: String, reveal: Boolean = false) {
+        if (!javax.swing.SwingUtilities.isEventDispatchThread()) { javax.swing.SwingUtilities.invokeLater { openPath(tab, path, reveal) }; return }
+        val s = if (tab.state == TabState.CONNECTED && tabList.any { it === tab }) files(tab) else null
+        if (s == null) { shell.notify(tr("sftp.notConnected")); return }
+        s.probe(path) { abs, folder, err ->
+            when {
+                tabList.none { it === tab } -> Unit
+                err != null -> shell.notify(err)
+                folder == null -> shell.notify(tr("termx.path.missing", abs))
+                folder || reveal -> showInFiles(tab, abs)
+                else -> openEditor(tab, abs)
+            }
+        }
+    }
+
+    /** 1.15.0: [tab]'s Files panel goes to [path] (a file: its folder, with the file picked); the panel opens if it was closed. */
+    fun showInFiles(tab: Tab, path: String) {
+        if (tabList.none { it === tab }) return
+        if (activeId != tab.id) activate(tab.id)
+        panelOwner(tab.group)?.takeIf { it !== tab }?.panel = SidePanel.NONE
+        tab.revealPath = path
+        tab.panel = SidePanel.FILES
     }
 
     /** Opens a remote file of [tab]'s host in an editor window. */

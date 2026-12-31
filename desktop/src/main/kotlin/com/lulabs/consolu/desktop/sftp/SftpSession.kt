@@ -208,6 +208,25 @@ class SftpSession(
     }
 
     /**
+     * 1.15.0: a path Ctrl+clicked in the terminal ([typed]: absolute or `~/…`). Off the UI thread, once the client is up:
+     * [done] (UI thread) gets the absolute path and whether it's a folder; folder = null with no error = it isn't there.
+     */
+    fun probe(typed: String, done: (abs: String, folder: Boolean?, error: String?) -> Unit) {
+        worker.execute {
+            val t0 = System.currentTimeMillis()
+            while (fs == null && phase == Phase.OPENING && System.currentTimeMillis() - t0 < 10_000) Thread.sleep(50)
+            val abs = GoToFolder.resolve(typed, "", home) ?: typed
+            try {
+                val f = fs ?: throw FsException(FsError.CONNECTION_LOST, abs, tr("sftp.err.noSession"))
+                val e = f.stat(abs)
+                post { done(abs, e.isDirectoryLike, null) }
+            } catch (x: FsException) {
+                post { if (x.error == FsError.NO_SUCH_FILE) done(abs, null, null) else done(abs, null, message(x)) }
+            } catch (x: Exception) { post { done(abs, null, message(x)) } }
+        }
+    }
+
+    /**
      * Lists the current folder again. When it's gone (deleted from the shell or another client) the panel moves up to the
      * nearest folder that still exists and says so, instead of keeping the deleted folder's rows under an error.
      */

@@ -112,6 +112,10 @@ import javax.swing.SwingUtilities
  *    path; a file path opens its folder with the file picked; a path that isn't there says so and stays put; Esc puts
  *    the path back; Ctrl+L in the terminal still goes to the shell;
  *  - the Files list from the keyboard: arrows, type-ahead, Enter into a folder, Backspace back up with the folder picked.
+ * 1.15.0 adds:
+ *  - paths printed in the terminal: Ctrl+click on a folder opens Files there, on a file opens it in the editor (an
+ *    absolute path, and `file:line` read from the shell's folder), on a path that isn't on the server only says so;
+ *    a plain click does nothing; the notice and the link menu in Traditional Chinese.
  * Screenshots go to the folder in args[0]. Prints `CHECK PASS|FAIL …`; exit 2 on any FAIL.
  */
 private val wr = ArrayList<String>()
@@ -1338,6 +1342,7 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     waitUntil(5_000) { engine.tabObjects.isEmpty() }
     enterReconnectCheck(app, engine, lab, w, out)
     goToFolderCheck(app, engine, lab, w, out, dir)
+    pathLinksCheck(app, engine, lab, w, out, dir)
     closedTabsFreedCheck(app, engine, lab)
     panesAndForwardsCheck(app, engine, lab, w, out, echoPort)
     batch113Check(app, engine, lab, w, out, echoPort)
@@ -2004,6 +2009,102 @@ private fun goToFolderCheck(app: AppState, engine: SessionEngine, lab: Host, w: 
         Thread.sleep(400)
         ck("negative control: … and doesn't pull the focus back into Files", focusedTerminal(engine) === g)
     } else note("go to folder: back by a click (Xvfb didn't switch windows)", !open())
+    sw { engine.closeTabs(engine.tabObjects.map { it.id }) }
+    waitUntil(5_000) { engine.tabObjects.isEmpty() }
+}
+
+/**
+ * 1.15.0: Ctrl+click on paths printed in the terminal. A folder opens in Files, a file in the editor, a missing path
+ * only says so; a plain click is a terminal click (negative control).
+ */
+private fun pathLinksCheck(app: AppState, engine: SessionEngine, lab: Host, w: java.awt.Window, out: File, dir: File) {
+    val root = File(dir, "sftp-root")
+    File(root, "pl/var/log/nginx").mkdirs(); File(root, "pl/var/log/nginx/error.log").writeText("upstream timed out\n")
+    File(root, "pl/src").mkdirs(); File(root, "pl/src/main.c").writeText("int main(void) { return 0; }\n")
+    UiProbe.texts.remove("files-cwd")
+    sw { app.connect(lab); app.nav = Nav.SESSIONS }
+    val g = engine.tabObjects.firstOrNull { it.host.id == lab.id }
+    ck("path links: tab connects", waitUntil(40_000) { live(g) })
+    sw { engine.activate(g!!.id) }
+    waitUntil(4_000) { focusedTerminal(engine) === g }
+    fun cwd() = UiProbe.texts["files-cwd"].orEmpty()
+    fun filesOpen() = g!!.panel.name == "FILES"
+    fun editorFor(p: String) = sw2 { engine.editors.open.any { it.tab === g && it.doc.path == p } }
+    /** Prints [text] with echo, waits until it's on screen as a link, returns where it is. */
+    fun printed(text: String): java.awt.Point? {
+        typeKeys("echo $text\n")
+        var at: Pair<java.awt.Point, Boolean>? = null
+        waitUntil(6_000) { at = sw2 { g!!.terminal!!.rowPointForTest(text) }; at?.second == true }
+        ck("path links: '$text' is printed as a link", at?.second == true)
+        return at?.first
+    }
+    /** Closes the editor windows and gives the keyboard back to the main window's terminal (closing them leaves no window active). */
+    fun closeEditors() {
+        Thread.sleep(800)
+        sw { engine.editors.closeAll() }
+        Thread.sleep(500)
+        sw { (w as? java.awt.Frame)?.toFront(); w.toFront(); w.requestFocus() }
+        waitUntil(5_000) { w.isActive }
+        sw { g!!.terminal!!.focus() }
+        ck("path links: the terminal has the keyboard again", waitUntil(5_000) { focusedTerminal(engine) === g })
+    }
+    fun ctrlClick(p: java.awt.Point) {
+        move(p); robot.keyPress(KeyEvent.VK_CONTROL); Thread.sleep(80)
+        robot.mousePress(InputEvent.BUTTON1_DOWN_MASK); Thread.sleep(80); robot.mouseRelease(InputEvent.BUTTON1_DOWN_MASK)
+        Thread.sleep(80); robot.keyRelease(KeyEvent.VK_CONTROL); Thread.sleep(450)
+    }
+    // negative control: a plain click on a printed folder is a terminal click
+    val folder = printed("/pl/var/log/nginx/")
+    if (folder != null) {
+        move(folder); press(InputEvent.BUTTON1_DOWN_MASK)
+        Thread.sleep(1_500)
+        ck("negative control: a plain click on a path opens nothing", !filesOpen() && sw2 { engine.editors.open.isEmpty() })
+        ctrlClick(folder)
+        ck("path links: Ctrl+click on a folder opens Files there (${cwd()})", waitUntil(10_000) { filesOpen() && cwd() == "/pl/var/log/nginx" })
+        shot(w, File(out, "46-path-folder.png"), 300)
+    }
+    // a file: opens in the editor, as a double-click in Files does
+    val file = printed("/pl/var/log/nginx/error.log")
+    if (file != null) {
+        ctrlClick(file)
+        ck("path links: Ctrl+click on a file opens it in the editor", waitUntil(10_000) { editorFor("/pl/var/log/nginx/error.log") })
+        closeEditors()
+    }
+    // file:line read from the folder the shell reported (the line part isn't part of the path)
+    typeKeys("cd /pl\n")
+    ck("path links: the shell reports its folder (${g!!.shellCwd})", waitUntil(4_000) { g.shellCwd == "/pl" })
+    setClip("echo src/main.c:12: error")
+    chord(KeyEvent.VK_CONTROL, KeyEvent.VK_SHIFT, KeyEvent.VK_V); chord(KeyEvent.VK_ENTER)
+    var rel: Pair<java.awt.Point, Boolean>? = null
+    waitUntil(6_000) { rel = sw2 { g.terminal!!.rowPointForTest("src/main.c:12: error") }; rel?.second == true }
+    ck("path links: 'src/main.c:12' is a link", rel?.second == true)
+    rel?.let { r ->
+        ctrlClick(r.first)
+        ck("path links: Ctrl+click on file:line opens the file from the shell's folder", waitUntil(10_000) { editorFor("/pl/src/main.c") })
+        closeEditors()
+    }
+    // a path that isn't on the server: a notice and nothing else
+    val before = cwd()
+    val gone = printed("/pl/nope/gone.log")
+    if (gone != null) {
+        ctrlClick(gone)
+        ck("path links: a missing path says so (${app.snack})", waitUntil(6_000) { app.snack == com.lulabs.consolu.desktop.i18n.tr("termx.path.missing", "/pl/nope/gone.log") })
+        Thread.sleep(500)
+        ck("negative control: … and Files stays where it was (${cwd()})", cwd() == before && sw2 { engine.editors.open.isEmpty() })
+    }
+    // in Traditional Chinese: the notice and the link menu, word for word
+    sw { app.setLanguage("zh_TW") }; Thread.sleep(600)
+    fun zh(k: String) = com.lulabs.consolu.desktop.i18n.tr(k)
+    ck("[zh_TW] path links: the menu reads ${zh("termx.path.open")} / ${zh("termx.path.reveal")} / ${zh("termx.path.copy")}",
+        zh("termx.path.open") == "開啟" && zh("termx.path.reveal") == "在「檔案」中顯示" && zh("termx.path.copy") == "複製路徑" &&
+            zh("wn.pathlinks") == "在終端機按住 Ctrl 點路徑")
+    val gone2 = printed("/pl/nope/again.log")
+    if (gone2 != null) {
+        ctrlClick(gone2)
+        ck("[zh_TW] path links: the missing-path notice (${app.snack})", waitUntil(6_000) { app.snack == "伺服器上找不到 /pl/nope/again.log。" })
+        shot(w, File(out, "47-path-missing-zh.png"), 200)
+    }
+    sw { app.setLanguage("en") }
     sw { engine.closeTabs(engine.tabObjects.map { it.id }) }
     waitUntil(5_000) { engine.tabObjects.isEmpty() }
 }

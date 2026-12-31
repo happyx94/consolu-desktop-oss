@@ -214,6 +214,16 @@ fun FilesPanel(engine: SessionEngine, tab: Tab) {
         followed = sc
         FollowFolder.target(sc, s.home, s.cwd)?.let { s.cd(it) }
     }
+    // 1.15.0: a path Ctrl+clicked in the terminal: go there once the panel is ready (a file: its folder, with it picked).
+    // It counts as following the shell's current folder, so Follow doesn't move the panel straight back.
+    LaunchedEffect(s, tab.revealPath, s.phase, s.busy) {
+        val p = tab.revealPath ?: return@LaunchedEffect
+        if (s.phase != SftpSession.Phase.READY || s.busy) return@LaunchedEffect
+        tab.revealPath = null
+        followed = tab.shellCwd
+        goTo = false
+        s.goTo(p, onFile = { f -> pick = f })
+    }
     if (com.lulabs.consolu.desktop.ui.common.UiProbe.enabled) androidx.compose.runtime.SideEffect {
         com.lulabs.consolu.desktop.ui.common.UiProbe.texts["files-follow"] = "$follow:${tab.shellCwd ?: ""}"
         com.lulabs.consolu.desktop.ui.common.UiProbe.texts["files-cwd"] = s.cwd

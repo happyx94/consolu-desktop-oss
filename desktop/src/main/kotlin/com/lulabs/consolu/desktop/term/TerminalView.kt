@@ -309,9 +309,28 @@ internal class UrlFilter(private val open: (String) -> Unit) : HyperlinkFilter {
  * OSC 8 hyperlinks (`ESC ]8;;https://… ESC \ text ESC ]8;; ESC \`, ls --hyperlink, gcc, delta, many CLIs): the whole URI
  * is the link when it's a web link ([TermLinks.isSafe]); the same Ctrl+click / menu rules as a printed URL.
  */
-internal class Osc8Filter(private val open: (String) -> Unit) : HyperlinkFilter {
-    override fun apply(uri: String): LinkResult? =
-        if (!TermLinks.isSafe(uri)) null else LinkResult(listOf(LinkResultItem(0, uri.length, TermLinks.linkInfo(uri, open))))
+internal class Osc8Filter(private val paths: () -> TerminalView.PathTarget? = { null }, private val open: (String) -> Unit) : HyperlinkFilter {
+    override fun apply(uri: String): LinkResult? {
+        if (TermLinks.isSafe(uri)) return LinkResult(listOf(LinkResultItem(0, uri.length, TermLinks.linkInfo(uri, open))))
+        // 1.15.0: `ls --hyperlink` and friends: file://<this machine>/path is a path link like a printed one
+        val p = paths() ?: return null
+        val path = PathLinks.fromFileUri(uri, p.hostOk) ?: return null
+        return LinkResult(listOf(LinkResultItem(0, uri.length, TermLinks.pathInfo(path, p))))
+    }
+}
+
+/**
+ * 1.15.0: remote paths printed in an SSH tab ([PathLinks]): Ctrl+click opens a folder in the Files panel and a file in
+ * the editor; a plain click stays a terminal click. Relative paths are read from the folder the shell reported when the
+ * line was printed. No [TerminalView.PathTarget] (nothing wired it) = no path links.
+ */
+internal class PathFilter(private val paths: () -> TerminalView.PathTarget?) : HyperlinkFilter {
+    override fun apply(line: String): LinkResult? {
+        val p = paths() ?: return null
+        val found = PathLinks.find(line, p.cwd())
+        if (found.isEmpty()) return null
+        return LinkResult(found.map { f -> LinkResultItem(f.range.first, f.range.last + 1, TermLinks.pathInfo(f.path, p)) })
+    }
 }
 
 /** URL matching + the Ctrl+click rule (pure parts unit-tested). */
@@ -397,6 +416,19 @@ object TermLinks {
                 )
             }
             .build()
+
+    /** 1.15.0: the link object for a remote [path]: Ctrl+click opens it; its menu has Open, Show in Files and Copy path. */
+    internal fun pathInfo(path: String, target: TerminalView.PathTarget): LinkInfo =
+        com.jediterm.terminal.ui.hyperlinks.LinkInfoEx.Builder()
+            .setNavigateCallback { if (followNow()) target.open(path, false) }
+            .setPopupMenuGroupProvider { _ ->
+                listOf(
+                    com.jediterm.terminal.ui.TerminalAction(TerminalActionPresentation(tr("termx.path.open"), emptyList())) { _ -> target.open(path, false); true },
+                    com.jediterm.terminal.ui.TerminalAction(TerminalActionPresentation(tr("termx.path.reveal"), emptyList())) { _ -> target.open(path, true); true },
+                    com.jediterm.terminal.ui.TerminalAction(TerminalActionPresentation(tr("termx.path.copy"), emptyList())) { _ -> copy(path); true },
+                )
+            }
+            .build()
 }
 
 /** Multi-line paste check (pure; TerminalShortcutsTest). */
@@ -460,6 +492,12 @@ class TerminalView(openUrlRaw: (String) -> Unit) {
     /** The last paste written to the shell, as sent (tests / harness). */
     @Volatile var lastPasteSent: String? = null
         internal set
+    /**
+     * 1.15.0: set by an SSH session: the shell's reported folder (relative paths), whether an OSC 8 `file://` host is
+     * this tab's machine, and what opening a printed path does ([reveal] = Show in Files). Null = no path links.
+     */
+    class PathTarget(val cwd: () -> String?, val hostOk: (String) -> Boolean, val open: (path: String, reveal: Boolean) -> Unit)
+    @Volatile var paths: PathTarget? = null
     /** Every link this terminal opens: http(s) only, off the UI thread ([TermLinks.open]). */
     private val openUrl: (String) -> Unit = { u -> TermLinks.open(u, TermLinks.testOpener ?: openUrlRaw) }
     /** Set by the session: a bell (BEL) rang in this terminal. Called on the UI thread. */
@@ -763,6 +801,31 @@ class TerminalView(openUrlRaw: (String) -> Unit) {
             return TermLinks.find(line).firstOrNull { (r, u) -> c.x in r && TermLinks.isSafe(u) }?.second
         }
 
+        /** 1.15.0: the remote path printed under [p] (same finder as the hover links), or null. */
+        fun pathAt(p: java.awt.Point): String? {
+            val target = paths ?: return null
+            val c = cellAt(p)
+            val b = terminalTextBuffer
+            val line = try { b.lock(); b.getLine(c.y).text } catch (_: Throwable) { null } finally { b.unlock() } ?: return null
+            return PathLinks.find(line, target.cwd()).firstOrNull { c.x in it.range }?.path
+        }
+
+        /** 1.15.0: Paste mode, right-click on a printed path: Open / Show in Files / Copy path / Paste. */
+        private fun showPathMenu(e: java.awt.event.MouseEvent, path: String) {
+            val target = paths ?: return
+            val dark = colors.dark
+            val menu = com.lulabs.consolu.desktop.session.TabMenu.ThemedPopupMenu(dark)
+            fun item(label: String, run: () -> Unit) = javax.swing.JMenuItem(label).also { it.addActionListener { run() }; menu.add(it) }
+            item(tr("termx.path.open")) { target.open(path, false) }
+            item(tr("termx.path.reveal")) { target.open(path, true) }
+            item(tr("termx.path.copy")) { TermLinks.copy(path) }
+            menu.addSeparator()
+            item(tr("term.menu.paste")) { pasteChecked() }
+            com.lulabs.consolu.desktop.session.TabMenu.style(menu, dark)
+            lastMenu = menu
+            menu.show(this, e.x, e.y)
+        }
+
         /** Right-click: Paste mode, over a link with nothing selected → Open link / Copy link / Paste (0.1.18). */
         private fun showLinkMenu(e: java.awt.event.MouseEvent, url: String) {
             val dark = colors.dark
@@ -855,9 +918,11 @@ class TerminalView(openUrlRaw: (String) -> Unit) {
             if (prefs.values.rightClick == TerminalPrefs.RIGHT_PASTE && SwingUtilities.isRightMouseButton(e) && !isRemoteMouseAction(e)) {
                 if (e.id == java.awt.event.MouseEvent.MOUSE_PRESSED) {
                     val link = if (selection == null) linkAt(e.point) else null
+                    val path = if (selection == null && link == null) pathAt(e.point) else null
                     when {
                         selection != null -> copySelection()
                         link != null -> showLinkMenu(e, link)
+                        path != null -> showPathMenu(e, path)
                         else -> pasteChecked()
                     }
                 }
@@ -1297,8 +1362,10 @@ class TerminalView(openUrlRaw: (String) -> Unit) {
     private val settings = Settings()
     val widget: JediTermWidget = Widget(settings).also { w ->
         w.addHyperlinkFilter(UrlFilter(openUrl))
-        // OSC 8 links (the URI the program sent, not the text shown) go through the same web-only rules
-        try { (w.terminal as? com.jediterm.terminal.model.JediTerminal)?.setUrlHyperlinkFilter(Osc8Filter(openUrl)) } catch (_: Throwable) { }
+        w.addHyperlinkFilter(PathFilter { paths })
+        // OSC 8 links (the URI the program sent, not the text shown) go through the same web-only rules; 1.15.0: a
+        // file:// link to this tab's machine is a path link
+        try { (w.terminal as? com.jediterm.terminal.model.JediTerminal)?.setUrlHyperlinkFilter(Osc8Filter({ paths }, openUrl)) } catch (_: Throwable) { }
         w.terminalPanel.isFocusable = true
         // 0.1.16: clicks on the widget's padding border / empty inner area land on the widget, not the terminal panel
         w.addMouseListener(object : java.awt.event.MouseAdapter() {
@@ -1356,6 +1423,19 @@ class TerminalView(openUrlRaw: (String) -> Unit) {
     }
 
     /** Shows / hides the drop overlay (harness screenshots). */
+    /**
+     * 1.15.0 (harness): the screen point of column [col] on the lowest visible row that reads [text], and whether that
+     * cell is a link yet (links are found a moment after the line is printed). Null when no row reads [text]. EDT.
+     */
+    fun rowPointForTest(text: String, col: Int = 2): Pair<java.awt.Point, Boolean>? {
+        val b = widget.terminalTextBuffer
+        b.lock()
+        val (row, link) = try {
+            val r = (b.height - 1 downTo 0).firstOrNull { b.getLine(it).text.trimEnd() == text } ?: return null
+            r to (b.getLine(r).getStyleAt(col) is com.jediterm.terminal.HyperlinkStyle)
+        } finally { b.unlock() }
+        return (widget.terminalPanel as Panel).cellPoint(col, row) to link
+    }
     fun showDropOverlayForTest(folder: String?) = (widget.terminalPanel as Panel).showDrop(folder)
 
     /**
