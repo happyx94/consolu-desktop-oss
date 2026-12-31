@@ -114,7 +114,9 @@ object OpenInApp {
     fun markFromInternet(f: File, windows: Boolean = System.getProperty("os.name").orEmpty().lowercase().contains("win")): Boolean {
         if (!windows) return false
         return try {
+            val t = f.lastModified()
             java.io.FileOutputStream(f.absolutePath + ":Zone.Identifier").use { it.write(ZONE_IDENTIFIER.toByteArray(Charsets.US_ASCII)) }
+            if (t > 0) f.setLastModified(t) // the copy keeps its own time (writing the stream can touch it), so it never looks saved
             true
         } catch (_: Exception) { false }
     }

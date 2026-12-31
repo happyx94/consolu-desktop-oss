@@ -554,9 +554,9 @@ class SftpSession(
                 lateinit var t: Transfer
                 t = download(e, o.local) { ok ->
                     if (ok) {
+                        OpenInApp.markFromInternet(o.local) // first: on NTFS writing the stream can move the file time
                         o.remoteFp = t.fingerprint
                         o.base = OpenInApp.Stamp.of(o.local); o.seen = o.base
-                        OpenInApp.markFromInternet(o.local)
                     }
                     o.sending.set(false)
                     show()
