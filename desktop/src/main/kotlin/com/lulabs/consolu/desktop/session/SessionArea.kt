@@ -747,18 +747,26 @@ private fun TerminalStrip(engine: SessionEngine, tab: Tab) {
             StripButton(tr("reconnect.now"), primary = true, probe = "reconnect-now:" + tab.id) { engine.reconnect(tab.id) }
         }
         if (card != null) {
-            if (card.reconnect) StripButton(FixAction.RECONNECT.label(), primary = false) { engine.reconnect(tab.id) }
+            // 1.9.0: Enter in the terminal does the same (DeadEnter); the button that does it shows the key
+            val enterKey = tr("reconnect.enterKey")
+            if (card.reconnect) StripButton(FixAction.RECONNECT.label(), primary = false, probe = "strip-reconnect:" + tab.id, key = enterKey.takeIf { card.primary != FixAction.RECONNECT }) { engine.reconnect(tab.id) }
             card.alt?.let { a -> StripButton(a.label(), primary = false) { runFix(engine, tab, a) } }
-            StripButton(card.primary.label(), primary = true) { runFix(engine, tab, card.primary) }
+            StripButton(card.primary.label(), primary = true, probe = "strip-primary:" + tab.id, key = enterKey.takeIf { card.primary == FixAction.RECONNECT }) { runFix(engine, tab, card.primary) }
         }
     }
 }
 
 @Composable
-private fun StripButton(label: String, primary: Boolean, probe: String? = null, onClick: () -> Unit) {
+private fun StripButton(label: String, primary: Boolean, probe: String? = null, key: String? = null, onClick: () -> Unit) {
     val t = LocalTokens.current
-    TextButton(onClick = onClick, modifier = Modifier.height(28.dp).let { if (probe != null) it.probe(probe) else it }, shape = RoundedCornerShape(6.dp), contentPadding = PaddingValues(horizontal = 10.dp)) {
+    TextButton(onClick = onClick, modifier = Modifier.height(28.dp).let { if (probe != null) it.probe(probe) else it }
+        .let { if (key != null) it.semantics { contentDescription = "$label ($key)" } else it },
+        shape = RoundedCornerShape(6.dp), contentPadding = PaddingValues(horizontal = 10.dp)) {
         Text(label, color = if (primary) t.accentText else t.text, fontSize = 13.sp, fontWeight = if (primary) FontWeight.SemiBold else FontWeight.Normal)
+        if (key != null) {
+            Spacer(Modifier.width(6.dp))
+            Text(key, Modifier.border(1.dp, t.line, RoundedCornerShape(3.dp)).padding(horizontal = 4.dp), color = t.muted, fontSize = 11.sp)
+        }
     }
 }
 

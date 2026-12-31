@@ -172,6 +172,32 @@ class SftpSession(
     fun up() { if (cwd != "/" && cwd.isNotEmpty()) cd(SftpPaths.parent(cwd)) }
 
     /**
+     * 1.9.0: Go to folder: [typed] as a shell reads it ([GoToFolder.resolve]). A folder (or a link to one) is listed; a
+     * file opens its folder and [onFile] gets the file's path so the panel can pick it; a path that isn't there leaves
+     * the panel where it was and says which path. Returns false when nothing was typed (or an operation is running).
+     */
+    fun goTo(typed: String, onFile: (String) -> Unit = {}): Boolean {
+        if (busy) return false
+        val target = GoToFolder.resolve(typed, cwd, home) ?: return false
+        op {
+            val f = fs ?: throw FsException(FsError.CONNECTION_LOST, target, tr("sftp.err.noSession"))
+            val e = try { f.stat(target) } catch (x: FsException) {
+                if (x.error == FsError.NO_SUCH_FILE) { post { error = tr("ui.sftp.goto.missing", target) }; return@op }
+                throw x
+            }
+            if (e.isDirectoryLike) {
+                val list = listSorted(target)
+                post { cwd = target; entries = list; error = null }
+            } else {
+                val dir = SftpPaths.parent(target)
+                val list = listSorted(dir)
+                post { cwd = dir; entries = list; error = null; onFile(target) }
+            }
+        }
+        return true
+    }
+
+    /**
      * Lists the current folder again. When it's gone (deleted from the shell or another client) the panel moves up to the
      * nearest folder that still exists and says so, instead of keeping the deleted folder's rows under an error.
      */

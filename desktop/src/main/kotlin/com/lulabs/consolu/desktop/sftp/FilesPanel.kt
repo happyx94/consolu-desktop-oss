@@ -61,6 +61,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.utf16CodePoint
+import androidx.compose.foundation.focusable
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -159,6 +170,17 @@ fun FilesPanel(engine: SessionEngine, tab: Tab) {
     var selected by remember(s, s.cwd) { mutableStateOf<String?>(null) }
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     LaunchedEffect(s, s.cwd) { listState.scrollToItem(0) }
+    // 1.9.0: Go to folder (the path becomes a field): from a click on the path, Ctrl+L in the panel or the palette
+    var goTo by remember(s) { mutableStateOf(false) }
+    LaunchedEffect(tab.goToFolder) { if (tab.goToFolder) { goTo = true; tab.goToFolder = false } }
+    /** A file typed into Go to folder: picked (and scrolled to) once its folder is listed. */
+    var pick by remember(s) { mutableStateOf<String?>(null) }
+    // 1.9.0: the list takes the keyboard (FileListKeys) once a row is clicked or a folder is gone to
+    val listFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+    var listFocused by remember { mutableStateOf(false) }
+    var typed by remember { mutableStateOf("") }
+    var typedAt by remember { mutableStateOf(0L) }
+    fun focusList() { try { listFocus.requestFocus() } catch (_: Throwable) { } }
     if (com.lulabs.consolu.desktop.ui.common.UiProbe.enabled) LaunchedEffect(listState) {
         // harness: the rows fully inside the list's viewport, by name
         androidx.compose.runtime.snapshotFlow {
@@ -194,6 +216,25 @@ fun FilesPanel(engine: SessionEngine, tab: Tab) {
     if (com.lulabs.consolu.desktop.ui.common.UiProbe.enabled) androidx.compose.runtime.SideEffect {
         com.lulabs.consolu.desktop.ui.common.UiProbe.texts["files-follow"] = "$follow:${tab.shellCwd ?: ""}"
         com.lulabs.consolu.desktop.ui.common.UiProbe.texts["files-cwd"] = s.cwd
+    }
+    LaunchedEffect(s, s.cwd, s.entries, pick, s.showHidden, order) {
+        val p = pick ?: return@LaunchedEffect
+        val rows = FileSort.sort(s.entries.filter { s.showHidden || !it.isHidden || it.path == p }, order)
+        val i = rows.indexOfFirst { it.path == p }
+        if (i < 0) return@LaunchedEffect
+        if (!s.showHidden && rows[i].isHidden) s.showHidden = true
+        selected = p; pick = null
+        listState.scrollToItem(maxOf(0, i - 2))
+    }
+    if (com.lulabs.consolu.desktop.ui.common.UiProbe.enabled) {
+        // read here, in composition, so a change recomposes and the harness sees it (reads inside SideEffect aren't tracked)
+        val probe = listOf(selected ?: "", s.error ?: "", listFocused.toString(), (goTo && s.phase == SftpSession.Phase.READY).toString())
+        androidx.compose.runtime.SideEffect {
+            com.lulabs.consolu.desktop.ui.common.UiProbe.texts["files-selected"] = probe[0]
+            com.lulabs.consolu.desktop.ui.common.UiProbe.texts["files-error"] = probe[1]
+            com.lulabs.consolu.desktop.ui.common.UiProbe.texts["files-list-focus"] = probe[2]
+            com.lulabs.consolu.desktop.ui.common.UiProbe.texts["files-goto-open"] = probe[3]
+        }
     }
     val enters = com.lulabs.consolu.desktop.term.ShellActivity.enters
     LaunchedEffect(s, enters) { if (enters > 0) { kotlinx.coroutines.delay(1_000); s.refreshQuiet() } }
@@ -234,6 +275,11 @@ fun FilesPanel(engine: SessionEngine, tab: Tab) {
     }
 
     Column(Modifier.fillMaxSize()
+        // 1.9.0: Ctrl+L anywhere in the panel types a path (the browser / Explorer key)
+        .onPreviewKeyEvent { e ->
+            if (e.type == androidx.compose.ui.input.key.KeyEventType.KeyDown && e.key == androidx.compose.ui.input.key.Key.L && e.isCtrlPressed && !e.isShiftPressed && !e.isAltPressed
+                && s.phase == SftpSession.Phase.READY) { goTo = true; true } else false
+        }
         .dragAndDropTarget(shouldStartDragAndDrop = { true }, target = target)
         .then(if (dropHover) Modifier.border(2.dp, t.accent, RoundedCornerShape(6.dp)) else Modifier)) {
         // header: title + actions (every icon has a tooltip and an accessible name)
@@ -249,7 +295,9 @@ fun FilesPanel(engine: SessionEngine, tab: Tab) {
             IconAction(Icons.Outlined.Upload, tr("ui.sftp.upload_files")) { pickUpload()?.let { startUpload(it) } }
             IconAction(if (s.showHidden) Icons.Outlined.Visibility else Icons.Outlined.VisibilityOff, tr(if (s.showHidden) "sftp.hideHidden" else "sftp.showHidden")) { s.showHidden = !s.showHidden }
         }
-        Breadcrumb(s.cwd) { s.cd(it) }
+        if (goTo && s.phase == SftpSession.Phase.READY) PathField(s.cwd, onCancel = { goTo = false }) { typed ->
+            if (s.goTo(typed) { f -> pick = f }) { goTo = false; focusList() }
+        } else Breadcrumb(s.cwd, onEdit = if (s.phase == SftpSession.Phase.READY) ({ goTo = true }) else null) { s.cd(it) }
         if (follow && tab.shellCwd == null) Text(tr("ui.sftp.follow.waiting"), Modifier.padding(horizontal = 12.dp, vertical = 2.dp).probe("files-follow-wait"),
             color = t.muted, fontSize = 11.5.sp, maxLines = 2)
         if (s.busy) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp)) else Spacer(Modifier.height(2.dp))
@@ -269,12 +317,19 @@ fun FilesPanel(engine: SessionEngine, tab: Tab) {
                         ColumnHeader(order) { prefs.choose(order.click(it)) }
                         // 0.1.17: an explicit list state with a scrollbar next to the list (the wheel isn't the only
                         // way to the last row, and the bar shows how far the folder goes)
-                        Row(Modifier.weight(1f).fillMaxWidth().probe("files-list")) {
+                        fun open(e: RemoteEntry) { if (e.isDirectoryLike) s.cd(e.path) else engine.openEditor(tab, e.path) }
+                        Row(Modifier.weight(1f).fillMaxWidth().probe("files-list")
+                            .focusRequester(listFocus).onFocusChanged { listFocused = it.isFocused }
+                            .onPreviewKeyEvent { ev -> listKey(ev, list, selected, s, scope, listState,
+                                typed = typed, typedAt = typedAt, onTyped = { p, at -> typed = p; typedAt = at },
+                                onPick = { selected = it }, onPickAfterUp = { pick = it }, onOpen = ::open,
+                                onRename = { renaming = it }, onDelete = { deleting = it }) }
+                            .focusable()) {
                         LazyColumn(Modifier.weight(1f).fillMaxHeight(), state = listState) {
                             items(list, key = { it.path }) { e ->
                                 EntryRow(e, s, preparing = preparing == e.path, selected = selected == e.path,
-                                    onSelect = { selected = e.path },
-                                    onOpen = { if (e.isDirectoryLike) s.cd(e.path) else engine.openEditor(tab, e.path) },
+                                    onSelect = { selected = e.path; focusList() },
+                                    onOpen = { open(e) },
                                     onEdit = { engine.openEditor(tab, e.path) },
                                     onDownload = { download(e) },
                                     onRename = { renaming = e }, onDelete = { deleting = e })
@@ -319,13 +374,75 @@ fun FilesPanel(engine: SessionEngine, tab: Tab) {
 fun conflictBody(clashes: List<String>, dir: String): String =
     if (clashes.size == 1) tr("ui.sftp.conflict.single", clashes[0], dir) else trn("ui.sftp.conflict.many", clashes.size, dir)
 
-/** Clickable path: each folder jumps there; scrolls to keep the current folder visible. */
+/**
+ * 1.9.0: a key in the Files list ([FileListKeys]). [list] = the rows as shown, [selected] = the picked row's path.
+ * True = taken.
+ */
+private fun listKey(
+    ev: androidx.compose.ui.input.key.KeyEvent, list: List<RemoteEntry>, selected: String?, s: SftpSession,
+    scope: kotlinx.coroutines.CoroutineScope, listState: androidx.compose.foundation.lazy.LazyListState,
+    typed: String, typedAt: Long, onTyped: (String, Long) -> Unit,
+    onPick: (String) -> Unit, onPickAfterUp: (String) -> Unit, onOpen: (RemoteEntry) -> Unit,
+    onRename: (RemoteEntry) -> Unit, onDelete: (RemoteEntry) -> Unit,
+): Boolean {
+    if (ev.type != androidx.compose.ui.input.key.KeyEventType.KeyDown) return false
+    val K = androidx.compose.ui.input.key.Key
+    val cur = list.indexOfFirst { it.path == selected }
+    fun pickAt(i: Int?) {
+        if (i == null) return
+        onPick(list[i].path)
+        // keep the pick in view (the list scrolls only when it's off screen)
+        val vis = listState.layoutInfo.visibleItemsInfo
+        val first = vis.firstOrNull()?.index ?: 0
+        val last = vis.lastOrNull { it.offset + it.size <= listState.layoutInfo.viewportEndOffset }?.index ?: first
+        if (i < first || i > last) scope.launch { if (i < first) listState.scrollToItem(i) else listState.scrollToItem(maxOf(0, i - (last - first))) }
+    }
+    val page = maxOf(1, listState.layoutInfo.visibleItemsInfo.size - 1)
+    val mods = ev.isCtrlPressed || ev.isAltPressed || ev.isMetaPressed
+    when {
+        ev.key == K.DirectionUp && ev.isAltPressed -> { up(s, onPickAfterUp); return true }
+        mods -> return false
+        ev.key == K.DirectionDown -> { pickAt(FileListKeys.move(cur, list.size, 1)); return true }
+        ev.key == K.DirectionUp -> { pickAt(FileListKeys.move(cur, list.size, -1)); return true }
+        ev.key == K.PageDown -> { pickAt(FileListKeys.move(cur, list.size, page)); return true }
+        ev.key == K.PageUp -> { pickAt(FileListKeys.move(cur, list.size, -page)); return true }
+        ev.key == K.MoveHome -> { pickAt(FileListKeys.move(cur, list.size, Int.MIN_VALUE)); return true }
+        ev.key == K.MoveEnd -> { pickAt(FileListKeys.move(cur, list.size, Int.MAX_VALUE)); return true }
+        ev.key == K.Enter || ev.key == K.NumPadEnter -> { if (cur >= 0) onOpen(list[cur]); return true }
+        ev.key == K.Backspace -> { up(s, onPickAfterUp); return true }
+        ev.key == K.F2 -> { if (cur >= 0) onRename(list[cur]); return true }
+        ev.key == K.Delete -> { if (cur >= 0) onDelete(list[cur]); return true }
+    }
+    val c = ev.utf16CodePoint.takeIf { it in 0x21..0xFFFF }?.toChar() ?: return false
+    if (c.isISOControl()) return false
+    val now = System.nanoTime() / 1_000_000
+    val p = FileListKeys.extend(typed, c, now - typedAt)
+    onTyped(p, now)
+    pickAt(FileListKeys.find(list.map { it.name }, p, cur))
+    return true
+}
+
+/** The parent folder, with the folder that was left picked there. */
+private fun up(s: SftpSession, onPickAfterUp: (String) -> Unit) {
+    if (s.cwd == "/" || s.cwd.isEmpty()) return
+    val from = s.cwd
+    s.up()
+    onPickAfterUp(from)
+}
+
+/**
+ * Clickable path: each folder jumps there; scrolls to keep the current folder visible. 1.9.0: a click on the current
+ * folder or the empty space after the path ([onEdit]) turns it into a field to type a path.
+ */
 @Composable
-private fun Breadcrumb(path: String, onGo: (String) -> Unit) {
+private fun Breadcrumb(path: String, onEdit: (() -> Unit)? = null, onGo: (String) -> Unit) {
     val t = LocalTokens.current
     val crumbs = FileSort.crumbs(path)
     val scroll = rememberScrollState()
     LaunchedEffect(path, scroll.maxValue) { scroll.scrollTo(scroll.maxValue) }
+    val editTip = tr("ui.sftp.goto.tip")
+    Box(Modifier.fillMaxWidth().height(28.dp).probe("files-path")
+        .then(if (onEdit != null) Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClickLabel = editTip) { onEdit() } else Modifier)) {
     Row(Modifier.fillMaxWidth().height(28.dp).padding(horizontal = 8.dp).horizontalScroll(scroll), verticalAlignment = Alignment.CenterVertically) {
         crumbs.forEachIndexed { i, (label, full) ->
             val last = i == crumbs.lastIndex
@@ -334,11 +451,45 @@ private fun Breadcrumb(path: String, onGo: (String) -> Unit) {
             val hovered by src.collectIsHoveredAsState()
             Text(label, color = if (last) t.text else if (hovered) t.accentText else t.muted, fontSize = 12.5.sp, fontFamily = UiFonts.mono,
                 fontWeight = if (last) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1,
-                modifier = Modifier.background(if (hovered && !last) t.surface3 else Color.Transparent, RoundedCornerShape(4.dp)).focusRing(src, 4.dp)
-                    .hoverable(src).clickable(interactionSource = src, indication = null, enabled = !last) { onGo(full) }
-                    .semantics { contentDescription = full }
+                modifier = Modifier.background(if (hovered && (!last || onEdit != null)) t.surface3 else Color.Transparent, RoundedCornerShape(4.dp)).focusRing(src, 4.dp)
+                    .hoverable(src).clickable(interactionSource = src, indication = null, enabled = !last || onEdit != null) { if (last) onEdit?.invoke() else onGo(full) }
+                    .semantics { contentDescription = if (last && onEdit != null) "$full · $editTip" else full }
                     .padding(horizontal = 4.dp, vertical = 2.dp))
         }
+    }
+    }
+}
+
+/**
+ * 1.9.0: the path as a field (Go to folder). Starts with the current folder, all selected, so typing replaces it and
+ * End adds to it. Enter goes there ([onGo]), Esc or clicking elsewhere puts the path back.
+ */
+@Composable
+private fun PathField(cwd: String, onCancel: () -> Unit, onGo: (String) -> Unit) {
+    val t = LocalTokens.current
+    var v by remember(cwd) { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(cwd, androidx.compose.ui.text.TextRange(0, cwd.length))) }
+    val fr = remember { androidx.compose.ui.focus.FocusRequester() }
+    var had by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { fr.requestFocus() }
+    if (com.lulabs.consolu.desktop.ui.common.UiProbe.enabled) { val txt = v.text; androidx.compose.runtime.SideEffect { com.lulabs.consolu.desktop.ui.common.UiProbe.texts["files-goto"] = txt } }
+    Box(Modifier.fillMaxWidth().height(28.dp).padding(horizontal = 6.dp, vertical = 2.dp)
+        .border(1.dp, t.accent, RoundedCornerShape(4.dp)).background(t.surface, RoundedCornerShape(4.dp)).padding(horizontal = 6.dp),
+        contentAlignment = Alignment.CenterStart) {
+        androidx.compose.foundation.text.BasicTextField(v, { v = it }, singleLine = true,
+            textStyle = androidx.compose.ui.text.TextStyle(color = t.text, fontSize = 12.5.sp, fontFamily = UiFonts.mono),
+            cursorBrush = androidx.compose.ui.graphics.SolidColor(t.accent),
+            modifier = Modifier.fillMaxWidth().probe("files-goto").focusRequester(fr)
+                .semantics { contentDescription = tr("ui.sftp.goto.tip") }
+                .onFocusChanged { f -> if (f.isFocused) had = true else if (had) onCancel() }
+                .onPreviewKeyEvent { e ->
+                    if (e.type != androidx.compose.ui.input.key.KeyEventType.KeyDown) false
+                    else when (e.key) {
+                        androidx.compose.ui.input.key.Key.Enter, androidx.compose.ui.input.key.Key.NumPadEnter -> { onGo(v.text); true }
+                        androidx.compose.ui.input.key.Key.Escape -> { onCancel(); true }
+                        else -> false
+                    }
+                })
+        if (v.text.isEmpty()) Text(tr("ui.sftp.goto.hint"), color = t.faint, fontSize = 12.5.sp, fontFamily = UiFonts.mono, maxLines = 1)
     }
 }
 

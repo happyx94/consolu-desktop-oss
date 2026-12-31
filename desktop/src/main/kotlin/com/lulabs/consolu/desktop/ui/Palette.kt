@@ -129,6 +129,8 @@ internal fun paletteEntries(app: AppState, dark: Boolean, setQuery: (String) -> 
     act(if (dark) "theme_light" else "theme_dark", icon = Icons.Outlined.Contrast) { app.setTheme(if (dark) Theme.LIGHT else Theme.DARK) }
     if (sessions != null && activeTab?.state == TabState.CONNECTED) {
         act("files", keys(com.lulabs.consolu.desktop.term.AppShortcut.FILES), Icons.Outlined.Folder) { app.nav = Nav.SESSIONS; sessions.toggleFiles() }
+        // 1.9.0: type a folder (or file) path into the Files panel
+        (sessions as? com.lulabs.consolu.desktop.session.SessionEngine)?.let { e -> act("goto_folder", icon = Icons.Outlined.Folder) { app.nav = Nav.SESSIONS; e.goToFolder(activeTab.id) } }
         act("forwards", keys(com.lulabs.consolu.desktop.term.AppShortcut.FORWARDS), Icons.Outlined.SettingsEthernet) { app.nav = Nav.SESSIONS; sessions.toggleForwards() }
         act("find", keys(com.lulabs.consolu.desktop.term.AppShortcut.FIND), Icons.Outlined.Search) { app.nav = Nav.SESSIONS; sessions.showFind() }
     }

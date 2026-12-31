@@ -140,6 +140,11 @@ object TerminalShortcuts {
         else if (keyCode in KeyEvent.VK_NUMPAD1..KeyEvent.VK_NUMPAD9) keyCode - KeyEvent.VK_NUMPAD0
         else null
     @Volatile var extra: ((KeyEvent) -> Boolean)? = null
+    /**
+     * 1.9.0: plain Enter (no modifier) in a terminal, with the focused terminal component. True = taken: the press, its
+     * repeats while held and its KEY_TYPED don't reach the terminal (Enter on an ended pane reconnects).
+     */
+    @Volatile var enterHandler: ((java.awt.Component) -> Boolean)? = null
 
     /**
      * Alt+F4 (no Ctrl / Shift / Win): the window's close key. A focused terminal used to turn it into an escape sequence
@@ -242,7 +247,14 @@ object TerminalShortcuts {
                 return@addKeyEventDispatcher true
             }
             // plain Enter in a terminal: a shell command probably ran (Files panels re-list quietly, see ShellActivity)
-            if (e.keyCode == KeyEvent.VK_ENTER && !e.isControlDown && !e.isAltDown && !e.isMetaDown) ShellActivity.bump()
+            if (e.keyCode == KeyEvent.VK_ENTER && !e.isControlDown && !e.isAltDown && !e.isMetaDown) {
+                // a held Enter that reconnected: its repeats are dropped until it comes up
+                if (KeyEvent.VK_ENTER in swallow) { e.consume(); typedGuard = true; return@addKeyEventDispatcher true }
+                if (!e.isShiftDown && enterHandler?.let { h -> try { h(owner) } catch (_: Throwable) { false } } == true) {
+                    claim(e); typedGuard = true; e.consume(); return@addKeyEventDispatcher true
+                }
+                ShellActivity.bump()
+            }
             extra?.let { x -> if (try { x(e) } catch (_: Throwable) { false }) { claim(e); e.consume(); return@addKeyEventDispatcher true } }
             if (owner is CheckedPaste) {
                 val mods = e.isAltDown || e.isMetaDown || e.isAltGraphDown

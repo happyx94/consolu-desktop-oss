@@ -158,6 +158,8 @@ fun installTerminalShortcuts(app: AppState) {
     TerminalShortcuts.jumpHandler = { n -> val ok = app.sessions?.jumpTo(n) == true; if (ok) app.nav = Nav.SESSIONS; ok }
     // a terminal has the keyboard, so the Sessions screen is showing
     TerminalShortcuts.handler = { s -> runAppShortcut(app, s, inTerminal = true) }
+    // 1.9.0: Enter on a pane whose session ended reconnects it (SessionEngine.enterOnPane)
+    TerminalShortcuts.enterHandler = { c -> app.modals.isEmpty() && (app.sessions as? com.lulabs.consolu.desktop.session.SessionEngine)?.enterOnPane(c) == true }
     // 1.2.0: the keyboard layout decides the split keys' fallbacks (LayoutKeys)
     com.lulabs.consolu.desktop.term.LayoutKeys.refresh(0)
 }

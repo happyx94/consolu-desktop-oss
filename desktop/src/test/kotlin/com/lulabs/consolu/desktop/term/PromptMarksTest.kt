@@ -299,6 +299,10 @@ class PromptMarksTest {
         val all = t.all()
         // whatever is left must sit on prompts: no mark moved onto output rows
         for (r in t.promptRows()) assertTrue("$r $all", all[r + t.buf.historyLinesCount].startsWith("\$"))
+        // 1.9.0 (in place of 1.7.0's "at most 13"): with the cursor row lost, no mark can be followed through the
+        // reflow, so all 13 are dropped rather than kept on a guess
+        assertEquals(13, all.count { it.startsWith("\$") })
+        assertEquals(emptyList<Int>(), t.promptRows())
         // and the marks keep working: the prompt after the next command is found, and that command's output
         // (the prompt that was open during the resize may lose its mark: its row couldn't be followed)
         cmd("after", "x\r\n"); t.settle()
@@ -306,6 +310,7 @@ class PromptMarksTest {
         val rows = t.promptRows()
         assertTrue("$rows $after", rows.isNotEmpty() && rows.last() + t.buf.historyLinesCount == after.lastIndexOf("\$"))
         for (r in rows) assertTrue("$r $after", after[r + t.buf.historyLinesCount].startsWith("\$"))
+        assertEquals("$rows $after", 1, rows.size)   // exactly the one prompt written after the resize
         assertEquals("x", t.lastOutput())
         f.close()
     }

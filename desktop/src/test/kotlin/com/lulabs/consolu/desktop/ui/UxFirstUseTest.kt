@@ -67,7 +67,8 @@ class UxFirstUseTest {
         // 0.1.19: every rebindable action ([Keymap]) must be found again from the sheet's text by the handlers' lookup
         val byLabel = com.lulabs.consolu.desktop.term.Keymap.META.entries.associate { it.value.labelKey to it.key }
         // JediTerm action keys (TerminalView settings) and window-level keys: covered by the uxShots / uiDShots harnesses
-        val elsewhere = setOf("Ctrl+Shift+A", "Ctrl+Shift+K", "Shift+PgUp", "Shift+PgDn", "Ctrl+Click", "Ctrl+/")
+        // 1.9.0: Enter on an ended pane and Ctrl+L in Files: DeadEnterTest + winAppCheck
+        val elsewhere = setOf("Ctrl+Shift+A", "Ctrl+Shift+K", "Shift+PgUp", "Shift+PgDn", "Ctrl+Click", "Ctrl+/", "Enter", "Ctrl+L")
         var checked = 0
         for (g in KeyboardShortcuts.groups) for (e in g.entries) for (k in e.keys) {
             if (k in elsewhere) continue

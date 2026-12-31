@@ -104,6 +104,13 @@ import javax.swing.SwingUtilities
  *  - the full-scrollback marks run with the scrollback really capped at 500 lines;
  *  - Settings → Terminal → Run a pasted line right away (inside the window, English and Chinese) brings back running a
  *    pasted line at once.
+ * 1.9.0 adds:
+ *  - Enter in a pane whose session ended reconnects it (after Disconnect, and after `exit` in Chinese); the Enter that
+ *    ran `exit`, or a quick second tap, doesn't;
+ *  - Files → Go to folder: a click on the path, Ctrl+L in the panel and the palette (English and Chinese) take a typed
+ *    path; a file path opens its folder with the file picked; a path that isn't there says so and stays put; Esc puts
+ *    the path back; Ctrl+L in the terminal still goes to the shell;
+ *  - the Files list from the keyboard: arrows, type-ahead, Enter into a folder, Backspace back up with the folder picked.
  * Screenshots go to the folder in args[0]. Prints `CHECK PASS|FAIL …`; exit 2 on any FAIL.
  */
 private val wr = ArrayList<String>()
@@ -1277,7 +1284,137 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     markOutput = false
     sw { engine.closeTabs(engine.tabObjects.map { it.id }) }
     waitUntil(5_000) { engine.tabObjects.isEmpty() }
+    enterReconnectCheck(app, engine, lab, w, out)
+    goToFolderCheck(app, engine, lab, w, out, dir)
     setClip("")
+}
+
+/** 1.9.0: Enter on a pane whose session ended reconnects it; the Enter that ended the shell doesn't. */
+private fun enterReconnectCheck(app: AppState, engine: SessionEngine, lab: Host, w: java.awt.Window, out: File) {
+    sw { app.connect(lab); app.nav = Nav.SESSIONS }
+    val e1 = engine.tabObjects.firstOrNull { it.host.id == lab.id }
+    ck("enter reconnect: tab connects", waitUntil(40_000) { live(e1) })
+    sw { e1!!.terminal!!.focus() }; waitUntil(4_000) { focusedTerminal(engine) === e1 }
+    Thread.sleep(1_200)
+    var shells = shellsStarted.get()
+    sw { engine.disconnect(e1!!.id) }
+    ck("enter reconnect: Disconnect leaves the pane ended", waitUntil(5_000) { e1!!.state == TabState.DISCONNECTED })
+    ck("enter reconnect: the strip's Reconnect shows the Enter key", waitUntil(3_000) { UiProbe.rects["strip-primary:" + e1!!.id] != null } &&
+        sw2 { com.lulabs.consolu.desktop.session.DeadEnter.shows(com.lulabs.consolu.desktop.session.cardFor(engine, e1!!)?.primary, false) })
+    shot(w, File(out, "40-enter-reconnect.png"), 400)
+    sw { e1!!.terminal!!.focus() }
+    ck("enter reconnect: the ended pane keeps the keyboard", waitUntil(4_000) { focusedTerminal(engine) === e1 })
+    chord(KeyEvent.VK_ENTER)
+    ck("enter reconnect: Enter connects it again (${shellsStarted.get() - shells} new shell)", waitUntil(40_000) { live(e1) && shellsStarted.get() > shells })
+    // `exit` in Chinese: the Enter that ran it and a quick second tap don't dial back; a later Enter does
+    sw { app.setLanguage("zh_TW") }; Thread.sleep(600)
+    sw { e1!!.terminal!!.focus() }; waitUntil(4_000) { focusedTerminal(engine) === e1 }
+    Thread.sleep(1_200)
+    shells = shellsStarted.get()
+    typeKeys("exit\n")
+    chord(KeyEvent.VK_ENTER)   // straight after: within the guard
+    ck("[zh_TW] enter reconnect: exit ends the shell", waitUntil(5_000) { e1!!.state == TabState.DISCONNECTED })
+    Thread.sleep(1_500)
+    ck("negative control: the Enter right after exit didn't reconnect", e1!!.state == TabState.DISCONNECTED && shellsStarted.get() == shells)
+    val title = sw2 { com.lulabs.consolu.desktop.session.cardFor(engine, e1)?.title.orEmpty() }
+    ck("[zh_TW] enter reconnect: the strip says the shell ended, in Chinese ($title)", title.any { it.code > 0x2E80 })
+    shot(w, File(out, "41-enter-reconnect-zh.png"), 300)
+    sw { e1.terminal!!.focus() }; waitUntil(4_000) { focusedTerminal(engine) === e1 }
+    chord(KeyEvent.VK_ENTER)
+    ck("[zh_TW] enter reconnect: a later Enter connects it again", waitUntil(40_000) { live(e1) && shellsStarted.get() > shells })
+    sw { app.setLanguage("en") }
+    sw { engine.closeTabs(engine.tabObjects.map { it.id }) }
+    waitUntil(5_000) { engine.tabObjects.isEmpty() }
+}
+
+/** 1.9.0: Files → Go to folder (path click, Ctrl+L, palette) and the Files list from the keyboard. */
+private fun goToFolderCheck(app: AppState, engine: SessionEngine, lab: Host, w: java.awt.Window, out: File, dir: File) {
+    val root = File(dir, "sftp-root")
+    File(root, "gt/var/log/nginx").mkdirs()
+    for (n in listOf("auth.log", "syslog", "syslog.1")) File(root, "gt/var/log/$n").writeText("x\n")
+    File(root, "gt/etc").mkdirs(); File(root, "gt/etc/app.conf").writeText("conf\n")
+    sw { app.connect(lab); app.nav = Nav.SESSIONS }
+    val g = engine.tabObjects.firstOrNull { it.host.id == lab.id }
+    ck("go to folder: tab connects", waitUntil(40_000) { live(g) })
+    sw { engine.activate(g!!.id); if (g.panel.name != "FILES") engine.toggleFiles() }
+    ck("go to folder: Files opens", waitUntil(10_000) { UiProbe.texts["files-cwd"].orEmpty().isNotEmpty() && UiProbe.rects["files-path"] != null })
+    Thread.sleep(800)
+    val start = UiProbe.texts["files-cwd"].orEmpty()
+    fun cwd() = UiProbe.texts["files-cwd"].orEmpty()
+    fun open() = UiProbe.texts["files-goto-open"] == "true"
+    // a click on the path turns it into a field with the folder in it
+    click(w, "files-path")
+    ck("go to folder: a click on the path makes it a field ($start)", waitUntil(3_000) { open() && UiProbe.texts["files-goto"] == start })
+    typeKeys("/gt/var/log/")
+    shot(w, File(out, "42-goto-field.png"), 200)
+    chord(KeyEvent.VK_ENTER)
+    ck("go to folder: Enter goes there (${cwd()})", waitUntil(5_000) { cwd() == "/gt/var/log" && !open() })
+    ck("files keys: the list has the keyboard", waitUntil(3_000) { UiProbe.texts["files-list-focus"] == "true" })
+    fun sel() = UiProbe.texts["files-selected"].orEmpty()
+    chord(KeyEvent.VK_DOWN)
+    ck("files keys: Down picks the first row (${sel()})", waitUntil(2_000) { sel() == "/gt/var/log/nginx" })
+    chord(KeyEvent.VK_DOWN)
+    ck("files keys: Down again, the next (${sel()})", waitUntil(2_000) { sel() == "/gt/var/log/auth.log" })
+    Thread.sleep(1_100)
+    typeKeys("sy")
+    ck("files keys: typing a name's start jumps to it (${sel()})", waitUntil(2_000) { sel() == "/gt/var/log/syslog" })
+    chord(KeyEvent.VK_HOME)
+    ck("files keys: Home goes to the top (${sel()})", waitUntil(2_000) { sel() == "/gt/var/log/nginx" })
+    chord(KeyEvent.VK_ENTER)
+    ck("files keys: Enter opens the folder (${cwd()})", waitUntil(5_000) { cwd() == "/gt/var/log/nginx" })
+    chord(KeyEvent.VK_BACK_SPACE)
+    ck("files keys: Backspace goes back up (${cwd()})", waitUntil(5_000) { cwd() == "/gt/var/log" })
+    ck("files keys: … with the folder it came from picked (${sel()})", waitUntil(3_000) { sel() == "/gt/var/log/nginx" })
+    shot(w, File(out, "43-files-keys.png"), 200)
+    // Ctrl+L in the panel; a relative path to a file opens its folder with the file picked
+    chord(KeyEvent.VK_CONTROL, KeyEvent.VK_L)
+    ck("go to folder: Ctrl+L in the panel makes the path a field", waitUntil(3_000) { open() && UiProbe.texts["files-goto"] == "/gt/var/log" })
+    typeKeys("../../etc/app.conf\n")
+    ck("go to folder: a file path opens its folder (${cwd()})", waitUntil(5_000) { cwd() == "/gt/etc" && !open() })
+    ck("go to folder: … with the file picked (${sel()})", waitUntil(3_000) { sel() == "/gt/etc/app.conf" })
+    // a path that isn't there: says so, stays put
+    chord(KeyEvent.VK_CONTROL, KeyEvent.VK_L)
+    waitUntil(3_000) { open() }
+    typeKeys("/gt/nope\n")
+    ck("go to folder: a missing path says which (${UiProbe.texts["files-error"]})", waitUntil(5_000) { UiProbe.texts["files-error"].orEmpty().contains("/gt/nope") })
+    ck("negative control: … and the folder stays (${cwd()})", cwd() == "/gt/etc")
+    shot(w, File(out, "44-goto-missing.png"), 200)
+    // Esc puts the path back without going anywhere
+    chord(KeyEvent.VK_CONTROL, KeyEvent.VK_L)
+    waitUntil(3_000) { open() }
+    typeKeys("/gt/var")
+    chord(KeyEvent.VK_ESCAPE)
+    ck("go to folder: Esc puts the path back", waitUntil(3_000) { !open() })
+    Thread.sleep(600)
+    ck("negative control: … and goes nowhere (${cwd()})", cwd() == "/gt/etc")
+    // Ctrl+L in the terminal is still the shell's (clear screen): no path field
+    sw { g!!.terminal!!.focus() }; waitUntil(4_000) { focusedTerminal(engine) === g }
+    chord(KeyEvent.VK_CONTROL, KeyEvent.VK_L)
+    Thread.sleep(700)
+    ck("negative control: Ctrl+L in the terminal doesn't open the path field", !open())
+    // the palette, in Chinese: Go to folder opens the field (the palette closing doesn't take the keyboard back)
+    sw { app.setLanguage("zh_TW") }; Thread.sleep(600)
+    val zh = com.lulabs.consolu.desktop.i18n.tr("palette.act.goto_folder")
+    sw { com.lulabs.consolu.desktop.ui.openPalette(app) }
+    ck("[zh_TW] go to folder: palette opens", waitUntil(3_000) { app.modals.any { it.tag == "palette" } })
+    Thread.sleep(700)
+    val entry = sw2 { com.lulabs.consolu.desktop.ui.paletteEntries(app, true) { }.firstOrNull { it.id == "act:goto_folder" } }
+    ck("[zh_TW] go to folder: the palette lists it in Chinese ($zh)", entry != null && entry.title == zh && zh.any { it.code > 0x2E80 })
+    click(w, "palette-field")
+    UiProbe.texts.remove("palette-sel")
+    typeKeys("path")
+    ck("[zh_TW] go to folder: it's the palette's first hit for \"path\"", sw2 {
+        com.lulabs.consolu.desktop.ui.PaletteModel.filter(com.lulabs.consolu.desktop.ui.paletteEntries(app, true) { }, "path").firstOrNull()?.id == "act:goto_folder" })
+    ck("[zh_TW] go to folder: … and selected (${UiProbe.texts["palette-sel"]})", waitUntil(15_000) { UiProbe.texts["palette-sel"] == "act:goto_folder" })
+    chord(KeyEvent.VK_ENTER)
+    ck("[zh_TW] go to folder: the palette action makes the path a field", waitUntil(4_000) { open() && UiProbe.texts["files-goto"] == "/gt/etc" })
+    Thread.sleep(500)
+    typeKeys("/gt/var/log\n")
+    ck("[zh_TW] go to folder: typing after the palette lands in the field (${cwd()})", waitUntil(5_000) { cwd() == "/gt/var/log" })
+    shot(w, File(out, "45-goto-palette-zh.png"), 300)
+    sw { app.setLanguage("en") }
+    sw { engine.closeTabs(engine.tabObjects.map { it.id }) }
+    waitUntil(5_000) { engine.tabObjects.isEmpty() }
 }
 
 private fun <T> sw2(block: () -> T): T { var r: T? = null; SwingUtilities.invokeAndWait { r = block() }; @Suppress("UNCHECKED_CAST") return r as T }

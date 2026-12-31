@@ -121,6 +121,10 @@ class Tab internal constructor(override val id: String, host: Host, routeId: Str
     var group: String = id; internal set
     /** 0.1.20: the session dropped and is reconnecting / back on its own: the next shell gets the "reconnected" divider. */
     internal var dropped = false
+    /** 1.9.0: the palette asked the Files panel for Go to folder (the panel takes it and clears it). */
+    var goToFolder by mutableStateOf(false)
+    /** 1.9.0: monotonic ms of the last plain Enter this pane's live shell got ([SessionEngine.enterOnPane]). */
+    internal var lastEnterAt = Long.MIN_VALUE / 2
 
     override val title: String get() = customTitle ?: if (dupNo > 0) "${host.displayName} ($dupNo)" else host.displayName
     override val hostId: String? get() = originHostId ?: host.id.takeUnless { it.startsWith(HostGoneGuard.QUICK_PREFIX) }
@@ -1018,6 +1022,35 @@ class SessionEngine(
     }
 
     override fun toggleFiles() { togglePanel(SidePanel.FILES) }
+
+    /** 1.9.0: Go to folder from the palette: the Files panel opens on the active pane (if it isn't open) with its path as a field. */
+    fun goToFolder(id: String): Boolean {
+        val tab = tabById(id) ?: return false
+        if (tab.state != TabState.CONNECTED) return false
+        if (tab.panel != SidePanel.FILES) { if (activeId != id) activate(id); togglePanel(SidePanel.FILES) }
+        if (tab.panel != SidePanel.FILES) return false
+        tab.goToFolder = true
+        return true
+    }
+
+    /**
+     * 1.9.0: plain Enter in a terminal ([c] = the focused terminal component). In a pane whose session has ended
+     * (Disconnected, The shell ended, or a failure whose card offers Reconnect) it reconnects, so the keyboard alone
+     * brings a tab back after a sleep or a dropped network: true = taken (the key goes no further). In a live pane it
+     * only notes the time: an Enter within [DeadEnter.GRACE_MS] of one the shell got (the one that ran `exit`, or a
+     * double tap) doesn't reconnect.
+     */
+    fun enterOnPane(c: java.awt.Component, nowMs: Long = System.nanoTime() / 1_000_000): Boolean {
+        val tab = tabList.firstOrNull { t -> t.terminal?.let { v -> javax.swing.SwingUtilities.isDescendingFrom(c, v.widget) } == true } ?: return false
+        val st = tab.state
+        if (st == TabState.CONNECTED || st == TabState.CONNECTING || tab.pending) { tab.lastEnterAt = nowMs; return false }
+        val card = cardFor(this, tab)
+        return when (DeadEnter.decide(card?.primary, card?.reconnect == true, nowMs - tab.lastEnterAt)) {
+            DeadEnter.Outcome.PASS -> false
+            DeadEnter.Outcome.SWALLOW -> true
+            DeadEnter.Outcome.RECONNECT -> { tab.lastEnterAt = nowMs; reconnect(tab.id); true }
+        }
+    }
     override fun showFind() { activeId?.let { a -> tabList.firstOrNull { it.id == a }?.terminal?.showFind() } }
     override fun toggleForwards() { togglePanel(SidePanel.FORWARDS) }
     private fun togglePanel(p: SidePanel) {

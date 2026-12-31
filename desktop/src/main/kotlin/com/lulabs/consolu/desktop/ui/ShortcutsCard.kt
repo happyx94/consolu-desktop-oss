@@ -58,8 +58,14 @@ object KeyboardShortcuts {
             Entry("ux.keys.zoom", listOf("Ctrl+=", "Ctrl+-", "Ctrl+0")),
             Entry("ux.keys.scroll", listOf("Shift+PgUp", "Shift+PgDn")),
             Entry("ux.keys.link", listOf("Ctrl+Click")),
+            // 1.9.0
+            Entry("ux.keys.reconnect", listOf("Enter")),
         )
-        val app = bound(KeyGroup.APP) + listOf(Entry("ux.keys.sheet", listOf("Ctrl+/")), Entry("ux.keys.quit", listOf("Alt+F4")))
+        val app = bound(KeyGroup.APP).let { a ->
+            // 1.9.0: Go to folder sits right after Files
+            val i = a.indexOfFirst { it.labelKey == "ux.keys.files" }
+            if (i < 0) a + Entry("ux.keys.goto", listOf("Ctrl+L")) else a.take(i + 1) + Entry("ux.keys.goto", listOf("Ctrl+L")) + a.drop(i + 1)
+        } + listOf(Entry("ux.keys.sheet", listOf("Ctrl+/")), Entry("ux.keys.quit", listOf("Alt+F4")))
         return listOfNotNull(
             Group("ux.keys.sec.tabs", tabs),
             bound(KeyGroup.PANES).takeIf { it.isNotEmpty() }?.let { panes ->

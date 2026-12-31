@@ -88,3 +88,25 @@ class SleepDetector(
         return if (away > thresholdMs) away else null
     }
 }
+
+/**
+ * 1.9.0: Enter in a pane whose session ended. What the key does is decided here (pure, DeadEnterTest): it reconnects
+ * when the pane's card offers Reconnect (its main action, or the Reconnect beside a fix such as Edit host); it does
+ * nothing at all within [GRACE_MS] of an Enter the live shell got, so the Enter that ran `exit` (or a quick second tap
+ * on it) can't dial straight back; otherwise the key goes on as before (a card that only offers Close tab, Try a
+ * password …).
+ */
+object DeadEnter {
+    const val GRACE_MS = 1_000L
+
+    enum class Outcome { RECONNECT, SWALLOW, PASS }
+
+    fun decide(primary: FixAction?, offersReconnect: Boolean, sinceLiveEnterMs: Long): Outcome = when {
+        primary != FixAction.RECONNECT && !offersReconnect -> Outcome.PASS
+        sinceLiveEnterMs in 0 until GRACE_MS -> Outcome.SWALLOW
+        else -> Outcome.RECONNECT
+    }
+
+    /** Whether the strip's Reconnect button shows the Enter key next to it. */
+    fun shows(primary: FixAction?, offersReconnect: Boolean): Boolean = primary == FixAction.RECONNECT || offersReconnect
+}

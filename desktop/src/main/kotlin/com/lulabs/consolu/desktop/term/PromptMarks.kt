@@ -93,7 +93,7 @@ class PromptMarks {
                 // 1.7.0: a command that failed: its prompt gets a red mark on the scrollbar
                 val cp = cmdPrompt; cmdPrompt = null
                 if (cp != null && hit.exit != null && hit.exit != 0) { failed[cp] = hit.exit; rev++ }
-                tidy?.let { t -> t.output = t.outStart?.let { a -> try { printed(a, at) } catch (_: Exception) { true } } }
+                tidy?.let { t -> t.output = t.outStart?.let { a -> try { printed(a, at) } catch (_: Throwable) { true } } }
                 ""
             }
         }
