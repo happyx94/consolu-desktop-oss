@@ -193,6 +193,12 @@ data class Host(
     val tmuxAutoAttach: Boolean? = null,
     /** Desktop: the tmux session auto-attach uses (attach or create); null / blank = "consolu". See [tmuxSessionName]. */
     val tmuxSession: String? = null,
+    /**
+     * Desktop 1.4.0 ("Run on connect"): one line typed into each new shell of this host (connect and reconnect), e.g.
+     * `cd /srv/app` or `htop`; "" = none. Skipped while tmux auto-attach is on (tmux brings its own state back).
+     * Stored cleaned ([cleanStartupCommand]).
+     */
+    val startupCommand: String = "",
     /** SSH keep-alive interval in seconds; null = [Settings.keepAliveSecDefault]; 0 = off. */
     val keepAliveSec: Int? = null,
     /**
@@ -930,5 +936,9 @@ enum class SnippetProblem(val en: String, val zhTW: String) {
 }
 
 /** A tmux session name safe inside a single-quoted shell word and for tmux targets; null when nothing usable is left. */
+/** Desktop 1.4.0: a "Run on connect" line as stored: one line, no control characters, trimmed, at most 500 chars; null = none. */
+fun cleanStartupCommand(raw: String?): String? =
+    raw?.replace("\r\n", " ")?.replace('\r', ' ')?.replace('\n', ' ')?.filter { !it.isISOControl() }?.trim()?.take(500)?.trim()?.ifEmpty { null }
+
 fun cleanTmuxName(raw: String?): String? =
     raw?.trim()?.filter { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '.' || it == '_' || it == '-' }?.take(32)?.ifEmpty { null }

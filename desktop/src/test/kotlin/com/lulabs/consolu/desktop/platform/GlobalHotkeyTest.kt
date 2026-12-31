@@ -4,6 +4,25 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class GlobalHotkeyTest {
+    @Test fun takenAgainAfterALayoutChange() {
+        val g = GlobalHotkey
+        // same key on the same layout: nothing to do
+        assertEquals(false, g.needsReapply(g.WIN, GlobalHotkey.Status.ON, 0xC0, 0xC0, altGrNow = false))
+        // the key left of 1 is another virtual key now (US -> German ^): register again
+        assertEquals(true, g.needsReapply(g.WIN, GlobalHotkey.Status.ON, 0xC0, 0xDC, altGrNow = false))
+        // Ctrl+Alt on a layout where AltGr + that key types: give it back
+        assertEquals(true, g.needsReapply(g.CTRL_ALT, GlobalHotkey.Status.ON, 0xC0, 0xC0, altGrNow = true))
+        assertEquals(false, g.needsReapply(g.WIN, GlobalHotkey.Status.ON, 0xC0, 0xC0, altGrNow = true))
+        // left alone for AltGr, and the new layout no longer types with it: take it now
+        assertEquals(true, g.needsReapply(g.CTRL_ALT, GlobalHotkey.Status.ALTGR, 0, 0xC0, altGrNow = false))
+        assertEquals(false, g.needsReapply(g.CTRL_ALT, GlobalHotkey.Status.ALTGR, 0, 0xC0, altGrNow = true))
+        // another app held it: try again
+        assertEquals(true, g.needsReapply(g.WIN, GlobalHotkey.Status.IN_USE, 0, 0xC0, altGrNow = false))
+        // off / unsupported: never
+        assertEquals(false, g.needsReapply(g.OFF, GlobalHotkey.Status.IN_USE, 0, 0xC0, altGrNow = false))
+        assertEquals(false, g.needsReapply(g.WIN, GlobalHotkey.Status.UNSUPPORTED, 0, 0xC0, altGrNow = false))
+    }
+
     @Test fun modifiersPerChoice() {
         assertEquals(0, GlobalHotkey.modifiers(GlobalHotkey.OFF))
         assertEquals(0x8 or 0x4000, GlobalHotkey.modifiers(GlobalHotkey.WIN))

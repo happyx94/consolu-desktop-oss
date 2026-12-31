@@ -245,7 +245,7 @@ fun ApplicationScope.ConsoluWindow(app: AppState, instance: SingleInstance?, onE
                 FilePicker.owner = window
                 CrashReporter.owner = window
                 window.addWindowFocusListener(object : WindowAdapter() {
-                    override fun windowGainedFocus(e: WindowEvent?) { app.refreshSystemTheme(); com.lulabs.consolu.desktop.platform.GlobalHotkey.retryIfBusy() }
+                    override fun windowGainedFocus(e: WindowEvent?) { app.refreshSystemTheme(); com.lulabs.consolu.desktop.platform.GlobalHotkey.recheck() }
                 })
                 // maximize / restore / un-minimize: one full redraw of the window once the new size is laid out
                 com.lulabs.consolu.desktop.platform.WindowChrome.redrawOnStateChange(window)

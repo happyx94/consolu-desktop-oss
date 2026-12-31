@@ -122,6 +122,7 @@ object ModelJson {
         put("auth", authToJson(h.auth))
         h.tmuxAutoAttach?.let { put("tmux_auto_attach", it) }
         cleanTmuxName(h.tmuxSession)?.let { put("tmux_session", it) }
+        cleanStartupCommand(h.startupCommand)?.let { put("startup_command", it) }
         h.keepAliveSec?.let { put("keepalive_sec", it) }
         if (!h.autoReconnect) put("auto_reconnect", false)
         h.lastConnectedAt?.let { put("last_connected_at", it) }
@@ -190,6 +191,7 @@ object ModelJson {
         auth = o.objOrNull("auth")?.let(::authFromJson) ?: HostAuth.AskEveryTime,
         tmuxAutoAttach = o.boolOrNull("tmux_auto_attach"),
         tmuxSession = o.strOrNull("tmux_session")?.let(::cleanTmuxName),
+        startupCommand = cleanStartupCommand(o.strOrNull("startup_command")) ?: "",
         keepAliveSec = o.intOrNull("keepalive_sec"),
         autoReconnect = o.boolOrNull("auto_reconnect") ?: true,
         lastConnectedAt = o.longOrNull("last_connected_at"),

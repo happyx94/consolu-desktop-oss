@@ -83,6 +83,10 @@ import javax.swing.SwingUtilities
  *  - Ctrl+V of files copied in Explorer uploads them over SFTP (nothing typed into the shell);
  *  - the show / hide key (Ctrl+Alt+`) brings a minimised window back and sends it down again (reported as NOTE lines
  *    while it settles in; they don't fail the build).
+ * 1.4.0 adds:
+ *  - Run on connect: typed into each new shell of the host; the editor field fits (English and Chinese);
+ *  - Duplicate, Split and a reopened tab go back to the folder the shell reported, before Run on connect; with Settings
+ *    off they don't (negative control).
  * Screenshots go to the folder in args[0]. Prints `CHECK PASS|FAIL …`; exit 2 on any FAIL.
  */
 private val wr = ArrayList<String>()
@@ -123,6 +127,12 @@ private class LineShell : Command, Runnable {
                             cmd.startsWith("osc52 ") -> {
                                 val b = java.util.Base64.getEncoder().encodeToString(cmd.removePrefix("osc52 ").toByteArray(Charsets.UTF_8))
                                 w("\u001b]52;c;" + b.take(5)); Thread.sleep(80); w(b.drop(5) + "\u0007copied\r\n")
+                            }
+                            // 1.4.0: a folder change reported the way shells with integration do (OSC 7)
+                            cmd.startsWith("cd ") -> {
+                                var p = cmd.removePrefix("cd ").trim().removePrefix("-- ").trim()
+                                if (p.startsWith("'") && p.endsWith("'") && p.length >= 2) p = p.substring(1, p.length - 1).replace("'\\''", "'")
+                                w("\u001b]7;file://localhost" + p.replace(" ", "%20") + "\u0007cwd=" + p + "\r\n")
                             }
                             cmd.startsWith("echo ") -> w(cmd.removePrefix("echo ") + "\r\n")
                             cmd.isEmpty() -> {}
@@ -876,6 +886,76 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
         sw { com.lulabs.consolu.desktop.platform.Foreground.bring(f) }
     }
     sw { engine.closeTabs(engine.tabObjects.map { it.id }) }
+    waitUntil(5_000) { engine.tabObjects.isEmpty() }
+
+    // ================================================================ 22. Run on connect + same folder (1.4.0)
+    val boot = app.stores.hosts.save(lab.copy(id = newId(), name = "boot", startupCommand = "echo started-by-host"))
+    sw { app.connect(boot); app.nav = Nav.SESSIONS }
+    val b1 = engine.tabObjects.firstOrNull { it.host.id == boot.id }
+    ck("run on connect: tab connects", waitUntil(40_000) { live(b1) })
+    ck("run on connect: the line ran in the new shell", waitUntil(5_000) { lines(b1, "started-by-host") == 1 })
+    content(w).let { c -> move(java.awt.Point(c.x + c.width * 2 / 3, c.y + c.height / 2)) }
+    press(InputEvent.BUTTON1_DOWN_MASK)
+    sw { b1!!.terminal!!.focus() }; Thread.sleep(400)
+    typeKeys("cd /srv/app-1\n")
+    ck("same folder: the shell's folder is known (${b1?.shellCwd})", waitUntil(4_000) { b1?.shellCwd == "/srv/app-1" })
+    fun cwdThenStart(t: Tab?): Boolean {
+        val s = screenOf(t).lines().map { it.trimEnd() }
+        val a = s.indexOf("cwd=/srv/app-1"); val b = s.indexOf("started-by-host")
+        return a >= 0 && b > a
+    }
+    var dup: Tab? = null
+    sw { dup = engine.duplicate(b1!!.id) }
+    ck("same folder: the duplicate connects", waitUntil(40_000) { live(dup) })
+    ck("same folder: the duplicate went to /srv/app-1, then ran the host's line", waitUntil(5_000) { cwdThenStart(dup) })
+    ck("same folder: the folder line stays one line", lines(dup, "cwd=/srv/app-1") == 1)
+    shot(w, File(out, "20-same-folder-duplicate.png"), 300)
+    var sp: Tab? = null
+    sw { sp = engine.split(b1!!.id, com.lulabs.consolu.desktop.session.SplitDir.RIGHT) }
+    ck("same folder: the split pane connects", waitUntil(40_000) { live(sp) })
+    ck("same folder: the split pane went to /srv/app-1 too", waitUntil(5_000) { cwdThenStart(sp) })
+    // a reopened tab: what Reopen tabs on start saves carries the folder
+    val st = com.lulabs.consolu.desktop.session.TabRestore.capture(engine, true, onlyGroup = dup!!.group)
+    ck("same folder: the saved tab remembers the folder (${st.tabs.firstOrNull()?.dir})", st.tabs.firstOrNull()?.dir == "/srv/app-1")
+    sw { engine.closeTabs(engine.tabObjects.map { it.id }) }
+    waitUntil(5_000) { engine.tabObjects.isEmpty() }
+    var reopened = 0
+    sw { reopened = engine.restore(st) }
+    val rt = engine.tabObjects.firstOrNull()
+    ck("same folder: the reopened tab connects", reopened == 1 && waitUntil(40_000) { live(rt) })
+    ck("same folder: the reopened tab went back to /srv/app-1", waitUntil(5_000) { cwdThenStart(rt) })
+    // Settings off: Duplicate opens in the home folder (negative control); Run on connect still runs
+    sw { com.lulabs.consolu.desktop.term.TerminalPrefs.get().update { it.copy(sameFolder = false) } }
+    var d2: Tab? = null
+    sw { d2 = engine.duplicate(rt!!.id) }
+    ck("same folder off: the duplicate connects", waitUntil(40_000) { live(d2) })
+    ck("same folder off: the host's line still runs", waitUntil(5_000) { lines(d2, "started-by-host") == 1 })
+    Thread.sleep(800)
+    ck("negative control: … and no folder change was typed", lines(d2, "cwd=/srv/app-1") == 0 && !screenOf(d2).contains("cd --"))
+    sw { com.lulabs.consolu.desktop.term.TerminalPrefs.get().update { it.copy(sameFolder = true) } }
+    sw { engine.closeTabs(engine.tabObjects.map { it.id }) }
+    waitUntil(5_000) { engine.tabObjects.isEmpty() }
+    // the editor field, English and Traditional Chinese
+    for (lang in listOf("en", "zh_TW")) {
+        sw { app.setLanguage(lang); app.nav = Nav.HOSTS; com.lulabs.consolu.desktop.ui.hosts.openHostEditor(app, boot.id, com.lulabs.consolu.desktop.session.HostFocus.PORT) }
+        ck("[$lang] host editor opens for Run on connect", waitUntil(5_000) { UiProbe.rects["editor-save"] != null })
+        Thread.sleep(700)
+        val anchor = at(w, "editor-save")?.let { java.awt.Point(it.x - 200, it.y - 150) }
+        for (i in 0 until 25) {
+            val r = UiProbe.rects["editor-startup"]; val sv = UiProbe.rects["editor-save"]
+            if (r != null && sv != null && r.y >= 0 && r.y + r.height < sv.y - 8) break
+            anchor?.let { move(it); robot.mouseWheel(if (r != null && r.y < 0) -2 else 2); Thread.sleep(350) }
+        }
+        val r = UiProbe.rects["editor-startup"]; val sv = UiProbe.rects["editor-save"]
+        ck("[$lang] Run on connect field is inside the window, above Save", r != null && sv != null && inside(w, "editor-startup") && r.y + r.height < sv.y)
+        shot(w, File(out, "21-run-on-connect-$lang.png"), 300)
+        click(w, "editor-save")
+        Thread.sleep(800)
+        sw { app.modals.clear() }
+        Thread.sleep(400)
+    }
+    sw { app.setLanguage("en") }
+    ck("run on connect: saved on the host", app.stores.hosts.get(boot.id)?.startupCommand == "echo started-by-host")
 }
 
 private fun <T> sw2(block: () -> T): T { var r: T? = null; SwingUtilities.invokeAndWait { r = block() }; @Suppress("UNCHECKED_CAST") return r as T }

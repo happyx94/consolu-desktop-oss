@@ -236,6 +236,8 @@ class HostDraft(val orig: Host?) {
     var autoReconnect by mutableStateOf(orig?.autoReconnect ?: true)
     /** tmux auto-attach session name ("" = consolu). */
     var tmuxSession by mutableStateOf(orig?.tmuxSession ?: "")
+    /** 1.4.0: Run on connect. */
+    var startup by mutableStateOf(orig?.startupCommand ?: "")
     var notes by mutableStateOf(orig?.notes ?: "")
     /** 0.1.20: the host's colour (tab underline, pane outline, host-list icon); null = none. */
     var color by mutableStateOf(orig?.color)
@@ -314,7 +316,7 @@ class HostDraft(val orig: Host?) {
         val h = base.copy(
             name = name.trim(), group = group.trim().ifEmpty { null }, tags = tags.split(',').map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
             username = username.trim(), auth = auth, keepAliveSec = keepAlive.trim().ifEmpty { null }?.let { it.toIntOrNull() ?: -1 },
-            autoReconnect = autoReconnect, tmuxAutoAttach = tmux, tmuxSession = if (tmux == false) null else com.lulabs.consolu.core.model.cleanTmuxName(tmuxSession), notes = notes, forwards = forwards.map { it.spec() }, pinnedRouteId = pinnedRouteId, color = color,
+            autoReconnect = autoReconnect, tmuxAutoAttach = tmux, tmuxSession = if (tmux == false) null else com.lulabs.consolu.core.model.cleanTmuxName(tmuxSession), startupCommand = com.lulabs.consolu.core.model.cleanStartupCommand(startup) ?: "", notes = notes, forwards = forwards.map { it.spec() }, pinnedRouteId = pinnedRouteId, color = color,
         ).withRoutes(opts)
         return HostSave.draft(orig, h)
     }
@@ -586,6 +588,11 @@ fun HostEditor(app: AppState, hostId: String?, close: () -> Unit, focus: HostFoc
                 }
             }
             com.lulabs.consolu.desktop.session.TmuxSessionField(d.tmux, d.tmuxSession) { d.tmuxSession = it }
+            // 1.4.0: Run on connect
+            val tmuxOn = d.tmux ?: app.stores.settings.get().tmuxDefault
+            Field(d.startup, { v -> d.startup = v.replace("\r", "").replace("\n", " ").take(500) }, tr("editor.startup"),
+                placeholder = tr("editor.startup_hint"), mono = true,
+                helper = tr(if (tmuxOn) "editor.startup_tmux" else "editor.startup_help"), inputModifier = Modifier.probe("editor-startup"))
             // 0.1.20: auto-reconnect after a drop (on by default)
             Column(Modifier.probe("editor-autoreconnect")) {
                 CheckRow(tr("editor.auto_reconnect"), d.autoReconnect) { d.autoReconnect = it }

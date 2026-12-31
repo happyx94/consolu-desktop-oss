@@ -29,6 +29,8 @@ object TabRestore {
         val split: String? = null,
         /** 0.1.19: a further pane of the split tab opened by the entry before it (not a tab of its own). */
         val joinPrev: Boolean = false,
+        /** 1.4.0: the folder the shell last reported exactly; the reopened tab goes back there ([StartIn]). */
+        val dir: String? = null,
     )
 
     data class State(val enabled: Boolean = true, val tabs: List<Entry> = emptyList(), val active: Int = -1)
@@ -43,6 +45,7 @@ object TabRestore {
                 e.tmuxSession?.let { put("tmux", it) }
                 e.split?.let { put("split", it) }
                 if (e.joinPrev) put("pane", true)
+                e.dir?.let { put("dir", it) }
             }
         },
     ), pretty = true)
@@ -54,7 +57,8 @@ object TabRestore {
             @Suppress("UNCHECKED_CAST") val m = v as? Map<String, Any?> ?: return@mapNotNull null
             val host = m["host"] as? String ?: return@mapNotNull null
             if (host.isBlank()) null else Entry(host, m["route"] as? String, (m["title"] as? String)?.take(60), m["dup"] == true, m["tmux"] as? String,
-                (m["split"] as? String)?.take(400), m["pane"] == true)
+                (m["split"] as? String)?.take(400), m["pane"] == true,
+                (m["dir"] as? String)?.takeIf { StartIn.cdLine(it) != null })
         }.take(MAX_TABS)
         State(o.bool("enabled", true), tabs, ((o.map["active"] as? Number)?.toInt() ?: -1).coerceIn(-1, tabs.size - 1))
     } catch (_: Exception) { State() }
@@ -98,6 +102,7 @@ object TabRestore {
                 hostId = id, routeId = t.routeId, title = t.customTitle, duplicate = !seen.add(id),
                 tmuxSession = t.host.takeIf { it.tmuxAutoAttach == true }?.tmuxSessionName,
                 split = split, joinPrev = tree != null && start != null,
+                dir = t.exactFolder,
             )
         }
         return State(true, tabs, list.indexOfFirst { it.id == engine.activeId })

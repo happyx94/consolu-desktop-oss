@@ -96,6 +96,10 @@ class Tab internal constructor(override val id: String, host: Host, routeId: Str
     internal var exactCwd = false
     /** The host the tab's first OSC 7 report named (the login shell's own machine); reports naming another are ignored. */
     internal var cwdHost: String? = null
+    /** 1.4.0: the folder the first shell of this tab goes to (Duplicate / Split of a pane, a reopened tab); see [StartIn]. */
+    internal var startDir: String? = null
+    /** 1.4.0: the folder to go back to, when the shell reported one exactly (null otherwise). */
+    internal val exactFolder: String? get() = shellCwd?.takeIf { exactCwd }
 
     /** The user's own tab name (Rename); null = the host's name. */
     var customTitle by mutableStateOf<String?>(null); internal set
@@ -294,6 +298,10 @@ class SessionEngine(
         tab.connector = c
         tab.lastExit = null
         tab.shellAttached = true
+        // 1.4.0: back to the folder (Duplicate / Split / reopened / reconnected), then the host's Run on connect line
+        val startTyped = StartIn.text(tab.startDir ?: tab.exactFolder, tab.host.startupCommand,
+            tmux = tab.host.effectiveTmux(stores.settings.get()), sameFolder = TerminalPrefs.get().values.sameFolder)
+        tab.startDir = null
         // 0.1.20 (c20b review B1/B2): a session back on its own leaves Type into all tabs; a new one joins "all", said aloud
         if (tab.dropped) Broadcast.leaveOutReconnected(this, tab) else Broadcast.announceJoined(this, tab)
         if (withUi) {
@@ -326,6 +334,7 @@ class SessionEngine(
             view.attach(c)
             if (tab.id == activeId) view.focus()
         }
+        if (startTyped.isNotEmpty()) try { c.write(startTyped) } catch (_: Exception) { }
         onShell?.invoke(tab, c)
     }
 
@@ -462,6 +471,7 @@ class SessionEngine(
                 }
             }
             tab.customTitle = e.title?.trim()?.take(60)?.ifEmpty { null }
+            tab.startDir = e.dir
             tab.pending = true
             if (e.joinPrev && groupId != null) { tab.group = groupId!!; tab.dupNo = 0 } else groupId = tab.id
             members[i] = tab
@@ -739,6 +749,7 @@ class SessionEngine(
         val tab = Tab("tab-" + tabNo.incrementAndGet(), copy, src.routeId)
         tab.originHostId = src.hostId
         tab.dupNo = n
+        tab.startDir = src.exactFolder
         // after the whole tab (all its panes)
         tabList.add(tabList.indexOfLast { it.group == src.group } + 1, tab)
         connect(tab)
@@ -787,6 +798,7 @@ class SessionEngine(
         tab.quickSpec = src.quickSpec
         tab.group = group
         tab.customTitle = src.customTitle
+        tab.startDir = src.exactFolder
         tabList.add(tabList.indexOfLast { it.group == group } + 1, tab)
         zoomed.remove(group)
         layouts[group] = Panes.split(tree, src.id, tab.id, dir)

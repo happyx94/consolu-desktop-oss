@@ -255,6 +255,9 @@ private fun TerminalCard(modifier: Modifier = Modifier) {
         Line(tr("set.remote_clip")) {
             Segmented(listOf(true to tr("common.on"), false to tr("common.off")), v.remoteClipboard, { on -> tp.update { it.copy(remoteClipboard = on) } }, Modifier.probe("set-remote-clip"))
         }
+        Line(tr("set.same_folder")) {
+            Segmented(listOf(true to tr("common.on"), false to tr("common.off")), v.sameFolder, { on -> tp.update { it.copy(sameFolder = on) } }, Modifier.probe("set-same-folder"))
+        }
         Line(tr("uic.set.right_click")) {
             Segmented(listOf(TerminalPrefs.RIGHT_MENU to tr("uic.set.right_click.menu"), TerminalPrefs.RIGHT_PASTE to tr("uic.set.right_click.paste")), v.rightClick,
                 { m -> tp.update { it.copy(rightClick = m) } })

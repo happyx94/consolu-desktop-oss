@@ -58,11 +58,40 @@ object GlobalHotkey {
         u.ToUnicodeEx(vk(), SCAN_LEFT_OF_1, state, out, out.size, 4, u.GetKeyboardLayout(0)) > 0
     } catch (_: Throwable) { false }
 
-    /** After another app held the key: try again (the window came back to the front; it may have let go). */
-    fun retryIfBusy() {
-        val cb = lastOnPress ?: return
-        if (status == Status.IN_USE) apply(current, cb)
+    /** The virtual key the running hot key was registered with (0 = none). */
+    @Volatile private var registeredVk = 0
+
+    /**
+     * 1.4.0: whether the key has to be taken again when Consolu comes back to the front. Pure (GlobalHotkeyTest).
+     *  - another app held it ([Status.IN_USE]): it may have let go;
+     *  - the keyboard layout changed since it was taken: the key left of 1 maps to another virtual key now ([nowVk] ≠
+     *    [registeredVk]), so the old registration would only fire on the old layout's key;
+     *  - Ctrl+Alt: AltGr + that key types a character on the new layout (take it back) or no longer does ([Status.ALTGR]).
+     */
+    fun needsReapply(choice: String, status: Status, registeredVk: Int, nowVk: Int, altGrNow: Boolean): Boolean {
+        val c = normalize(choice)
+        if (c == OFF) return false
+        return when (status) {
+            Status.IN_USE -> true
+            Status.ALTGR -> !altGrNow
+            Status.ON -> nowVk != registeredVk || (c == CTRL_ALT && altGrNow)
+            else -> false
+        }
     }
+
+    /** Consolu came back to the front: take the key again if another app let go of it or the keyboard layout changed. */
+    fun recheck() {
+        val cb = lastOnPress ?: return
+        val c = current
+        if (c == OFF || !Platform.isWindows) return
+        if (needsReapply(c, status, registeredVk, vk(), c == CTRL_ALT && altGrTypes())) {
+            AppLog.info("show/hide key: taken again (${status.name.lowercase()}, keyboard layout may have changed)")
+            apply(c, force = true, onPress = cb)
+        }
+    }
+
+    /** Older name kept for callers. */
+    fun retryIfBusy() = recheck()
 
     fun normalize(choice: String?): String = if (choice in CHOICES) choice!! else OFF
 
@@ -100,17 +129,19 @@ object GlobalHotkey {
      * Uses [choice] from now on ([OFF] = none), calling [onPress] on the UI thread each time the key is pressed.
      * Call from the UI thread. Same choice again = nothing changes.
      */
-    @Synchronized fun apply(choice: String?, onPress: () -> Unit) {
+    @Synchronized fun apply(choice: String?, force: Boolean = false, onPress: () -> Unit) {
         val c = normalize(choice)
         lastOnPress = onPress
-        if (c == current && (c == OFF || runner?.thread?.isAlive == true)) return
+        if (!force && c == current && (c == OFF || runner?.thread?.isAlive == true)) return
         stop()
         current = c
+        registeredVk = 0
         if (c == OFF) { status = Status.OFF; return }
         if (!Platform.isWindows) { status = Status.UNSUPPORTED; return }
         if (c == CTRL_ALT && altGrTypes()) { status = Status.ALTGR; AppLog.info("show/hide key ${label(c)}: types a character with AltGr here, not taken"); return }
         val mods = modifiers(c)
         val key = vk()
+        registeredVk = key
         lateinit var r: Runner
         val t = Thread({
             val u = com.sun.jna.platform.win32.User32.INSTANCE

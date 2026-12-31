@@ -8,7 +8,7 @@ plugins {
 
 kotlin { jvmToolchain(17) }
 
-val appVersion = "1.3.0"
+val appVersion = "1.4.0"
 
 dependencies {
     implementation(project(":shared"))

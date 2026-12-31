@@ -43,6 +43,8 @@ class TerminalPrefs private constructor(internal val file: File?) {
         val cursorBlink: Boolean = true,
         /** 1.3.0: remote programs may put text on this PC's clipboard with OSC 52 (never read it). */
         val remoteClipboard: Boolean = true,
+        /** 1.4.0: Duplicate / Split / reopened tabs open in the folder the shell reported ([com.lulabs.consolu.desktop.session.StartIn]). */
+        val sameFolder: Boolean = true,
     )
 
     var values by mutableStateOf(load())
@@ -88,6 +90,7 @@ class TerminalPrefs private constructor(internal val file: File?) {
                 cursorStyle = p.getProperty("cursorStyle")?.takeIf { it in CURSORS } ?: d.cursorStyle,
                 cursorBlink = p.getProperty("cursorBlink")?.toBoolean() ?: d.cursorBlink,
                 remoteClipboard = p.getProperty("remoteClipboard")?.toBoolean() ?: d.remoteClipboard,
+                sameFolder = p.getProperty("sameFolder")?.toBoolean() ?: d.sameFolder,
             )
         } catch (_: Exception) { Values() }
     }
@@ -103,6 +106,7 @@ class TerminalPrefs private constructor(internal val file: File?) {
             p["ctrlVSendsLiteral"] = v.ctrlVSendsLiteral.toString(); p["notifyBell"] = v.notifyBell.toString()
             p["cursorStyle"] = v.cursorStyle; p["cursorBlink"] = v.cursorBlink.toString()
             p["remoteClipboard"] = v.remoteClipboard.toString()
+            p["sameFolder"] = v.sameFolder.toString()
             f.parentFile?.mkdirs()
             // File.renameTo never replaces an existing file on Windows: write through AtomicFiles like the other stores
             val text = java.io.StringWriter().also { p.store(it, "Consolu terminal") }.toString()
