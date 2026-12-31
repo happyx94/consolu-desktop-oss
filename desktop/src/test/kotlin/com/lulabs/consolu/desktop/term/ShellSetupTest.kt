@@ -20,7 +20,8 @@ class ShellSetupTest {
 
     private fun run(shell: String, args: List<String>, env: Map<String, String>, input: String): String? {
         if (System.getProperty("os.name").lowercase().contains("win")) return null
-        val exe = listOf("/bin/$shell", "/usr/bin/$shell").map(::File).firstOrNull { it.canExecute() } ?: return null
+        val exe = listOf("/bin/$shell", "/usr/bin/$shell").map(::File).firstOrNull { it.canExecute() }
+        if (exe == null) { check(System.getenv("CONSOLU_REQUIRE_SHELLS") != "1") { "$shell is missing" }; return null }
         val dir = File(System.getProperty("java.io.tmpdir"), "consolu-shset-" + System.nanoTime()).apply { mkdirs() }
         try {
             val rc = File(dir, "rc").apply { writeText(ShellSetup.snippet(shell)) }

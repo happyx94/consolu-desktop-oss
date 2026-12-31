@@ -861,6 +861,9 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     // 1.5.0: the transfer showed on the taskbar button, and the bar went away once it was done
     ck("taskbar: the upload put a progress bar up (${com.lulabs.consolu.desktop.platform.TaskbarProgress.barsShown} vs $barsBefore)",
         com.lulabs.consolu.desktop.platform.TaskbarProgress.barsShown > barsBefore)
+    if (System.getProperty("os.name").lowercase().contains("win"))
+        ck("taskbar: … and Windows was asked to draw it (${com.lulabs.consolu.desktop.platform.TaskbarProgress.barsDrawn})",
+            com.lulabs.consolu.desktop.platform.TaskbarProgress.barsDrawn > 0)
     ck("taskbar: … and took it down when done (${com.lulabs.consolu.desktop.platform.TaskbarProgress.last})",
         waitUntil(4_000) { com.lulabs.consolu.desktop.platform.TaskbarProgress.last.mode == com.lulabs.consolu.desktop.platform.TaskbarProgress.Mode.OFF })
     ck("paste files: nothing typed into the shell", !screenOf(oc).contains("paste-up"))
@@ -964,12 +967,14 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     ck("same folder: the duplicate went to /srv/app-1, then ran the host's line", waitUntil(10_000) { cwdThenStart(dup) })
     ck("same folder: the folder line stays one line", lines(dup, "cwd=/srv/app-1") == 1)
     ck("same folder: the typed cd line was taken off the screen again", !screenOf(dup).contains("cd '/srv/app-1'") && !screenOf(dup).contains("printf"))
+    ck("negative control: … and the shell's own lines above it are still there", screenOf(dup).contains("ready"))
     shot(w, File(out, "20-same-folder-duplicate.png"), 300)
     var sp: Tab? = null
     sw { sp = engine.split(b1!!.id, com.lulabs.consolu.desktop.session.SplitDir.RIGHT) }
     ck("same folder: the split pane connects", waitUntil(40_000) { live(sp) })
     ck("same folder: the split pane went to /srv/app-1 too", waitUntil(10_000) { cwdThenStart(sp) })
     ck("same folder: … with no cd line left in the narrower pane", !screenOf(sp).contains("cd '/srv/app-1'") && !screenOf(sp).contains("printf"))
+    ck("negative control: … and the split pane's lines above it are still there", screenOf(sp).contains("ready"))
     // a reopened tab: what Reopen tabs on start saves carries the folder
     val st = com.lulabs.consolu.desktop.session.TabRestore.capture(engine, true, onlyGroup = dup!!.group)
     ck("same folder: the saved tab remembers the folder (${st.tabs.firstOrNull()?.dir})", st.tabs.firstOrNull()?.dir == "/srv/app-1")
@@ -983,6 +988,7 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     ck("same folder: the reopened tab connects", reopened == 1 && waitUntil(40_000) { live(rt) })
     ck("same folder: the reopened tab went back to /srv/app-1", waitUntil(10_000) { cwdThenStart(rt) })
     ck("same folder: … and no cd line shows there either", !screenOf(rt).contains("cd '/srv/app-1'"))
+    ck("negative control: … with the reopened tab's lines above it kept", screenOf(rt).contains("ready"))
     // Settings off: Duplicate opens in the home folder (negative control); Run on connect still runs
     sw { com.lulabs.consolu.desktop.term.TerminalPrefs.get().update { it.copy(sameFolder = false) } }
     var d2: Tab? = null

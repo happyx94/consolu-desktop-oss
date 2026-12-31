@@ -30,9 +30,12 @@ jobs:
         with: { distribution: temurin, java-version: '17' }
       - uses: gradle/actions/setup-gradle@v6
       - name: OpenSSH tools used by the SFTP tests
-        run: sudo apt-get install -y --no-install-recommends openssh-sftp-server openssh-client
+        run: sudo apt-get install -y --no-install-recommends openssh-sftp-server openssh-client zsh
       - name: Unit tests (shared)
         run: ./gradlew --no-daemon :shared:test
+      - name: Shell setup lines in real bash and zsh
+        env: { CONSOLU_REQUIRE_SHELLS: '1' }
+        run: ./gradlew --no-daemon :desktop:test --tests '*ShellSetupTest*' --tests '*Osc7DecodeTest*'
       - if: always()
         uses: actions/upload-artifact@v7
         with:

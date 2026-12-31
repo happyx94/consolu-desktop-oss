@@ -70,10 +70,17 @@ class StartInTest {
         assertEquals(" cd '/srv'", StartIn.cdTyped("/srv", -1, 80))
         assertEquals(" cd '/srv'", StartIn.cdTyped("/srv", 80, 80))
         assertNull(StartIn.cdTyped("rel", 2, 80))
+        // widths terminals disagree on (combining marks, zero-width joiners, emoji): the plain line
+        assertEquals(" cd '/srv/cafe\u0301'", StartIn.cdTyped("/srv/cafe\u0301", 2, 80))
+        assertEquals(" cd '/srv/a\u200Db'", StartIn.cdTyped("/srv/a\u200Db", 2, 80))
+        assertEquals(" cd '/srv/\uD83D\uDE80'", StartIn.cdTyped("/srv/\uD83D\uDE80", 2, 80))
+        assertEquals(true, StartIn.cdTyped("/srv/中文", 2, 80)!!.contains("printf"))
         // through onTick with the prompt's place known
         val p = StartIn.pending("/srv/app-1", null, tmux = false, sameFolder = true, now = 0)!!
         val w = StartIn.onReport(p, "/home/ci", 100).next!!
         assertEquals(StartIn.Step(one + "\r", null), StartIn.onTick(w, 400, 150, col = 2, cols = 80))
+        // still printing at the cap: the cursor can move before Enter, so nothing is cleared
+        assertEquals(StartIn.Step(" cd '/srv/app-1'\r", null), StartIn.onTick(w, 100 + StartIn.PROMPT_CAP_MS, 100 + StartIn.PROMPT_CAP_MS - 5, col = 2, cols = 80))
     }
 
     @Test fun noReportMeansNoFolderChange() {

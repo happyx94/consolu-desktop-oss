@@ -36,7 +36,7 @@ object StartIn {
      */
     fun cdTyped(path: String?, col: Int, cols: Int): String? {
         val cd = cdLine(path) ?: return null
-        if (cols < 20 || col < 0 || col >= cols) return cd
+        if (cols < 20 || col < 0 || col >= cols || !surelySized(cd)) return cd
         var rows = 1
         repeat(3) { val w = col + cells(cd + hideTail(rows)); rows = ((w + cols - 1) / cols).coerceAtLeast(1) }
         val line = cd + hideTail(rows)
@@ -60,10 +60,20 @@ object StartIn {
         return n
     }
 
+    /**
+     * Whether [cells] is exact for [s]: combining marks, zero-width and format characters, and emoji (terminals
+     * disagree on their width) could make it count a row too many, and clear a line that isn't ours.
+     */
+    fun surelySized(s: String): Boolean = s.codePoints().noneMatch { cp ->
+        val t = Character.getType(cp)
+        t == Character.NON_SPACING_MARK.toInt() || t == Character.ENCLOSING_MARK.toInt() || t == Character.COMBINING_SPACING_MARK.toInt() ||
+            t == Character.FORMAT.toInt() || cp in 0x1F000..0x1FAFF || cp in 0x2600..0x27BF
+    }
+
     private fun wide(cp: Int): Boolean = cp in 0x1100..0x115F || cp in 0x2E80..0x303E || cp in 0x3041..0x33FF ||
         cp in 0x3400..0x4DBF || cp in 0x4E00..0x9FFF || cp in 0xA000..0xA4CF || cp in 0xAC00..0xD7A3 ||
         cp in 0xF900..0xFAFF || cp in 0xFE30..0xFE4F || cp in 0xFF00..0xFF60 || cp in 0xFFE0..0xFFE6 ||
-        cp in 0x1F300..0x1F64F || cp in 0x1F900..0x1F9FF || cp in 0x20000..0x3FFFD
+        cp in 0x20000..0x3FFFD
 
     /**
      * Nothing is typed before the shell is ready, or a login prompt (a second factor, "update? [Y/n]", a read in a
@@ -111,7 +121,8 @@ object StartIn {
             val quiet = lastOutput > 0 && now - lastOutput >= PROMPT_QUIET_MS
             if (!quiet && now - p.reportedAt < PROMPT_CAP_MS) return Step("", p)
             val sb = StringBuilder()
-            cdTyped(p.dir, col, cols)?.let { sb.append(it).append('\r') }
+            // at the cap the shell is still printing: where the cursor is can change before Enter, so no clearing then
+            (if (quiet) cdTyped(p.dir, col, cols) else cdLine(p.dir))?.let { sb.append(it).append('\r') }
             p.run?.let { sb.append(it).append('\r') }
             return Step(sb.toString(), null)
         }

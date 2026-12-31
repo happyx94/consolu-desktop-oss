@@ -14,6 +14,8 @@ class Osc7DecodeTest {
         assertEquals("/srv/5%", OscScanner.fileUrlPath("file://web-1/srv/5%"))              // a lone % stays
         assertEquals("/srv/5%2", OscScanner.fileUrlPath("file://web-1/srv/5%2"))
         assertEquals("/srv/%zz", OscScanner.fileUrlPath("file://web-1/srv/%zz"))            // not hex: kept, path not dropped
+        assertEquals("/srv/%１Ａ", OscScanner.fileUrlPath("file://web-1/srv/%１Ａ"))          // full-width digits aren't hex
+        assertEquals("/srv/\uD83D\uDE80 x", OscScanner.fileUrlPath("file://web-1/srv/\uD83D\uDE80%20x"))  // emoji next to an escape
     }
 
     @Test fun scannerReportsTheDecodedFolder() {

@@ -221,8 +221,8 @@ class OscScanner(private val clock: () -> Long = System::currentTimeMillis, priv
         }
 
         /**
-         * `%XX` → that byte, then UTF-8 (1.5.0: a `%XX` at the very end too, and a `%` not followed by two hex digits
-         * stays as it is instead of dropping the whole report). Internal for FollowFolderTest.
+         * `%XX` → that byte, then UTF-8 (1.5.0: a `%` not followed by two hex digits stays as it is instead of dropping
+         * the whole report, and characters outside the BMP, like emoji, survive). Internal for Osc7DecodeTest.
          */
         internal fun percentDecode(s: String): String {
             if ('%' !in s) return s
@@ -230,8 +230,8 @@ class OscScanner(private val clock: () -> Long = System::currentTimeMillis, priv
             var i = 0
             while (i < s.length) {
                 val c = s[i]
-                val hi = if (c == '%' && i + 2 <= s.length - 1) Character.digit(s[i + 1], 16) else -1
-                val lo = if (hi >= 0) Character.digit(s[i + 2], 16) else -1
+                val hi = if (c == '%' && i + 2 < s.length) hex(s[i + 1]) else -1
+                val lo = if (hi >= 0) hex(s[i + 2]) else -1
                 if (hi >= 0 && lo >= 0) { out.write(hi * 16 + lo); i += 3; continue }
                 val cp = s.codePointAt(i)
                 out.write(String(Character.toChars(cp)).toByteArray(Charsets.UTF_8))
@@ -239,6 +239,8 @@ class OscScanner(private val clock: () -> Long = System::currentTimeMillis, priv
             }
             return out.toString(Charsets.UTF_8)
         }
+
+        private fun hex(c: Char): Int = when (c) { in '0'..'9' -> c - '0'; in 'a'..'f' -> c - 'a' + 10; in 'A'..'F' -> c - 'A' + 10; else -> -1 }
 
         private fun conEmuPath(p: String): String = p.trim().removeSurrounding("\"")
 

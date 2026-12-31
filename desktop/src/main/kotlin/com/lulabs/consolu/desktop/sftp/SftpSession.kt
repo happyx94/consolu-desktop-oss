@@ -88,6 +88,8 @@ class SftpSession(
     @Volatile private var rootFs: RemoteFs? = null
     @Volatile private var lease: SessionLease? = null
     @Volatile private var closed = false
+    /** 1.5.0: the tab is gone (its rows no longer count on the taskbar). */
+    val isClosed: Boolean get() = closed
     private val transferNo = AtomicInteger()
 
     val loginUser: String get() = registry.session(sessionId)?.host?.username ?: ""

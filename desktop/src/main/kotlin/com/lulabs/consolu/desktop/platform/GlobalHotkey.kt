@@ -88,8 +88,9 @@ object GlobalHotkey {
         // lands a moment later, so the second used to take the key again for nothing
         val now = System.currentTimeMillis()
         if (!recheckDue(now, lastRecheck)) return
-        lastRecheck = now
         if (needsReapply(c, status, registeredVk, vk(), c == CTRL_ALT && altGrTypes())) {
+            // only a take blocks the next second: a check that found nothing to do never hides a later layout change
+            lastRecheck = now
             AppLog.info("show/hide key: taken again (${status.name.lowercase()}, keyboard layout may have changed)")
             apply(c, force = true, onPress = cb)
         }

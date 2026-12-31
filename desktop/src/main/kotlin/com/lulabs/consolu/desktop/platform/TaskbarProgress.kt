@@ -30,6 +30,8 @@ object TaskbarProgress {
     /** The last state sent to the taskbar (tests), and how many times a bar was put up. */
     @Volatile var last = Shown(Mode.OFF, 0); private set
     @Volatile var barsShown = 0; private set
+    /** Bars Windows was actually asked to draw (winAppCheck on Windows). */
+    @Volatile var barsDrawn = 0; private set
 
     @Synchronized fun register(s: SftpSession) { sessions.add(s) }
 
@@ -44,7 +46,8 @@ object TaskbarProgress {
 
     private fun update() {
         val list = synchronized(this) { sessions.toList() }
-        val items = list.flatMap { s -> s.transfers.toList().map { Item(it.done, it.total, it.status) } }
+        // a closed tab's rows stay queued / waiting until the session is collected; they no longer count
+        val items = list.filter { !it.isClosed }.flatMap { s -> s.transfers.toList().map { Item(it.done, it.total, it.status) } }
         val now = summarize(items)
         if (now.mode == Mode.OFF && timer.isRunning) timer.stop()
         if (now == last) return
@@ -63,6 +66,7 @@ object TaskbarProgress {
                 Mode.OFF -> tb.setWindowProgressState(w, java.awt.Taskbar.State.OFF)
                 Mode.NORMAL, Mode.PAUSED -> {
                     tb.setWindowProgressState(w, if (s.mode == Mode.PAUSED) java.awt.Taskbar.State.PAUSED else java.awt.Taskbar.State.NORMAL)
+                    barsDrawn++
                     if (tb.isSupported(java.awt.Taskbar.Feature.PROGRESS_VALUE_WINDOW)) tb.setWindowProgressValue(w, s.percent)
                 }
             }
