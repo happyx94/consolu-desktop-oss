@@ -194,6 +194,16 @@ class PromptMarksTest {
         f.close()
     }
 
+    /** 1.18.0: Chinese words are kept as two cells per character (a filler after each): they're still found. */
+    @Test fun chineseWordsAreMarkedInARealTerminal() {
+        val f = Feed(); val t = Term(60, 6, f)
+        val hl = OutputHighlighter(t.buf, { true }, null) { }
+        f.q.put("警告：連線失敗\r\n警告：磁碟快滿了\r\n一切正常\r\n"); t.settle()
+        hl.scan()
+        assertEquals(listOf("警告：連線失敗" to listOf("失敗"), "警告：磁碟快滿了" to listOf("警告")), hl.marked())
+        f.close()
+    }
+
     @Test fun aFailedCdLeavesEverything() {
         val f = Feed(); val t = Term(80, 12, f)
         f.q.put("keep-me\r\n" + osc7("/home/ci") + "\$ "); t.settle()

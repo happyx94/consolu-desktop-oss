@@ -410,8 +410,7 @@ class SessionEngine(
             existing.host = host
             existing.routeId = routeId
             // 1.18.0: one waiting out a long pause before its next try dials now too
-            val waiting = existing.info?.let { it.state == SessionState.RECONNECTING && it.nextRetryAtMs != null } == true
-            if (existing.sessionId == null || existing.state == TabState.FAILED || existing.state == TabState.DISCONNECTED || waiting) reconnect(existing.id)
+            if (dialsOnOpen(existing)) reconnect(existing.id)
             activate(existing.id)
             return
         }
@@ -419,6 +418,12 @@ class SessionEngine(
         tabList.add(tab)
         connect(tab)
         activate(tab.id)
+    }
+
+    /** Opening [t]'s host again dials it: no session yet, failed, ended, or waiting out a long pause before its next try. */
+    private fun dialsOnOpen(t: Tab): Boolean {
+        val waiting = t.info?.let { it.state == SessionState.RECONNECTING && it.nextRetryAtMs != null } == true
+        return t.sessionId == null || t.state == TabState.FAILED || t.state == TabState.DISCONNECTED || waiting
     }
 
     override fun primaryTab(hostId: String): String? = tabList.firstOrNull { it.host.id == hostId && it.originHostId == null }?.id
@@ -435,17 +440,25 @@ class SessionEngine(
     fun openAll(hosts: List<Host>) {
         for (h in hosts) {
             val asks = SignInQueue.asks(h) { ref -> try { stores.vault.contains(ref) } catch (_: Exception) { false } }
-            val busy = signIns.busy { id -> pastSignIn(id) }
-            if (asks && busy && primaryTab(h.id) == null) {
-                val tab = Tab("tab-" + tabNo.incrementAndGet(), h, null)
+            val existing = primaryTab(h.id)?.let { tabById(it) }
+            // already waiting its turn from an earlier Connect all: it keeps its place
+            if (existing != null && existing.pending && existing.waitingTurn) continue
+            // only a host that really dials now asks now: a tab that is signed in (or still connecting) doesn't
+            val dials = existing == null || dialsOnOpen(existing)
+            if (asks && dials && signIns.busy { id -> pastSignIn(id) }) {
+                val tab = existing ?: Tab("tab-" + tabNo.incrementAndGet(), h, null).also { tabList.add(it) }
+                if (existing != null) {
+                    if (existing.host.hostname != h.hostname) { existing.exactCwd = false; existing.cwdHost = null }
+                    existing.host = h
+                    existing.routeId = null
+                }
                 tab.pending = true
                 tab.waitingTurn = true
-                tabList.add(tab)
                 signIns.hold(tab.id)
                 continue
             }
             open(h)
-            if (asks) primaryTab(h.id)?.let { signIns.start(it, System.currentTimeMillis()) }
+            if (asks && dials) primaryTab(h.id)?.let { signIns.start(it, System.currentTimeMillis()) }
         }
         if (!signIns.idle()) signInClock.start()
     }
@@ -461,7 +474,8 @@ class SessionEngine(
 
     private val signInClock: javax.swing.Timer = javax.swing.Timer(250) {
         val next = signIns.next(System.currentTimeMillis(), { id -> pastSignIn(id) }, { id -> tabById(id)?.let { it.pending && it.waitingTurn } == true })
-        if (next != null) tabById(next)?.let { t -> t.pending = false; t.waitingTurn = false; connect(t) }
+        // a tab that had a session before (Connect all again after a failure) retries it; a new one dials
+        if (next != null) tabById(next)?.let { t -> t.pending = false; t.waitingTurn = false; if (t.sessionId != null) reconnect(t.id) else connect(t) }
         if (signIns.idle()) (it.source as javax.swing.Timer).stop()
     }
 
@@ -535,7 +549,7 @@ class SessionEngine(
             if (!p.pending) continue
             p.pending = false
             p.waitingTurn = false
-            connect(p)
+            if (p.sessionId != null) reconnect(p.id) else connect(p)
         }
     }
 

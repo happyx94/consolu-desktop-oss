@@ -2817,6 +2817,24 @@ private fun batch118Check(app: AppState, engine: SessionEngine, lab: Host, w: ja
         typeKeys(CI_PASSWORD + "\n")
         ck("password turns: pw-2 signs in", waitUntil(40_000) { live(t2) })
         ck("password turns: nothing else asks", sw2 { engine.prompts.pending.none { !it.isDone } })
+        // Connect all again after both dropped (the usual retry): they take turns again instead of both dialling
+        sw { engine.disconnect(t1!!.id); engine.disconnect(t2!!.id) }
+        ck("password retry: both tabs dropped", waitUntil(20_000) { sw2 { t1?.state == TabState.DISCONNECTED && t2?.state == TabState.DISCONNECTED } })
+        fun dbg() = sw2 { listOf(t1, t2).joinToString("; ") { t -> "${t?.host?.displayName} state=${t?.state} sid=${t?.sessionId} info=${t?.info?.state} pending=${t?.pending}/${t?.waitingTurn}" } + " | prompts=" + engine.prompts.pending.filter { !it.isDone }.joinToString { "${it::class.simpleName}@${it.session.id}" } + " | tabs=${engine.tabObjects.size}" }
+        UiProbe.rects.remove("group-connect:Pw")
+        sw { app.toast(""); app.nav = Nav.HOSTS }
+        val shownPw2 = waitUntil(6_000) { UiProbe.rects["group-connect:Pw"] != null }
+        if (shownPw2) { at(w, "group:CI")?.let { reveal(w, "group-connect:Pw", it) }; steadyRect("group-connect:Pw") }
+        ck("password retry: Connect all again", shownPw2 && clickUntil(w, "group-connect:Pw", 4_000) { sw2 { t1?.state == TabState.CONNECTING && t2?.state == TabState.CONNECTING } })
+        // the group lists hosts by last use now, so either may go first: one asks, the other waits on its own tab
+        ck("password retry: one host asks (${dbg()})", waitUntil(40_000) { asking(t1) || asking(t2) })
+        val (first, second) = if (asking(t1)) t1 to t2 else t2 to t1
+        ck("password retry: the other waits its turn, same tab, shown as connecting (${dbg()})", sw2 { engine.tabObjects.count { it.host.id == second?.host?.id } == 1 && second!!.pending && second.waitingTurn && second.state == TabState.CONNECTING } && !asking(second))
+        typeKeys(CI_PASSWORD + "\n")
+        ck("password retry: the first signs in", waitUntil(40_000) { live(first) })
+        ck("password retry: then the other asks (${dbg()})", waitUntil(40_000) { asking(second) })
+        typeKeys(CI_PASSWORD + "\n")
+        ck("password retry: the other signs in", waitUntil(40_000) { live(second) })
         closeAll()
     } finally {
         sw { app.setLanguage("en"); app.toast("") }

@@ -27,6 +27,13 @@ object OutputWords {
     }
     private val CJK: List<Pair<String, Level>> = listOf("錯誤" to Level.ERROR, "错误" to Level.ERROR, "失敗" to Level.ERROR,
         "失败" to Level.ERROR, "拒絕存取" to Level.ERROR, "警告" to Level.WARNING)
+    /**
+     * The terminal keeps a wide character (Chinese, Japanese, Korean) as two cells: the character, then a filler cell
+     * ([DWC]). A Chinese word in a line's text reads 錯\uE000誤\uE000, so it's matched with an optional filler after
+     * each character (and the mark covers the fillers too: both cells of each character get coloured).
+     */
+    const val DWC = '\uE000'
+    private val CJK_RE: List<Pair<Regex, Level>> = CJK.map { (w, l) -> Regex(w.map { Regex.escape(it.toString()) + DWC + "?" }.joinToString("")) to l }
     private val NONE_BEFORE = setOf("0", "no", "zero", "without")
 
     private fun wordChar(c: Char) = c.isLetterOrDigit() || c == '_' || c == '/' || c == '\\' || c == '-' || c == '.'
@@ -51,10 +58,7 @@ object OutputWords {
             if (level != null && endsWord && errOk && !noneOf(line, i, j)) hits.add(Hit(i, j, level))
             i = maxOf(j, i + 1)
         }
-        for ((w, level) in CJK) {
-            var at = line.indexOf(w)
-            while (at >= 0) { hits.add(Hit(at, at + w.length, level)); at = line.indexOf(w, at + w.length) }
-        }
+        for ((re, level) in CJK_RE) for (m in re.findAll(line)) hits.add(Hit(m.range.first, m.range.last + 1, level))
         return hits.sortedBy { it.start }
     }
 
@@ -148,7 +152,7 @@ class OutputHighlighter(
         try {
             return (-buf.historyLinesCount until buf.height).mapNotNull { r ->
                 val l = buf.getLine(r)
-                seen[l]?.takeIf { m -> m.marks.any { !it.isDisposed } }?.let { l.text.trimEnd() to it.words }
+                seen[l]?.takeIf { m -> m.marks.any { !it.isDisposed } }?.let { l.text.replace(OutputWords.DWC.toString(), "").trimEnd() to it.words }
             }
         } finally { buf.unlock() }
     }
@@ -179,7 +183,7 @@ class OutputHighlighter(
         val h = hits.firstOrNull { it.level == OutputWords.Level.ERROR } ?: hits.firstOrNull()
         if (h != null) {
             marks.add(line.addCustomHighlighting(h.start, h.end - h.start, if (h.level == OutputWords.Level.ERROR) RED else YELLOW))
-            words.add(text.substring(h.start, h.end))
+            words.add(text.substring(h.start, h.end).replace(OutputWords.DWC.toString(), ""))
         }
         seen[line] = Marked(text, marks, words)
         return if (marks.isNotEmpty() || had) DREW else LOOKED
