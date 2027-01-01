@@ -496,7 +496,7 @@ private fun TabActions(engine: SessionEngine, tab: Tab, onHint: (String?) -> Uni
         TabState.CONNECTED -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             val shown = engine.panelOwner(tab.group)?.takeIf { it === tab || it.state == TabState.CONNECTED }?.panel ?: SidePanel.NONE
             // 1.20.0: the server at a glance (load, memory, disk), details in the hint
-            rememberServerGlance(engine, tab)?.let { g -> ServerGlanceText(g, onHint) }
+            rememberServerGlance(engine, tab)?.let { g -> ServerGlanceText(g, rememberAway(tab), tab.host.displayName, onHint) }
             ChromeIcon(Icons.Outlined.Folder, tr("session.panel.files"), keyLabel(com.lulabs.consolu.desktop.term.AppShortcut.FILES), shown == SidePanel.FILES, onHint, toggle = true) { engine.activate(tab.id); engine.toggleFiles() }
             // 1.12.0: forwards at a glance: a badge on the button (how many listen, "!" when one failed), the ports in its hint
             val glance = rememberForwardGlance(engine, tab.group)
@@ -535,7 +535,8 @@ private fun rememberServerGlance(engine: SessionEngine, tab: Tab): ServerGlance.
     LaunchedEffect(sid, on, connected) {
         if (!on || sid == null || !connected) { g = null; return@LaunchedEffect }
         while (true) {
-            if (ServerGlance.gaveUp(sid)) { g = null; return@LaunchedEffect }
+            // 1.21.0: a server that kept answering out of shape is asked again once every few minutes, not never
+            if (ServerGlance.resting(sid)) { g = null; delay(minOf(ServerGlance.everyMs, ServerGlance.retryMs)); continue }
             val active = try { java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().activeWindow != null } catch (_: Throwable) { true }
             if (active) {
                 // one question at a time per session, even when tabs are switched quickly (review S2)
@@ -548,7 +549,7 @@ private fun rememberServerGlance(engine: SessionEngine, tab: Tab): ServerGlance.
                     val (got, timedOut) = read.await()
                     g = ServerGlance.record(sid, got, timedOut)
                 } else g = ServerGlance.lastOf(sid)
-                if (ServerGlance.gaveUp(sid)) { g = null; return@LaunchedEffect }
+                if (ServerGlance.gaveUp(sid)) g = null
             }
             delay(ServerGlance.everyMs)
         }
@@ -556,21 +557,45 @@ private fun rememberServerGlance(engine: SessionEngine, tab: Tab): ServerGlance.
     return if (on && connected) g else null
 }
 
+/**
+ * 1.21.0 (review S4 of 1.20.0): the other machine [tab]'s shell is on right now (a nested ssh), or null when it's the
+ * tab's own. [NestedShell] is plain state, so it's read again every second while the glance shows (a cheap, local read).
+ */
 @Composable
-private fun ServerGlanceText(g: ServerGlance.Glance, onHint: (String?) -> Unit) {
+private fun rememberAway(tab: Tab): String? {
+    val term = tab.terminal
+    var away by remember(term) { mutableStateOf(term?.nested?.away()) }
+    LaunchedEffect(term) {
+        while (term != null) { away = term.nested.away(); delay(1_000) }
+    }
+    return away
+}
+
+/**
+ * [away] set = the shell is inside another ssh: the figures are still [host]'s (the tab's own server), so the text
+ * names it, stays muted even when busy, and the hint says whose figures they are. Hiding it would also hide a full
+ * disk on the tab's own server, which is still worth knowing.
+ */
+@Composable
+private fun ServerGlanceText(g: ServerGlance.Glance, away: String?, host: String, onHint: (String?) -> Unit) {
     val t = LocalTokens.current
     val hover = remember { MutableInteractionSource() }
     val hovered by hover.collectIsHoveredAsState()
-    val text = ServerGlance.text(g)
-    val hint = ServerGlance.hint(g)
+    val nested = away != null
+    val text = ServerGlance.text(g, if (nested) host else null)
+    val hint = ServerGlance.hint(g, host, away)
+    val amber = g.busy && !nested
     // only its own hint: leaving clears it once, a new figure while hovered updates it, another hint isn't touched (review S3)
     var showing by remember { mutableStateOf(false) }
     LaunchedEffect(hovered, hint) {
         if (hovered) { onHint(hint); showing = true } else if (showing) { onHint(null); showing = false }
     }
+    // the glance can go away under the pointer (give-up, reconnect, tab switch): don't leave its hint behind
+    val hintTo = androidx.compose.runtime.rememberUpdatedState(onHint)
+    DisposableEffect(Unit) { onDispose { if (showing) hintTo.value(null) } }
     com.lulabs.consolu.desktop.ui.common.ProbeShown("server-glance")
-    if (UiProbe.enabled) androidx.compose.runtime.SideEffect { UiProbe.texts["server-glance"] = text; UiProbe.texts["server-glance-hint"] = hint; UiProbe.texts["server-glance-busy"] = g.busy.toString() }
-    Text(text, color = if (g.busy) SessionColors.connecting else t.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+    if (UiProbe.enabled) androidx.compose.runtime.SideEffect { UiProbe.texts["server-glance"] = text; UiProbe.texts["server-glance-hint"] = hint; UiProbe.texts["server-glance-busy"] = amber.toString() }
+    Text(text, color = if (amber) SessionColors.connecting else t.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
         modifier = Modifier.widthIn(max = 240.dp).padding(horizontal = 6.dp).probe("server-glance").hoverable(hover)
             .semantics { contentDescription = hint })
 }

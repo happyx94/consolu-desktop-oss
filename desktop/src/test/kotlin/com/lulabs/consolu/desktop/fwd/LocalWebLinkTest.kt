@@ -65,4 +65,18 @@ class LocalWebLinkTest {
         assertNull(LocalWebLink.pickBind(5173, emptySet()) { false })
         assertNull(LocalWebLink.pickBind(65535, setOf(65535)) { true })
     }
+
+    /** 1.21.0 (review N6): port 0 isn't a port to forward (it used to become 80). */
+    @Test fun portZeroIsNoAddress() {
+        assertNull(LocalWebLink.serverPort("http://localhost:0/"))
+        assertNull(LocalWebLink.serverPort("https://127.0.0.1:0/x"))
+        assertEquals(80, LocalWebLink.serverPort("http://localhost/"))
+    }
+
+    /** 1.21.0: a link with | { } [ ] reaches the forward in its web form; the rest is kept as given. */
+    @Test fun anEncodedLinkOpensThroughTheForward() {
+        val u = com.lulabs.consolu.desktop.term.TermLinks.webForm("http://localhost:5173/api/{id}?filter[status]=open&q=a|b")
+        assertEquals(5173, LocalWebLink.serverPort(u))
+        assertEquals("http://127.0.0.1:5173/api/%7Bid%7D?filter%5Bstatus%5D=open&q=a%7Cb", LocalWebLink.onThisPc(u, 5173))
+    }
 }

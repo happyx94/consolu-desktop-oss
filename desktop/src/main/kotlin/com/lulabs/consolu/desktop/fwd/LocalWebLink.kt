@@ -60,6 +60,8 @@ object LocalWebLink {
         val scheme = u.scheme
         if (scheme != "http" && scheme != "https") return null
         if (!isServerItself(u.host)) return null
+        // 1.21.0 (review N6): port 0 is no port (a server printing :0 hasn't been given one yet); not port 80
+        if (u.port == 0) return null
         val p = if (u.port > 0) u.port else if (scheme == "https") 443 else 80
         return p.takeIf { it in 1..65535 }
     }

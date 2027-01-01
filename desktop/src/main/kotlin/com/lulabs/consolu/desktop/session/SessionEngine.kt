@@ -300,9 +300,10 @@ class SessionEngine(
                 t.sessionId = null
                 t.info = t.info?.copy(state = SessionState.DISCONNECTED)
                 prompts.forget(sid) // 1.19.0: a session that ended on its own leaves nothing behind in the prompt book
+                ServerGlance.forget(sid)
                 dropFiles(t, carry = true)
             } else {
-                if (i.state == SessionState.RECONNECTING) t.dropped = true
+                if (i.state == SessionState.RECONNECTING) { t.dropped = true; ServerGlance.reconnecting(sid) }
                 t.info = i
                 // 1.14.0: files opened in apps from the tab's last session: watched (and unsent saves sent) once it's back
                 if (i.state == SessionState.CONNECTED && (t.openCarry.isNotEmpty() ||
@@ -885,7 +886,7 @@ class SessionEngine(
             heir?.let { h -> tabById(h)?.let { if (tab.panel != SidePanel.NONE && it.panel == SidePanel.NONE) it.panel = tab.panel } }
         }
         if (lastPane[group] == id) { if (heir != null) lastPane[group] = heir!! else lastPane.remove(group) }
-        tab.sessionId?.let { prompts.cancelFor(it); registry.close(it) }
+        tab.sessionId?.let { prompts.cancelFor(it); ServerGlance.forget(it); registry.close(it) }
         tab.sessionId = null
         editors.closeFor(tab)
         dropFiles(tab)

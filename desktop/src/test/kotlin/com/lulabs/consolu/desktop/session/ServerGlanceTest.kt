@@ -89,4 +89,80 @@ Filesystem     1024-blocks     Used Available Capacity Mounted on
         assertFalse(ServerGlance.gaveUp("s2"))
         ServerGlance.clear()
     }
+
+    /** 1.21.0 (review N1): no nproc (BusyBox, CentOS 6) and no MemAvailable (kernels before 3.14). */
+    @Test fun olderBoxesStillShowCoresAndMemory() {
+        val g = ServerGlance.parse("@L\n3.10 2.00 1.00 1/50 99\n@M\nMemTotal: 1000 kB\nMemFree: 100 kB\nBuffers: 50 kB\nCached: 250 kB\n" +
+            "@C\nsh: nproc: not found\n@P\n2\n@D\n")!!
+        assertEquals(2, g.cpus)
+        assertEquals(60, g.memPct)          // 1000 - (100 + 50 + 250) used
+        assertTrue(g.loadHigh)               // 3.1 on 2 cores
+        // nproc wins when both answer (it honours the cpuset)
+        assertEquals(4, ServerGlance.parse(linux.replace("@D", "@P\n16\n@D"))!!.cpus)
+        // MemAvailable wins when it's there; SwapCached isn't Cached
+        assertEquals(41, ServerGlance.parse(linux.replace("MemAvailable:", "SwapCached: 9 kB\nCached: 7000000 kB\nMemAvailable:"))!!.memPct)
+    }
+
+    /** 1.21.0 (review N3): df read from the right, so a device name with a space still reads; only "/" counts. */
+    @Test fun dfIsReadFromTheRight() {
+        val g = ServerGlance.parse("@L\n0.1 0 0 1/1 1\n@D\nFilesystem 1024-blocks Used Available Capacity Mounted on\nmy fuse disk 100 40 60 40% /\n")!!
+        assertEquals(40, g.diskPct)
+        assertEquals(60L, g.diskFreeKb)
+        assertNull(ServerGlance.parse("@L\n0.1 0 0 1/1 1\n@D\n/dev/sdb1 100 95 5 95% /data\n")!!.diskPct)
+    }
+
+    /** 1.21.0 (review N4): the hint says why it's amber, in both languages. */
+    @Test fun theHintSaysWhyItIsAmber() {
+        val prev = I18n.lang
+        try {
+            I18n.lang = I18n.Lang.EN
+            val g = ServerGlance.Glance(load = 9.0, cpus = 4, memTotalKb = 100, memUsedKb = 95, diskPct = 97, diskFreeKb = 1024 * 1024)
+            assertEquals(listOf("Disk almost full", "Memory almost full", "Load above core count"), ServerGlance.reasons(g))
+            assertTrue(ServerGlance.hint(g).startsWith("Disk almost full · Memory almost full · Load above core count · Server now: load 9.00 on 4 cores"))
+            assertEquals(listOf("Disk almost full"), ServerGlance.reasons(ServerGlance.Glance(diskPct = 90)))
+            assertTrue(ServerGlance.reasons(ServerGlance.parse(linux)!!).isEmpty())
+            assertTrue(ServerGlance.hint(ServerGlance.parse(linux)!!).startsWith("Server now:"))
+            I18n.lang = I18n.Lang.ZH_TW
+            assertTrue(ServerGlance.hint(g).startsWith("磁碟快滿了 · 記憶體快用完了 · 負載超過核心數 · 伺服器目前："))
+        } finally { I18n.lang = prev }
+    }
+
+    /** 1.21.0 (review S4): inside a nested ssh the figures are named after the tab's own server. */
+    @Test fun insideANestedSshTheTabsServerIsNamed() {
+        val prev = I18n.lang
+        try {
+            I18n.lang = I18n.Lang.EN
+            val g = ServerGlance.parse(linux)!!
+            assertEquals("web1: load 0.42 · mem 41% · disk 61%", ServerGlance.text(g, "web1"))
+            assertTrue(ServerGlance.hint(g, "web1", "db2").startsWith("Figures for web1 (this tab's server), not db2 where the shell is now · Server now:"))
+            assertTrue("no lead when home", ServerGlance.hint(g, "web1", null).startsWith("Server now:"))
+            I18n.lang = I18n.Lang.ZH_TW
+            assertEquals("web1：負載 0.42 · 記憶體 41% · 磁碟 61%", ServerGlance.text(g, "web1"))
+            assertTrue(ServerGlance.hint(g, "web1", "db2").startsWith("這是 web1（這個分頁的伺服器）的數字，不是 shell 目前所在的 db2"))
+        } finally { I18n.lang = prev }
+    }
+
+    /** 1.21.0: after giving up, one try every few minutes; a reconnect starts counting again. */
+    @Test fun aServerThatGaveUpIsAskedAgainNowAndThen() {
+        ServerGlance.clear()
+        val every = ServerGlance.retryMs
+        try {
+            ServerGlance.retryMs = 1_000
+            repeat(3) { ServerGlance.record("r1", null, now = 10_000) }
+            assertTrue(ServerGlance.gaveUp("r1"))
+            assertTrue(ServerGlance.resting("r1", now = 10_500))
+            assertFalse("the slow retry is due", ServerGlance.resting("r1", now = 11_000))
+            ServerGlance.record("r1", null, now = 11_000)                 // still out of shape: rest again
+            assertTrue(ServerGlance.resting("r1", now = 11_900))
+            assertNull(ServerGlance.lastOf("r1"))
+            val g = ServerGlance.parse(linux)
+            assertEquals(g, ServerGlance.record("r1", g, now = 12_000))    // fixed: shows again
+            assertFalse(ServerGlance.gaveUp("r1"))
+            repeat(3) { ServerGlance.record("r2", null, now = 1) }
+            ServerGlance.reconnecting("r2")
+            assertFalse(ServerGlance.resting("r2", now = 2))
+            ServerGlance.forget("r1")
+            assertNull(ServerGlance.lastOf("r1"))
+        } finally { ServerGlance.retryMs = every; ServerGlance.clear() }
+    }
 }

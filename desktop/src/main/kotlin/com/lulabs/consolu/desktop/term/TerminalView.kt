@@ -347,13 +347,13 @@ object TermLinks {
     /** Test hook: when set, every link the terminal opens goes here instead of the browser (harness / tests). */
     @Volatile var testOpener: ((String) -> Unit)? = null
 
-    /** [url] without trailing . , ; : ! ? ' " and without closing ) ] } that have no opening partner inside it (pure). */
+    /** [url] without trailing . , ; : ! ? ' " | ^ and without closing ) ] } that have no opening partner inside it (pure). */
     fun trimEnd(url: String): String {
         var u = url
         while (u.isNotEmpty()) {
             val c = u.last()
             val drop = when (c) {
-                '.', ',', ';', ':', '!', '?', '\'', '"', '*' -> true
+                '.', ',', ';', ':', '!', '?', '\'', '"', '*', '|', '^' -> true
                 ')' -> u.count { it == ')' } > u.count { it == '(' }
                 ']' -> u.count { it == ']' } > u.count { it == '[' }
                 '}' -> u.count { it == '}' } > u.count { it == '{' }
@@ -372,7 +372,7 @@ object TermLinks {
      */
     fun isSafe(url: String): Boolean {
         if (url.length > 2048 || url.any { it.isISOControl() || it.isWhitespace() }) return false
-        val u = try { java.net.URI(url) } catch (_: Exception) { return false }
+        val u = try { java.net.URI(webForm(url)) } catch (_: Exception) { return false }
         val scheme = u.scheme?.lowercase() ?: return false
         return (scheme == "http" || scheme == "https") && !u.host.isNullOrEmpty() && u.isAbsolute && !u.isOpaque
     }
@@ -384,16 +384,56 @@ object TermLinks {
 
     /** Opens [url] with [opener] on a background thread (Desktop.browse can block for seconds), only when [isSafe]. */
     fun open(url: String, opener: (String) -> Unit): Boolean {
-        if (!isSafe(url)) return false
-        Thread({ try { opener(url) } catch (_: Throwable) { } }, "open-link").apply { isDaemon = true }.start()
+        val w = webForm(url)
+        if (!isSafe(w)) return false
+        Thread({ try { opener(w) } catch (_: Throwable) { } }, "open-link").apply { isDaemon = true }.start()
         return true
     }
-    /** Ranges + URLs in [line]. */
+    /** Ranges + URLs in [line] (each URL in its [webForm]; the range is the text as printed). */
     fun find(line: String): List<Pair<IntRange, String>> = re.findAll(line).mapNotNull { m ->
-        val u = trimEnd(m.value)
+        val u = trimEnd(cutPipe(m.value))
         // "https://" alone (or with only punctuation after it) is no link
-        if (u.length <= u.indexOf("://") + 3) null else (m.range.first until m.range.first + u.length) to u
+        if (u.length <= u.indexOf("://") + 3) null else (m.range.first until m.range.first + u.length) to webForm(u)
     }.toList()
+
+    /**
+     * 1.21.0: a `|` after the host but before any `?` or `#` is a shell pipe (`curl https://x.example/v1|jq .`), so the
+     * link ends there. A `|` in the query or fragment (`?q=a|b`) stays, and one in the host is left for [isSafe] to
+     * refuse (pure).
+     */
+    fun cutPipe(url: String): String {
+        val start = url.indexOf("://").takeIf { it > 0 }?.plus(3) ?: return url
+        val hostEnd = (start until url.length).firstOrNull { url[it] == '/' || url[it] == '?' || url[it] == '#' } ?: return url
+        val q = (hostEnd until url.length).firstOrNull { url[it] == '?' || url[it] == '#' } ?: url.length
+        val p = (hostEnd until q).firstOrNull { url[it] == '|' } ?: return url
+        return url.substring(0, p)
+    }
+
+    /**
+     * 1.21.0: [url] percent-encoded after the host so java.net.URI / Desktop.browse take it: `|` `{` `}` `^` `[` `]`,
+     * and a `%` that doesn't start an escape. Browsers send most of these raw, and servers decode both the same, so
+     * `?filter[status]=open`, `?q=a|b` or `/{id}` links open with Ctrl+click too. The scheme and the host are never
+     * changed (a `|` or `\` there still makes it no link), nor is anything else (a backslash stays and is refused: a
+     * browser would read it as `/`). Pure; an already encoded URL comes back the same.
+     */
+    fun webForm(url: String): String {
+        val start = url.indexOf("://").takeIf { it > 0 }?.plus(3) ?: return url
+        // the host ends at the first / ? # after it (a bracketed IPv6 host has none of those inside)
+        val hostEnd = (start until url.length).firstOrNull { url[it] == '/' || url[it] == '?' || url[it] == '#' } ?: return url
+        var b: StringBuilder? = null
+        for (i in hostEnd until url.length) {
+            val c = url[i]
+            val enc = when (c) {
+                '|' -> "%7C"; '{' -> "%7B"; '}' -> "%7D"; '^' -> "%5E"; '[' -> "%5B"; ']' -> "%5D"
+                '%' -> if (i + 2 < url.length && url[i + 1].isHex() && url[i + 2].isHex()) null else "%25"
+                else -> null
+            }
+            if (enc != null && b == null) b = StringBuilder(url.length + 8).append(url, 0, i)
+            if (b != null) { if (enc != null) b.append(enc) else b.append(c) }
+        }
+        return b?.toString() ?: url
+    }
+    private fun Char.isHex() = this in '0'..'9' || this in 'a'..'f' || this in 'A'..'F'
 
     /** A link click opens only with Ctrl held, or from a menu (no input event / a menu action event). */
     fun shouldFollow(ev: java.awt.AWTEvent?): Boolean = when (ev) {

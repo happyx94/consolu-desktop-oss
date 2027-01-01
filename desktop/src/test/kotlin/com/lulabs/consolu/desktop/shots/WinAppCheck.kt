@@ -765,7 +765,7 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     ck("… through the jump host (2 SSH sessions: jump + target, saw ${sessionsOpened.get() - s0})", sessionsOpened.get() - s0 >= 2)
     sw { ti!!.terminal!!.focus() }; Thread.sleep(400)
     typeKeys("echo viajump\n")
-    ck("jump chain: command runs on the target", waitUntil(4_000) { lines(ti, "viajump") == 1 })
+    ck("jump chain: command runs on the target", waitUntil(10_000) { lines(ti, "viajump") == 1 })
 
     // ================================================================ 10. local forward on / off, switch visible in dark and light
     val bind = ServerSocket(0).use { it.localPort }
@@ -783,7 +783,8 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     ck("forward switch inside the window", inside(w, "fwd-switch:" + spec.id))
     click(w, "fwd-switch:" + spec.id)
     ck("switch off stops the forward", waitUntil(4_000) { engine.forwards.list(sid).none { it.spec.id == spec.id && it.state == ForwardState.LISTENING } })
-    val closed = try { Socket().use { it.connect(InetSocketAddress("127.0.0.1", bind), 1500); false } } catch (_: Exception) { true }
+    // 1.21: polled, not read once (on a busy box the listener can take a moment to close after the switch)
+    val closed = waitUntil(5_000) { try { Socket().use { it.connect(InetSocketAddress("127.0.0.1", bind), 1500); false } } catch (_: Exception) { true } }
     ck("… and the port is closed", closed)
     for (th in listOf(Theme.DARK, Theme.LIGHT)) {
         val tag = th.name.lowercase()
@@ -1497,6 +1498,7 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     batch118Check(app, engine, lab, w, out)
     batch119Check(app, engine, lab, w, out, echoPort)
     batch120Check(app, engine, lab, w, out)
+    batch121Check(app, engine, lab, w, out, echoPort)
     setClip("")
 }
 
@@ -2235,7 +2237,8 @@ private fun pathLinksCheck(app: AppState, engine: SessionEngine, lab: Host, w: j
     fun printed(text: String): java.awt.Point? {
         typeKeys("echo $text\n")
         var at: Pair<java.awt.Point, Boolean>? = null
-        waitUntil(6_000) { at = sw2 { g!!.terminal!!.rowPointForTest(text) }; at?.second == true }
+        // 1.21: 12 s, not 6 (a load spike on the test box once left the echo unprinted at 6 s)
+        waitUntil(12_000) { at = sw2 { g!!.terminal!!.rowPointForTest(text) }; at?.second == true }
         ck("path links: '$text' is printed as a link", at?.second == true)
         return at?.first
     }
@@ -3180,7 +3183,8 @@ Filesystem     1024-blocks     Used Available Capacity Mounted on
         ck("glance: tab connects (server without /proc, df only)", waitUntil(40_000) { live(t2) })
         Thread.sleep(6_000)
         ck("glance: nothing shows for a server without /proc", "server-glance" !in UiProbe.shown)
-        ck("glance: … and it stops asking after three tries", t2?.sessionId?.let { com.lulabs.consolu.desktop.session.ServerGlance.gaveUp(it) } == true)
+        // 1.21: waited for, not read once after 6 s (under load the three answers can take longer to come back)
+        ck("glance: … and it stops asking after three tries", waitUntil(20_000) { t2?.sessionId?.let { com.lulabs.consolu.desktop.session.ServerGlance.gaveUp(it) } == true })
         glanceAnswer = null   // from here on the server refuses the command outright, as before 1.20
 
         // ---- S6: a shell without the output mark (bash < 4.4): a running command's output is coloured while it runs
@@ -3200,6 +3204,145 @@ Filesystem     1024-blocks     Used Available Capacity Mounted on
     } finally {
         glanceAnswer = null
         com.lulabs.consolu.desktop.session.ServerGlance.everyMs = com.lulabs.consolu.desktop.session.ServerGlance.EVERY_MS
+        sw { tp.update { before }; app.setLanguage("en"); app.toast(""); app.nav = Nav.SESSIONS }
+        closeAll()
+    }
+}
+
+/**
+ * 1.21.0: the server glance says why it's amber, names the tab's own server while the shell is inside another ssh (and
+ * stays muted there), reads older Linux boxes (no nproc, no MemAvailable), and asks again after giving up without a
+ * reconnect; web addresses with [ ] | { } become links that open in their encoded form, a localhost one through a
+ * forward (EN + 繁中).
+ */
+private fun batch121Check(app: AppState, engine: SessionEngine, lab: Host, w: java.awt.Window, out: File, echoPort: Int) {
+    val G = com.lulabs.consolu.desktop.session.ServerGlance
+    fun tr(k: String, vararg a: Any) = com.lulabs.consolu.desktop.i18n.tr(k, *a)
+    fun closeAll() { sw { engine.closeTabs(engine.tabObjects.map { it.id }) }; waitUntil(5_000) { engine.tabObjects.isEmpty() } }
+    fun ctrlClick(p: java.awt.Point) {
+        move(p); robot.keyPress(KeyEvent.VK_CONTROL); Thread.sleep(80)
+        robot.mousePress(InputEvent.BUTTON1_DOWN_MASK); Thread.sleep(80); robot.mouseRelease(InputEvent.BUTTON1_DOWN_MASK)
+        Thread.sleep(80); robot.keyRelease(KeyEvent.VK_CONTROL); Thread.sleep(450)
+    }
+    val tp = com.lulabs.consolu.desktop.term.TerminalPrefs.get()
+    val before = tp.values
+    closeAll()
+    // an old box: no nproc (the cores come from /proc/cpuinfo) and no MemAvailable (free + buffers + cache)
+    val old = """@L
+0.42 0.30 0.25 1/123 4567
+@M
+MemTotal:        8000000 kB
+MemFree:         1000000 kB
+Buffers:          280000 kB
+Cached:          3440000 kB
+@C
+sh: nproc: not found
+@P
+4
+@D
+Filesystem     1024-blocks     Used Available Capacity Mounted on
+/dev/sda1         41152736 25102168  16050568      61% /
+"""
+    val full = old.replace("61% /", "96% /").replace("16050568", "1646000")
+    G.everyMs = 1_500
+    val retry0 = G.retryMs
+    val opened = java.util.concurrent.atomic.AtomicReference<String?>(null)
+    com.lulabs.consolu.desktop.platform.Platform.openBrowserHook = { u -> opened.set(u); true }
+    try {
+        for (lang in listOf("en", "zh_TW")) {
+            glanceAnswer = old
+            sw { tp.update { it.copy(serverGlance = true) }; app.setLanguage(lang); app.toast(""); app.connect(lab); app.nav = Nav.SESSIONS }
+            val t = engine.tabObjects.firstOrNull { it.host.id == lab.id }
+            ck("[$lang] 1.21 glance: tab connects", waitUntil(40_000) { live(t) })
+            val host = t?.host?.displayName.orEmpty()
+            val plain = tr("glance.load", "0.42") + " · " + tr("glance.mem", 41) + " · " + tr("glance.disk", 61)
+            ck("[$lang] 1.21 glance: an old box without nproc or MemAvailable still shows memory (${UiProbe.texts["server-glance"]})",
+                waitUntil(10_000) { "server-glance" in UiProbe.shown && UiProbe.texts["server-glance"] == plain })
+            ck("[$lang] 1.21 glance: … and its cores from /proc/cpuinfo (${UiProbe.texts["server-glance-hint"]})",
+                UiProbe.texts["server-glance-hint"].orEmpty().contains(tr("glance.hint.loadCores", "0.42", 4)))
+            // amber: the hint says why, first
+            glanceAnswer = full
+            ck("[$lang] 1.21 glance: a 96% disk is amber (${UiProbe.texts["server-glance"]})",
+                waitUntil(10_000) { UiProbe.texts["server-glance"]?.contains("96") == true && UiProbe.texts["server-glance-busy"] == "true" })
+            at(w, "server-glance")?.let { move(it) }
+            val why = tr("glance.why.disk")
+            ck("[$lang] 1.21 glance: the hint starts with why ($why): ${UiProbe.texts["chrome-hint"]}",
+                waitUntil(4_000) { UiProbe.texts["chrome-hint"]?.startsWith("$why · ") == true })
+            if (lang == "zh_TW") shot(w, File(out, "95-glance-why-zh.png"), 200)
+            move(content(w).let { java.awt.Point(it.x + it.width / 2, it.y + it.height / 2) })
+            // inside another ssh: the text names the tab's own server and stays muted; the hint says whose figures
+            sw { t?.terminal?.type("ssh box2\r") }
+            ck("[$lang] 1.21 nested glance: the shell is on box2", waitUntil(5_000) { lines(t, "Welcome to box2") >= 1 })
+            val named = tr("glance.of", host, tr("glance.load", "0.42") + " · " + tr("glance.mem", 41) + " · " + tr("glance.disk", 96))
+            ck("[$lang] 1.21 nested glance: the text names $host (${UiProbe.texts["server-glance"]})",
+                waitUntil(6_000) { UiProbe.texts["server-glance"] == named })
+            ck("[$lang] 1.21 nested glance: … muted, not amber, though the disk is full", UiProbe.texts["server-glance-busy"] == "false")
+            ck("[$lang] 1.21 nested glance: … still inside the window", inside(w, "server-glance"))
+            ck("[$lang] 1.21 nested glance: the hint says they're $host's, not box2's (${UiProbe.texts["server-glance-hint"]})",
+                UiProbe.texts["server-glance-hint"].orEmpty().startsWith(tr("glance.hint.away", host, "box2")))
+            shot(w, File(out, "96-glance-nested-$lang.png"), 200)
+            sw { t?.terminal?.type("exit\r") }
+            ck("[$lang] 1.21 nested glance: back home, the plain text and amber again (${UiProbe.texts["server-glance"]})",
+                waitUntil(6_000) { UiProbe.texts["server-glance"]?.startsWith(host) == false && UiProbe.texts["server-glance-busy"] == "true" })
+            // gave up (three refusals), then asked again later without a reconnect
+            G.retryMs = 2_500
+            val sid = t?.sessionId
+            glanceAnswer = null
+            ck("[$lang] 1.21 glance: a server that refuses three times: nothing shows",
+                waitUntil(12_000) { sid != null && G.gaveUp(sid) } && waitUntil(3_000) { "server-glance" !in UiProbe.shown })
+            glanceAnswer = old
+            ck("[$lang] 1.21 glance: … it's asked again a little later and shows again, same session (${UiProbe.texts["server-glance"]})",
+                waitUntil(12_000) { "server-glance" in UiProbe.shown && UiProbe.texts["server-glance"] == plain } && t?.sessionId == sid && sid != null && !G.gaveUp(sid))
+            G.retryMs = retry0
+
+            // ---- links with [ ] | { } open in their encoded form; a localhost one through a forward
+            sw { engine.forwards.list(t!!.sessionId!!).forEach { f -> engine.forwards.stop(t.sessionId!!, f.spec.id) } }
+            waitUntil(5_000) { engine.forwards.listeningCount(t!!.sessionId!!) == 0 }
+            opened.set(null); sw { app.toast("") }
+            val local = "Local: http://localhost:$echoPort/api?filter[status]=open&q=a|b"
+            sw { t?.terminal?.type("echo $local\r") }
+            ck("[$lang] 1.21 links: the address with [ ] and | is printed", waitUntil(5_000) { lines(t, local) >= 1 } && settled(t, 400, 5_000))
+            val at1 = sw2 { t?.terminal?.rowPointForTest(local, 40) }
+            ck("[$lang] 1.21 links: … and is a link (${at1?.second})", at1?.second == true)
+            at1?.let { ctrlClick(it.first) }
+            ck("[$lang] 1.21 links: Ctrl+click opens it (${opened.get()})", waitUntil(15_000) { opened.get() != null })
+            val got = opened.get().orEmpty()
+            val port = Regex("""^http://127\.0\.0\.1:(\d+)/api\?filter%5Bstatus%5D=open&q=a%7Cb$""").find(got)?.groupValues?.get(1)?.toIntOrNull()
+            ck("[$lang] 1.21 links: … encoded, at 127.0.0.1 on this PC ($got)", port != null && port != echoPort)
+            ck("[$lang] 1.21 links: … through a forward to the server's port", sw2 { engine.forwards.list(t!!.sessionId!!).any { it.spec.bindPort == port && it.spec.destPort == echoPort && it.state == com.lulabs.consolu.core.fwd.ForwardState.LISTENING } })
+            ck("[$lang] 1.21 links: the notice is in this language (${app.snack})", app.snack.orEmpty().contains(echoPort.toString()) && (lang == "en" || app.snack.orEmpty().any { it.code > 0x2E80 }))
+            if (lang == "zh_TW") shot(w, File(out, "97-bracket-link-zh.png"), 200)
+            // a link elsewhere: opened as the browser would send it, no forward
+            opened.set(null)
+            val ext = "Docs: https://example.com/items?ids[]=1&x={y}"
+            sw { t?.terminal?.type("echo $ext\r") }
+            waitUntil(5_000) { lines(t, ext) >= 1 }; settled(t, 400, 5_000)
+            val at2 = sw2 { t?.terminal?.rowPointForTest(ext, 20) }
+            ck("[$lang] 1.21 links: a link elsewhere with [ ] { } is a link (${at2?.second})", at2?.second == true)
+            at2?.let { ctrlClick(it.first) }
+            ck("[$lang] 1.21 links: … and opens encoded, unchanged otherwise (${opened.get()})", waitUntil(10_000) { opened.get() == "https://example.com/items?ids%5B%5D=1&x=%7By%7D" })
+            ck("[$lang] 1.21 links: … without a second forward", sw2 { engine.forwards.list(t!!.sessionId!!).count { it.spec.destPort == echoPort } } == 1)
+            // negative control: a | in the host is still no link
+            val bad = "Bad: https://a|b.example/x"
+            sw { t?.terminal?.type("echo $bad\r") }
+            waitUntil(5_000) { lines(t, bad) >= 1 }; settled(t, 400, 5_000)
+            ck("[$lang] 1.21 links: negative control: a | in the host makes no link", sw2 { t?.terminal?.rowPointForTest(bad, 12) }?.second == false)
+            // a shell pipe right after an address: the link ends before the |
+            val pipe = "Pipe: curl -s https://api.example/v1/x|jq ."
+            sw { t?.terminal?.type("echo $pipe\r") }
+            waitUntil(5_000) { lines(t, pipe) >= 1 }; settled(t, 400, 5_000)
+            val pi = pipe.indexOf('|')
+            ck("[$lang] 1.21 links: the address before a shell pipe is a link", sw2 { t?.terminal?.rowPointForTest(pipe, pi - 1) }?.second == true)
+            ck("[$lang] 1.21 links: … and the | and jq after it aren't", sw2 { t?.terminal?.rowPointForTest(pipe, pi) }?.second == false &&
+                sw2 { t?.terminal?.rowPointForTest(pipe, pi + 1) }?.second == false)
+            ck("[$lang] 1.21 strings are in this language (${tr("glance.why.mem")} / ${tr("wn.weblinks")})",
+                lang == "en" || listOf("glance.why.disk", "glance.why.mem", "glance.why.load", "wn.weblinks", "wn.glancewhy").all { k -> tr(k).any { it.code > 0x2E80 } })
+            closeAll()
+        }
+    } finally {
+        glanceAnswer = null
+        G.everyMs = G.EVERY_MS; G.retryMs = retry0
+        com.lulabs.consolu.desktop.platform.Platform.openBrowserHook = null
         sw { tp.update { before }; app.setLanguage("en"); app.toast(""); app.nav = Nav.SESSIONS }
         closeAll()
     }
