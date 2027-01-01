@@ -45,16 +45,36 @@ object OpenInApp {
     /** Files up to this size get a content check every tick (about a millisecond for 2 MB); bigger ones go by size + time. */
     const val HASH_CAP = 2L * 1024 * 1024
 
-    /** CRC-32 of [f]'s content, or null when it can't be read. */
+    /**
+     * CRC-32 of [f]'s content, or null when it can't be read. (1.16.0 review: read through NIO, which on Windows opens
+     * with delete sharing, so an editor that saves by replacing or renaming the file never gets "access denied" from us.)
+     */
     fun crc32(f: File): Long? = try {
         val c = java.util.zip.CRC32()
-        f.inputStream().use { inp -> val buf = ByteArray(64 * 1024); while (true) { val n = inp.read(buf); if (n < 0) break; c.update(buf, 0, n) } }
+        java.nio.file.Files.newInputStream(f.toPath()).use { inp -> val buf = ByteArray(64 * 1024); while (true) { val n = inp.read(buf); if (n < 0) break; c.update(buf, 0, n) } }
         c.value
     } catch (_: Exception) { null }
 
     /** SHA-256 of [f]'s content (hex), or null when it's bigger than [VERIFY_CAP] or can't be read. */
     fun sha256(f: File): String? = try {
-        if (f.length() > VERIFY_CAP) null else f.inputStream().use { sha256(it, VERIFY_CAP) }
+        if (f.length() > VERIFY_CAP) null else java.nio.file.Files.newInputStream(f.toPath()).use { sha256(it, VERIFY_CAP) }
+    } catch (_: Exception) { null }
+
+    /** 1.16.0: what one save or upload held: its size and SHA-256 (hex). */
+    data class Sent(val size: Long, val sha: String)
+
+    /** [f]'s size and SHA-256, read in one pass; null when it's bigger than [VERIFY_CAP] or can't be read. */
+    fun sent(f: File): Sent? = try {
+        if (f.length() > VERIFY_CAP) null else java.nio.file.Files.newInputStream(f.toPath()).use { inp ->
+            val md = java.security.MessageDigest.getInstance("SHA-256")
+            val buf = ByteArray(64 * 1024); var total = 0L
+            while (true) {
+                val n = inp.read(buf); if (n < 0) break
+                total += n; if (total > VERIFY_CAP) return@use null
+                md.update(buf, 0, n)
+            }
+            Sent(total, md.digest().joinToString("") { "%02x".format(it) })
+        }
     } catch (_: Exception) { null }
 
     /** SHA-256 (hex) of what [inp] holds, or null past [cap] bytes. Doesn't close [inp]. */
@@ -120,19 +140,21 @@ object OpenInApp {
 
     /**
      * 1.16.0: [decide], and when that says CONFLICT, a second look at the content before asking. [remoteHash] reads the
-     * server's copy (null = can't tell: missing, unreadable, too big), [localHash] = this save, [ours] = what our own
+     * server's copy (null = can't tell: missing, unreadable, too big), [local] = this save, [ours] = what our own
      * uploads of this file sent (including one in flight when the session ended). The server holding this very save →
      * ALREADY_THERE; holding one of our own uploads → UPLOAD (it's not someone else's change); anything else → CONFLICT.
-     * Never reads when the size + time already agree, and never turns an unknown into an upload.
+     * Never reads when the size + time already agree, or when the server's size matches none of them (1.16.0 review:
+     * after a real conflict every later save would read the whole file again), and never turns an unknown into an upload.
      */
     fun decide(force: Boolean, fetched: ResumePlan.Fingerprint?, current: ResumePlan.Fingerprint?,
-               localHash: String?, ours: Collection<String>, remoteHash: () -> String?): Send {
+               local: Sent?, ours: Collection<Sent>, remoteHash: () -> String?): Send {
         val first = decide(force, fetched, current)
-        if (first == Send.UPLOAD || current == null || (localHash == null && ours.isEmpty())) return first
+        if (first == Send.UPLOAD || current == null || (local == null && ours.isEmpty())) return first
+        if (local?.size != current.size && ours.none { it.size == current.size }) return Send.CONFLICT
         val r = remoteHash() ?: return Send.CONFLICT
         return when {
-            r == localHash -> Send.ALREADY_THERE
-            r in ours -> Send.UPLOAD
+            r == local?.sha -> Send.ALREADY_THERE
+            ours.any { it.sha == r } -> Send.UPLOAD
             else -> Send.CONFLICT
         }
     }

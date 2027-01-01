@@ -94,15 +94,138 @@ class NestedShellTest {
         n.report(own = false, host = "db")
         assertEquals("db", n.away())
         n.report(own = true, host = null)
-        assertNull(n.away())
-        n.typed("ssh db\r", false) { null }
-        n.report(own = true, host = null)
         assertEquals("a report without a host proves nothing", "db", n.away())
+        n.report(own = true, host = "localhost")
+        assertEquals("nor does localhost", "db", n.away())
         n.report(own = true, host = "web1")
         assertNull("home said so", n.away())
+        n.typed("ssh db\r", false) { null }
+        n.report(own = true, host = null)
+        assertEquals("db", n.away())
+        n.report(own = true, host = "web1")
+        assertNull(n.away())
         n.report(own = false, host = "db")
         n.output("Connection to db closed.")
         assertNull(n.away())
+    }
+
+    // ---------------------------------------------------------------------------------------- 1.16.0 review
+
+    @Test fun commonDisconnectLinesEndTheSession() {
+        for (l in listOf("Connection to db closed by remote host.", "client_loop: send disconnect: Broken pipe",
+                "packet_write_wait: Connection to 192.0.2.7 port 22: Broken pipe", "Timeout, server db not responding.",
+                "Received disconnect from 192.0.2.7 port 22:2: Too many authentication failures",
+                "Disconnected from 192.0.2.7 port 22", "Connection to db.example.com closed.")) {
+            val n = NestedShell()
+            n.typed("ssh db\r", false) { null }
+            n.typed("ls\r", false) { null }
+            n.output("Last login: Thu Dec 31 10:00:00 2026")
+            n.output(l)
+            assertNull(l, n.away())
+        }
+    }
+
+    @Test fun oneDisconnectPrintedOnTwoLinesEndsOneSession() {
+        val n = NestedShell()
+        n.typed("ssh web2\r", false) { null }
+        n.typed("ssh db\r", false) { null }
+        n.output("Connection to db closed by remote host.")
+        n.output("Connection to db closed.")
+        assertEquals("web2", n.away())
+        n.output("$ ls")
+        n.output("Received disconnect from 192.0.2.9 port 22:11: bye")
+        n.output("Disconnected from 192.0.2.9 port 22")
+        assertNull(n.away())
+    }
+
+    @Test fun aLineNamingAnOuterMachineClosesWhatWasOpenedFromIt() {
+        val n = NestedShell()
+        n.typed("ssh web2\r", false) { null }
+        n.typed("ssh db\r", false) { null }
+        n.output("Connection to web2 closed by remote host.")
+        assertNull(n.away())
+    }
+
+    @Test fun sshErrorsFromProgramsInsideDontEndIt() {
+        val n = NestedShell()
+        n.typed("ssh db.example.com\r", false) { null }
+        n.output("Last login: Thu Dec 31 10:00:00 2026")
+        n.typed("git pull\r", false) { null }
+        for (l in listOf("ssh: connect to host git.example.com port 22: Connection refused", "git@git.example.com: Permission denied (publickey).",
+                "ssh: Could not resolve hostname git.example.com: Name or service not known", "Host key verification failed.")) {
+            n.output(l)
+            n.output("fatal: Could not read from remote repository.")
+            assertEquals(l, "db.example.com", n.away())
+        }
+        // … but the same error naming the machine we went to does
+        n.output("ops@db.example.com: Permission denied (publickey).")
+        assertNull(n.away())
+        // and right after the ssh (nothing typed since), an error is its own even under another name (a config alias)
+        n.typed("ssh db\r", false) { null }
+        n.output("ssh: connect to host 192.0.2.7 port 22: Connection timed out")
+        assertNull(n.away())
+    }
+
+    @Test fun anEndLineTakesEffectOnceTheTerminalDrewTheChunk() {
+        val n = NestedShell()
+        n.typed("ssh db\r", false) { null }
+        n.output("/etc/hosts", defer = true)
+        n.output("Connection to db closed.", defer = true)
+        assertEquals("paths printed before it in the same chunk still count as on db", "db", n.away())
+        n.settle()
+        assertNull(n.away())
+        n.typed("ssh db\r", false) { null }
+        n.output("Connection to db closed.", defer = true)
+        n.reset()
+        n.settle()
+        assertNull(n.away())
+    }
+
+    @Test fun theNewestSignalNamesTheMachine() {
+        val n = NestedShell()
+        n.typed("ssh a\r", false) { null }
+        n.report(own = false, host = "a.example.com")
+        assertEquals("a.example.com", n.away())
+        n.typed("ssh b\r", false) { null }
+        assertEquals("typed after a's report: b", "b", n.away())
+        n.output("Connection to b closed.")
+        assertEquals("a.example.com", n.away())
+        // a report naming yet another machine from inside a (an ssh we didn't see typed) is one more level in
+        n.report(own = false, host = "c.example.com")
+        assertEquals("c.example.com", n.away())
+        n.output("Connection to c.example.com closed.")
+        assertEquals("a.example.com", n.away())
+        // the alias case: typed `ssh db`, the shell there reports its full name, ssh closes under the address
+        val m = NestedShell()
+        m.typed("ssh db\r", false) { null }
+        m.report(own = false, host = "db01.example.com")
+        m.typed("exit\r", false) { null }
+        m.output("logout")
+        m.output("Connection to 192.0.2.7 closed.")
+        assertNull(m.away())
+    }
+
+    @Test fun backHomeByHand() {
+        val n = NestedShell()
+        n.typed("ssh -q db\r", false) { null }
+        assertEquals("db", n.away())
+        n.reset()
+        assertNull(n.away())
+    }
+
+    @Test fun homeWithoutReportsThenAnSshThatReports() {
+        // the tab's own shell never sent a folder report (no home name yet); `ssh x`, and x reports
+        val n = NestedShell()
+        n.typed("ssh x.example.com\r", false) { null }
+        val own = OscScanner.cwdHostOk("x.example.com", null, "192.0.2.10", nested = n.away() != null)
+        assertFalse("x's report is not taken for home", own)
+        n.report(own = own, host = "x.example.com")
+        assertEquals("x.example.com", n.away())
+        // not nested: the first report is the login shell's, as before
+        assertTrue(OscScanner.cwdHostOk("web-1", null, "192.0.2.10", nested = false))
+        // the saved name and localhost still count as home while nested
+        assertTrue(OscScanner.cwdHostOk("web-1.example.com", null, "web-1", nested = true))
+        assertTrue(OscScanner.cwdHostOk("localhost", null, "192.0.2.10", nested = true))
     }
 }
 
@@ -113,5 +236,28 @@ class OscScannerLinesTest {
         val s = OscScanner { }.also { it.onLine = { l -> got.add(l) } }
         for (c in "Connection to db closed.\r\n\u001b]7;file://web1/home\u0007$ x\rabc\r\n" + "y".repeat(OscScanner.LINE_CAP + 5) + "\nok\n") s.feed(c)
         assertEquals(listOf("Connection to db closed.", "abc", "ok"), got)
+    }
+
+    @Test fun beforeReadRunsBeforeEachRead() {
+        val order = ArrayList<String>()
+        val chunks = ArrayDeque(listOf("one\r\n", "two\r\n"))
+        val c = object : com.jediterm.terminal.TtyConnector {
+            override fun read(buf: CharArray, offset: Int, length: Int): Int {
+                val s = chunks.removeFirstOrNull() ?: return -1
+                order.add("read"); s.toCharArray().copyInto(buf, offset); return s.length
+            }
+            override fun write(bytes: ByteArray) {}
+            override fun write(string: String) {}
+            override fun isConnected() = true
+            override fun waitFor() = 0
+            override fun ready() = true
+            override fun getName() = "t"
+            override fun close() {}
+        }
+        val scan = OscScanner { }.also { it.onLine = { l -> order.add("line:$l") } }
+        val w = OscWatch(c, scan) { order.add("settle") }
+        val buf = CharArray(64)
+        w.read(buf, 0, 64); w.read(buf, 0, 64)
+        assertEquals(listOf("settle", "read", "line:one", "settle", "read", "line:two"), order)
     }
 }

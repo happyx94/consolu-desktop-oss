@@ -1593,8 +1593,8 @@ class TerminalView(openUrlRaw: (String) -> Unit) {
                 // notify sequences (OSC 9 / 777) and command-finished marks (OSC 133) the emulator ignores
                 // 1.16.0: a new shell starts at home; the lines it prints tell when a nested ssh it ran has ended
                 nested.reset()
-                val scan = OscScanner { ev -> try { onShellEvent?.invoke(ev) } catch (_: Throwable) { } }.also { sc -> sc.onLine = { l -> nested.output(l) } }
-                val watched0 = CursorWatch(LogTap(OscWatch(c, scan)) { logSink }, cursorRequests)
+                val scan = OscScanner { ev -> try { onShellEvent?.invoke(ev) } catch (_: Throwable) { } }.also { sc -> sc.onLine = { l -> nested.output(l, defer = true) } }
+                val watched0 = CursorWatch(LogTap(OscWatch(c, scan) { nested.settle() }) { logSink }, cursorRequests)
                 // 1.6.0: prompts and command output, measured as the emulator draws them (jump, copy output, quiet cd)
                 val sid = marks.newSession()
                 val tb = widget.terminalTextBuffer

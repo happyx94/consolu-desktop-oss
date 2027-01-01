@@ -255,29 +255,43 @@ private fun SessionSnack(app: AppState, modifier: Modifier) {
     val id = app.snackId
     val action = app.snackAction
     LaunchedEffect(id) { delay(if (action != null) NOTICE_MS else 3800); if (app.snackId == id) app.snack = null }
-    Box(modifier.padding(top = 5.dp, end = 12.dp).widthIn(max = 560.dp).height(30.dp).probe("snack")
+    Box(modifier.padding(top = 5.dp, end = 12.dp).widthIn(max = 640.dp).height(30.dp).probe("snack")
         .clip(RoundedCornerShape(15.dp)).snackClick(app, action)
         .background(if (t.dark) Color(0xFFE9EDF2) else Color(0xFF1B2028), RoundedCornerShape(15.dp))
         .border(1.dp, t.line, RoundedCornerShape(15.dp)).padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
-        SnackText(msg, action != null, 13.sp, 1, app.snackActionLabel)
+        SnackText(msg, action != null, 13.sp, 1, app.snackActionLabel, app)
     }
 }
 
 /** How long a notice with an action (bell / command finished in another tab) stays. */
 private const val NOTICE_MS = 8000L
 
-/** A snackbar with an action is a button: click = the action (e.g. go to the tab that rang). */
-private fun Modifier.snackClick(app: AppState, action: (() -> Unit)?): Modifier = if (action == null) this else
+/**
+ * A snackbar with an action is a button: click = the action (e.g. go to the tab that rang). With two actions (1.16.0)
+ * each label is its own button instead ([SnackText]).
+ */
+private fun Modifier.snackClick(app: AppState, action: (() -> Unit)?): Modifier = if (action == null || app.snackAction2 != null) this else
     this.pointerHoverIcon(androidx.compose.ui.input.pointer.PointerIcon.Hand).probe("snack-action")
         .clickable(role = androidx.compose.ui.semantics.Role.Button) { app.snackClicked() }
 
 @Composable
-private fun SnackText(msg: String, action: Boolean, size: androidx.compose.ui.unit.TextUnit, lines: Int, label: String? = null) {
+private fun SnackText(msg: String, action: Boolean, size: androidx.compose.ui.unit.TextUnit, lines: Int, label: String? = null,
+                      app: AppState? = null) {
     val fg = if (LocalTokens.current.dark) Color(0xFF10141A) else Color(0xFFF2F4F7)
+    val second = app?.snackAction2?.let { app.snackActionLabel2 }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(msg, Modifier.weight(1f, fill = false), color = fg, fontSize = size, maxLines = lines,
             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-        if (action) {
+        if (action && second != null && app != null) {
+            // two actions: each label is a button of its own
+            fun Modifier.button(probe: String, go: () -> Unit) = this.pointerHoverIcon(androidx.compose.ui.input.pointer.PointerIcon.Hand)
+                .probe(probe).clip(RoundedCornerShape(6.dp)).clickable(role = androidx.compose.ui.semantics.Role.Button) { go() }
+                .padding(horizontal = 6.dp, vertical = 2.dp)
+            Spacer(Modifier.width(8.dp))
+            Text(label ?: tr("termx.banner.show"), Modifier.button("snack-action") { app.snackClicked() }, color = fg, fontSize = size,
+                fontWeight = FontWeight.Bold, maxLines = 1)
+            Text(second, Modifier.button("snack-action2") { app.snackClicked2() }, color = fg, fontSize = size, fontWeight = FontWeight.Bold, maxLines = 1)
+        } else if (action) {
             Spacer(Modifier.width(12.dp))
             Text(label ?: tr("termx.banner.show"), color = fg, fontSize = size, fontWeight = FontWeight.Bold, maxLines = 1)
         }
@@ -398,7 +412,7 @@ private fun SnackCard(app: AppState, msg: String, action: (() -> Unit)?) {
     Box(Modifier.widthIn(max = 640.dp).probe("snack").clip(RoundedCornerShape(12.dp)).snackClick(app, action)
         .background(if (t.dark) Color(0xFFE9EDF2) else Color(0xFF1B2028), RoundedCornerShape(12.dp))
         .border(1.dp, t.line, RoundedCornerShape(12.dp)).padding(horizontal = 18.dp, vertical = 12.dp)) {
-        SnackText(msg, action != null, 14.sp, 2, app.snackActionLabel)
+        SnackText(msg, action != null, 14.sp, 2, app.snackActionLabel, app)
     }
 }
 

@@ -26,12 +26,17 @@ class FilesPrefs internal constructor(internal val file: File?) {
     /** The folders pinned for [host] (a saved host's id; null = none to keep them under). */
     fun pinsFor(host: String?): List<String> = host?.let { pins[it] }.orEmpty()
 
-    /** Pins [path] for [host], or unpins it when it's pinned already. */
-    fun togglePin(host: String?, path: String) {
-        if (host.isNullOrBlank()) return
-        val next = FolderPins.toggle(pinsFor(host), path)
+    /**
+     * Pins [path] for [host], or unpins it when it's pinned already. Returns the oldest pin when this one more went past
+     * [FolderPins.CAP] and it was dropped, else null.
+     */
+    fun togglePin(host: String?, path: String): String? {
+        if (host.isNullOrBlank()) return null
+        val before = pinsFor(host)
+        val next = FolderPins.toggle(before, path)
         pins = if (next.isEmpty()) pins - host else pins + (host to next)
         save()
+        return FolderPins.dropped(before, next)
     }
 
     private fun loadPins(): Map<String, List<String>> {

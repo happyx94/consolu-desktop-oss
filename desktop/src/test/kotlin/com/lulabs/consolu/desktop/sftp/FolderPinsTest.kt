@@ -26,6 +26,15 @@ class FolderPinsTest {
         assertEquals("/srv/${FolderPins.CAP + 3}", p.last())
     }
 
+    @Test fun theDroppedPinIsNamed() {
+        var p = emptyList<String>()
+        for (i in 1..FolderPins.CAP) p = FolderPins.toggle(p, "/srv/$i")
+        val full = FolderPins.toggle(p, "/srv/new")
+        assertEquals("/srv/1", FolderPins.dropped(p, full))
+        assertNull("unpinning drops nothing", FolderPins.dropped(full, FolderPins.toggle(full, "/srv/5")))
+        assertNull("room left", FolderPins.dropped(p.drop(1), FolderPins.toggle(p.drop(1), "/srv/x")))
+    }
+
     @Test fun storedAndReadBack() {
         val p = listOf("/var/log", "/srv/文件/app", "/")
         assertEquals(p, FolderPins.decode(FolderPins.encode(p)))

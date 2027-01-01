@@ -14,6 +14,10 @@ object FolderPins {
         return if (p in pins) pins - p else (pins + p).takeLast(CAP)
     }
 
+    /** The pin [before] lost to the cap when [after] pinned one more (shown in a short notice), or null. */
+    fun dropped(before: List<String>, after: List<String>): String? =
+        if (after.all { it in before }) null else before.firstOrNull { it !in after }
+
     /** A folder path that can be pinned (absolute, one line), without a trailing slash; else null. */
     fun clean(path: String): String? {
         if (!path.startsWith("/") || path.any { it == '\n' || it == '\r' || it == '\u0000' }) return null

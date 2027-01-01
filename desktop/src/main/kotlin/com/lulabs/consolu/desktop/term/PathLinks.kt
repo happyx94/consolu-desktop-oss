@@ -84,9 +84,10 @@ object PathLinks {
                 if (text.length < 2 || !segmentsOk(text.substring(1))) return null
                 val segs = text.trim('/').split('/')
                 if (segs.none { s -> s.any { it.isLetter() } }) return null              // "/1/2", "/24"
-                if (segs.size == 1) {
+                if (segs.size == 1 && !(text.endsWith("/") && segs[0].length >= 2)) {
                     // one segment: a folder every Linux box has (/etc, /tmp, /srv) or a file at the root (/swap.img).
-                    // 1.16.0: anything else stays plain: Windows-style switches (/all, /s, /release, /quiet) look the same
+                    // 1.16.0: anything else stays plain: Windows-style switches (/all, /s, /release, /quiet) look the same.
+                    // A trailing slash (`/mystuff/`) is always a folder: switches never end in one.
                     val s = segs[0]
                     if (s.length < 2 || !s.all { it.isLowerCase() || it.isDigit() || it in "._-+" } || !s[0].isLowerCase()) return null
                     if (s !in ROOTS && !(s.lastIndexOf('.') > 0 && s.substringAfterLast('.').any { it.isLetter() })) return null
@@ -123,7 +124,11 @@ object PathLinks {
     /** 1.16.0: the top-level folders a one-part absolute path may name (`/etc`); `/all`, `/s`, `/release` stay plain. */
     private val ROOTS = setOf("etc", "tmp", "var", "usr", "opt", "srv", "home", "root", "boot", "dev", "proc", "sys", "run",
         "mnt", "media", "bin", "sbin", "lib", "lib32", "lib64", "libx32", "snap", "nix", "data", "app", "apps", "workspace",
-        "www", "backup", "backups", "logs", "export", "storage", "volumes", "efi", "cdrom", "scratch", "lost+found")
+        "www", "backup", "backups", "logs", "export", "storage", "volumes", "efi", "cdrom", "scratch", "lost+found",
+        // container images, NAS boxes and self-hosted setups (1.16.0 review): /config (linuxserver, Home Assistant),
+        // /volume1 (Synology), /share (QNAP), build and source folders
+        "config", "volume1", "volume2", "share", "code", "src", "repo", "workdir", "build", "cache", "models", "nfs", "web",
+        "public", "certs", "vagrant")
 
     /** The last label of a domain name: a relative `name.<this>/…` is a web address without its scheme, not a folder. */
     private val DOMAIN_ENDS = hostEnds + setOf("app", "so", "gg", "ly", "tv", "fm", "to", "eu", "ca", "au", "fr", "nl", "ru", "in",

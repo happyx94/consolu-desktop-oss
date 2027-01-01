@@ -81,6 +81,9 @@ class AppState(val dir: File, val stores: AppStores, val prefs: DesktopPrefsStor
             override fun openBrowser(url: String) { Platform.openBrowser(url) }
             override fun notify(message: String) { SwingUtilities.invokeLater { toast(message) } }
             override fun notifyAction(message: String, actionLabel: String, action: () -> Unit) { SwingUtilities.invokeLater { toast(message, actionLabel, action) } }
+            override fun notifyActions(message: String, actionLabel: String, action: () -> Unit, actionLabel2: String, action2: () -> Unit) {
+                SwingUtilities.invokeLater { toast2(message, actionLabel, action, actionLabel2, action2) }
+            }
             override fun editHost(hostId: String, focus: String) {
                 val f = com.lulabs.consolu.desktop.session.HostFocus.entries.firstOrNull { it.name == focus }
                 SwingUtilities.invokeLater { com.lulabs.consolu.desktop.ui.hosts.openHostEditor(this@AppState, hostId, f) }
@@ -158,11 +161,22 @@ class AppState(val dir: File, val stores: AppStores, val prefs: DesktopPrefsStor
     var snackAction: (() -> Unit)? by mutableStateOf(null); private set
     /** 0.1.18: the action's word on the snackbar (null = "Show"). */
     var snackActionLabel: String? by mutableStateOf(null); private set
+    /** 1.16.0: a second named action (null = none): the snackbar then shows two buttons instead of being one. */
+    var snackAction2: (() -> Unit)? by mutableStateOf(null); private set
+    var snackActionLabel2: String? by mutableStateOf(null); private set
     fun toast(message: String, actionLabel: String? = null, action: (() -> Unit)? = null) {
-        snack = message; snackAction = action; snackActionLabel = actionLabel; snackId = snackSeq.incrementAndGet()
+        snack = message; snackAction = action; snackActionLabel = actionLabel; snackAction2 = null; snackActionLabel2 = null
+        snackId = snackSeq.incrementAndGet()
     }
-    /** Click on the snackbar: run its action once and hide it. */
-    fun snackClicked() { val a = snackAction; snack = null; snackAction = null; a?.invoke() }
+    /** 1.16.0: a notice with two named actions. */
+    fun toast2(message: String, actionLabel: String, action: () -> Unit, actionLabel2: String, action2: () -> Unit) {
+        snack = message; snackAction = action; snackActionLabel = actionLabel; snackAction2 = action2; snackActionLabel2 = actionLabel2
+        snackId = snackSeq.incrementAndGet()
+    }
+    /** Click on the snackbar (its first action): run it once and hide it. */
+    fun snackClicked() { val a = snackAction; snack = null; snackAction = null; snackAction2 = null; a?.invoke() }
+    /** Click on the snackbar's second action. */
+    fun snackClicked2() { val a = snackAction2; snack = null; snackAction = null; snackAction2 = null; a?.invoke() }
 
     // ------------------------------------------------------------------------------------------------ connect
 

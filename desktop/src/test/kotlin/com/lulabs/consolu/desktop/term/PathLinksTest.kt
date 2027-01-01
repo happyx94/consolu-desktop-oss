@@ -158,6 +158,17 @@ class PathLinksTest {
         assertEquals("./example.com/foo" to "/home/ci/proj/example.com/foo", one("cd ./example.com/foo", cwd))
     }
 
+    @Test fun containerAndNasRootsAndTrailingSlashesLink() {
+        for (r in listOf("/config", "/volume1", "/share", "/code", "/src", "/repo", "/workdir", "/build", "/cache", "/models",
+                "/nfs", "/web", "/public", "/certs", "/vagrant")) {
+            assertEquals(r, one("cd $r")?.second)
+        }
+        // any one-part folder with a trailing slash: switches never end in one
+        assertEquals("/mystuff", one("ls /mystuff/")?.second)
+        assertTrue(links("ipconfig /all").isEmpty())
+        assertTrue(links("dir /s/").isEmpty())
+    }
+
     @Test fun linksRememberWhatTheyWereMadeFrom() {
         val opened = ArrayList<String>(); val away = ArrayList<String>()
         var cwd = "/srv/one"

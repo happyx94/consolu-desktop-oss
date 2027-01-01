@@ -351,7 +351,7 @@ class SessionEngine(
                 // 1.15.0: paths printed in this tab are Ctrl+click links to the Files panel / editor
                 v.paths = com.lulabs.consolu.desktop.term.TerminalView.PathTarget(
                     cwd = { tab.shellCwd },
-                    hostOk = { h -> com.lulabs.consolu.desktop.term.OscScanner.cwdHostOk(h, tab.cwdHost, tab.host.hostname) },
+                    hostOk = { h -> com.lulabs.consolu.desktop.term.OscScanner.cwdHostOk(h, tab.cwdHost, tab.host.hostname, v.nested.away() != null) },
                     open = { p, reveal -> openPath(tab, p, reveal) },
                     // 1.16.0: printed inside a nested ssh: say where it is, and offer this machine only on request
                     away = { v.nested.away() },
@@ -1267,8 +1267,10 @@ class SessionEngine(
                 attention(tab, com.lulabs.consolu.desktop.term.CommandTime.notice(ev.durationMs, ev.exitCode))
             // once the shell sent an exact report (OSC 7 …), title guesses no longer apply for this tab; an OSC 7 report
             // that names another machine (a nested ssh) is ignored
+            // (1.16.0 review: while the tab knows its shell is on another machine, a report can't become the home name)
             is com.lulabs.consolu.desktop.term.OscScanner.Event.Cwd -> when {
-                !ev.fromTitle && !com.lulabs.consolu.desktop.term.OscScanner.cwdHostOk(ev.host, tab.cwdHost, tab.host.hostname) ->
+                !ev.fromTitle && !com.lulabs.consolu.desktop.term.OscScanner.cwdHostOk(ev.host, tab.cwdHost, tab.host.hostname,
+                    nested = tab.terminal?.nested?.away() != null) ->
                     tab.terminal?.nested?.report(own = false, host = ev.host) // 1.16.0: the shell is on another machine now
                 !ev.fromTitle -> {
                     if (ev.host != null && tab.cwdHost == null) tab.cwdHost = ev.host
@@ -1358,7 +1360,9 @@ class SessionEngine(
         if (!javax.swing.SwingUtilities.isEventDispatchThread()) { javax.swing.SwingUtilities.invokeLater { pathElsewhere(tab, path, reveal, other) }; return }
         if (tabList.none { it === tab }) return
         val here = tab.host.name.ifBlank { tab.host.hostname }
-        shell.notifyAction(tr("termx.path.elsewhere", other, here), tr("termx.path.open_here", here)) { openPath(tab, path, reveal) }
+        // 1.16.0 review: the guess can stick (`ssh -q`, Ctrl+C at a password prompt): "I'm back on …" clears it, then opens
+        shell.notifyActions(tr("termx.path.elsewhere", other, here), tr("termx.path.open_here", here), { openPath(tab, path, reveal) },
+            tr("termx.path.back_on", here)) { tab.terminal?.nested?.reset(); openPath(tab, path, reveal) }
     }
 
     /** 1.15.0: [tab]'s Files panel goes to [path] (a file: its folder, with the file picked); the panel opens if it was closed. */

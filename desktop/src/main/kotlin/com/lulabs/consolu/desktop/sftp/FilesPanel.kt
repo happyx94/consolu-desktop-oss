@@ -681,7 +681,9 @@ private fun PinsMenu(s: SftpSession, prefs: FilesPrefs) {
             if (here != null && s.phase == SftpSession.Phase.READY) DropdownMenuItem(
                 { Text(tr(if (pinned) "ui.sftp.unpin" else "ui.sftp.pin")) },
                 leadingIcon = { Icon(Icons.Outlined.PushPin, null) },
-                onClick = { open = false; prefs.togglePin(host, here) },
+                onClick = { open = false
+                    // 1.16.0 review: the 21st pin drops the oldest; say so
+                    prefs.togglePin(host, here)?.let { gone -> s.notice(tr("ui.sftp.pins.dropped", gone, FolderPins.CAP)) } },
                 modifier = Modifier.probe("files-pin-toggle"))
             if (pins.isEmpty()) Text(tr("ui.sftp.pins.empty"), Modifier.padding(horizontal = 14.dp, vertical = 8.dp).widthIn(max = 280.dp),
                 color = t.muted, fontSize = 12.sp)

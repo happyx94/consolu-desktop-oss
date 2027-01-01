@@ -72,6 +72,9 @@ interface ShellCallbacks {
     fun notice(message: String, onClick: () -> Unit) = notify(message)
     /** 1.14.0: a short notice with one named action button (e.g. "Upload anyway"). */
     fun notifyAction(message: String, actionLabel: String, action: () -> Unit) = notify(message)
+    /** 1.16.0: a short notice with two named action buttons. */
+    fun notifyActions(message: String, actionLabel: String, action: () -> Unit, actionLabel2: String, action2: () -> Unit) =
+        notifyAction(message, actionLabel, action)
     /** True while a snackbar shows (Compose state): the tab row hides its hover hint, which would sit under the pill. */
     fun snackShowing(): Boolean = false
 }

@@ -140,6 +140,8 @@ private enum class PromptMode { ONE, TWO, TRANSIENT }
 @Volatile private var promptMode = PromptMode.ONE
 /** 1.6.0: while set, [LineShell] marks each command's output (OSC 133 C / D), as shells with the setup lines do. */
 @Volatile private var markOutput = false
+/** 1.16.0 review: while false, the home shell sends no folder reports (a shell without the setup lines). */
+@Volatile private var homeReports = true
 
 /** A tiny line shell: echoes what is typed, runs `echo …`, `clear` and `exit`. No bracketed paste (so the paste card shows). */
 private class LineShell : Command, Runnable {
@@ -169,7 +171,7 @@ private class LineShell : Command, Runnable {
                 w((if (n.startsWith("quiet")) "" else "\u001b]7;file://$n" + cwd.replace(" ", "%20") + "\u0007") + "$n$ ")
                 return
             }
-            val report = "\u001b]7;file://localhost" + cwd.replace(" ", "%20") + "\u0007"
+            val report = if (!homeReports) "" else "\u001b]7;file://localhost" + cwd.replace(" ", "%20") + "\u0007"
             w(report + if (mode == PromptMode.ONE) "$ " else "\r\n[$cwd]\r\n$ ")
         }
         try {
@@ -187,6 +189,8 @@ private class LineShell : Command, Runnable {
                         when {
                             cmd == "exit" && nested != null -> { w("logout\r\nConnection to $nested closed.\r\n"); nested = null }
                             cmd == "exit" -> { exit?.onExit(0); return }
+                            // 1.16.0 review: an ssh that ends without a word (`-q`, Ctrl+C at its password prompt)
+                            cmd.startsWith("ssh -q ") -> {}
                             cmd.startsWith("ssh ") || cmd.startsWith("nest ") -> { nested = cmd.substringAfterLast(' '); w("Welcome to $nested\r\n") }
                             cmd == "clear" -> w("\u001b[H\u001b[2J")
                             // 1.3.0: an OSC 52 copy, written in two pieces (the terminal must put them back together)
@@ -2249,10 +2253,15 @@ private fun batch116Check(app: AppState, engine: SessionEngine, lab: Host, w: ja
         waitUntil(3_000) { sw2 { engine.editors.open.isNotEmpty() } }
         sw { engine.editors.closeAll() }
         waitUntil(3_000) { sw2 { engine.editors.open.isEmpty() } }
-        sw { (w as? java.awt.Frame)?.toFront(); w.toFront(); w.requestFocus() }
-        waitUntil(5_000) { w.isActive }
-        sw { g.terminal!!.focus() }
-        ck("1.16: the terminal has the keyboard again", waitUntil(5_000) { focusedTerminal(engine) === g })
+        // (a closing editor window can take the activation back a moment later under load: ask again while waiting)
+        var asked = 0L
+        ck("1.16: the terminal has the keyboard again", waitUntil(8_000) {
+            if (focusedTerminal(engine) === g) true else {
+                val now = System.currentTimeMillis()
+                if (now - asked > 1_000) { asked = now; sw { (w as? java.awt.Frame)?.toFront(); w.toFront(); w.requestFocus(); g.terminal!!.focus() } }
+                false
+            }
+        })
     }
     typeKeys("cd /pl\n")
     ck("1.16: the shell reports its folder (${g.shellCwd})", waitUntil(4_000) { g.shellCwd == "/pl" })
@@ -2359,6 +2368,48 @@ private fun batch116Check(app: AppState, engine: SessionEngine, lab: Host, w: ja
     typeKeys("exit\n")
     ck("nested: home again", waitUntil(5_000) { g.terminal!!.nested.away() == null && screenOf(g).contains("Connection to box.example.com closed.") })
 
+    // ---- 1.16.0 review: the tab's own shell never reported a folder, then `ssh x`, and x reports: x isn't home
+    homeReports = false
+    try {
+        sw { g.cwdHost = null } // as on a tab whose shell has no setup lines
+        typeKeys("ssh box2.example.com\n")
+        ck("nested, home without reports: the inner shell is up", waitUntil(5_000) { screenOf(g).lines().any { it.trimEnd() == "box2.example.com$" } })
+        val boxed2 = printed(nginxLog, "nested")
+        if (boxed2 != null) {
+            sw { app.toast("") }
+            ctrlClick(boxed2)
+            ck("nested, home without reports: Ctrl+click says the path is on box2 (${app.snack})",
+                waitUntil(6_000) { app.snack == com.lulabs.consolu.desktop.i18n.tr("termx.path.elsewhere", "box2.example.com", here) })
+            ck("negative control: … nothing opened", sw2 { engine.editors.open.isEmpty() })
+        }
+        ck("nested, home without reports: box2's report wasn't taken for home (${g.cwdHost}, ${g.terminal!!.nested.away()})",
+            g.cwdHost == null && g.terminal!!.nested.away() == "box2.example.com")
+        typeKeys("exit\n")
+        ck("nested, home without reports: home again", waitUntil(5_000) { g.terminal!!.nested.away() == null })
+    } finally { homeReports = true }
+    typeKeys("cd /pl\n")
+    ck("nested: the home shell reports again (${g.cwdHost})", waitUntil(5_000) { g.cwdHost != null && g.shellCwd == "/pl" })
+
+    // ---- 1.16.0 review: an ssh that ended without a word leaves the guess stuck: "I'm back on …" clears it
+    typeKeys("ssh -q gone.example.com\n")
+    ck("nested: a quiet ssh still counts as away (${g.terminal!!.nested.away()})", waitUntil(3_000) { g.terminal!!.nested.away() == "gone.example.com" })
+    val stuck = printed(nginxLog, "nested")
+    if (stuck != null) {
+        sw { app.toast("") }
+        UiProbe.rects.remove("snack-action"); UiProbe.rects.remove("snack-action2")
+        ctrlClick(stuck)
+        ck("nested: the notice offers I'm back (${app.snackActionLabel2})", waitUntil(6_000) {
+            app.snack == com.lulabs.consolu.desktop.i18n.tr("termx.path.elsewhere", "gone.example.com", here) &&
+                app.snackActionLabel2 == com.lulabs.consolu.desktop.i18n.tr("termx.path.back_on", here) })
+        ck("nested: … both buttons inside the window", waitUntil(3_000) { UiProbe.rects["snack-action"] != null && UiProbe.rects["snack-action2"] != null } &&
+            inside(w, "snack-action") && inside(w, "snack-action2"))
+        shot(w, File(out, "68b-nested-back.png"), 200)
+        click(w, "snack-action2")
+        ck("nested: I'm back clears it (${g.terminal!!.nested.away()})", waitUntil(4_000) { g.terminal!!.nested.away() == null })
+        ck("nested: … and opens this server's file", waitUntil(10_000) { editorFor(nginxLog) })
+        closeEditors()
+    }
+
     // ---- Open in default app: the server already holds this save; a save keeping size and time
     val remote = File(root, "oa16/b.txt").apply { parentFile.mkdirs(); writeText("v1\n") }
     val opened = java.util.concurrent.atomic.AtomicReference<File?>(null)
@@ -2422,7 +2473,9 @@ private fun batch116Check(app: AppState, engine: SessionEngine, lab: Host, w: ja
     sw { app.setLanguage("zh_TW") }
     val z = { k: String, a: Array<Any> -> com.lulabs.consolu.desktop.i18n.tr(k, *a) }
     ck("[zh_TW] 1.16 strings read as written",
-        z("termx.path.elsewhere", arrayOf("db", "web")) == "這個路徑在 db 上，不在 web。" && z("termx.path.open_here", arrayOf("web")) == "仍在 web 開啟" &&
+        z("termx.path.elsewhere", arrayOf("db", "web")) == "這個路徑在 db 上，不在 web。" && z("termx.path.open_here", arrayOf("web")) == "仍要在 web 開啟" &&
+            z("termx.path.back_on", arrayOf("web")) == "我已回到 web" &&
+            z("ui.sftp.pins.dropped", arrayOf("/srv/1", 20)) == "已釘選。最多只能釘選 20 個，所以取消了最早的 /srv/1。" &&
             z("sftp.open_app.already", arrayOf("a.txt")) == "伺服器上的 a.txt 已經和你的存檔相同。" &&
             tr("ui.sftp.pins") == "釘選的資料夾" && tr("ui.sftp.pin") == "釘選這個資料夾" && tr("ui.sftp.unpin") == "取消釘選這個資料夾" &&
             tr("wn.pins") == "「檔案」可以釘選資料夾" && tr("wn.pathsmart") == "路徑連結更準確")

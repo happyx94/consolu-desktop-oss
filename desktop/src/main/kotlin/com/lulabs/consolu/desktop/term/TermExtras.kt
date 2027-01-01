@@ -242,14 +242,16 @@ class OscScanner(private val clock: () -> Long = System::currentTimeMillis, priv
          * Whether an OSC 7 report naming [reported] comes from this session's own shell and not a nested `ssh` to another
          * machine (pure; FollowFolderTest). [home] = the host the tab's first report named (the login shell's own name),
          * [saved] = the saved host's address. No host, `localhost`, the home host or the saved name (short names compared:
-         * `web-1` = `web-1.example.com`) count; before any report, the first one is the login shell's.
+         * `web-1` = `web-1.example.com`) count; before any report, the first one is the login shell's, unless [nested]
+         * (the tab knows its shell went into another machine: 1.16.0 review, a home shell without reports then `ssh x`,
+         * and x's report must not be taken for home).
          */
-        fun cwdHostOk(reported: String?, home: String?, saved: String): Boolean {
+        fun cwdHostOk(reported: String?, home: String?, saved: String, nested: Boolean = false): Boolean {
             if (reported.isNullOrBlank()) return true
             fun short(h: String) = h.trim().lowercase().trimEnd('.').let { if (it.firstOrNull()?.isDigit() == true || ':' in it) it else it.substringBefore('.') }
             val r = short(reported)
             if (r == "localhost" || r == short(saved)) return true
-            return home == null || r == short(home)
+            return if (home == null) !nested else r == short(home)
         }
 
         /**
@@ -294,9 +296,14 @@ class OscScanner(private val clock: () -> Long = System::currentTimeMillis, priv
     }
 }
 
-/** [c] whose output also feeds [scanner] (read on the emulator thread; the stream itself is unchanged). */
-class OscWatch(val c: TtyConnector, private val scanner: OscScanner) : TtyConnector by c {
+/**
+ * [c] whose output also feeds [scanner] (read on the emulator thread; the stream itself is unchanged). [beforeRead]
+ * runs at the start of each read, i.e. once the emulator has drawn everything read before (1.16.0 review: a nested
+ * session's end takes effect after the lines printed before it in the same chunk are linked).
+ */
+class OscWatch(val c: TtyConnector, private val scanner: OscScanner, private val beforeRead: (() -> Unit)? = null) : TtyConnector by c {
     override fun read(buf: CharArray, offset: Int, length: Int): Int {
+        beforeRead?.let { try { it() } catch (_: Throwable) { } }
         val n = c.read(buf, offset, length)
         if (n > 0) try { scanner.feed(buf, offset, n) } catch (_: Throwable) { }
         return n

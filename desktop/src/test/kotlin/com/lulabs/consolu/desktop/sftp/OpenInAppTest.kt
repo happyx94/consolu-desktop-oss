@@ -179,15 +179,33 @@ class OpenInAppTest {
         val now = com.lulabs.consolu.core.sftp.ResumePlan.Fingerprint(12, 200)
         var reads = 0
         fun remote(h: String?): () -> String? = { reads++; h }
-        assertEquals("unchanged: no read", OpenInApp.Send.UPLOAD, OpenInApp.decide(false, fetched, fetched, "L", listOf(), remote("X")))
+        fun s(h: String, size: Long = 12) = OpenInApp.Sent(size, h)
+        assertEquals("unchanged: no read", OpenInApp.Send.UPLOAD, OpenInApp.decide(false, fetched, fetched, s("L"), listOf(), remote("X")))
         assertEquals(0, reads)
-        assertEquals("the server already holds this save", OpenInApp.Send.ALREADY_THERE, OpenInApp.decide(false, fetched, now, "L", listOf(), remote("L")))
-        assertEquals("it holds an earlier upload of ours", OpenInApp.Send.UPLOAD, OpenInApp.decide(false, fetched, now, "L", listOf("O1", "O2"), remote("O2")))
-        assertEquals("someone else's change", OpenInApp.Send.CONFLICT, OpenInApp.decide(false, fetched, now, "L", listOf("O1"), remote("X")))
-        assertEquals("can't read it: ask", OpenInApp.Send.CONFLICT, OpenInApp.decide(false, fetched, now, "L", listOf("O1"), remote(null)))
-        assertEquals("gone: ask", OpenInApp.Send.CONFLICT, OpenInApp.decide(false, fetched, null, "L", listOf("L"), remote("L")))
+        assertEquals("the server already holds this save", OpenInApp.Send.ALREADY_THERE, OpenInApp.decide(false, fetched, now, s("L"), listOf(), remote("L")))
+        assertEquals("it holds an earlier upload of ours", OpenInApp.Send.UPLOAD, OpenInApp.decide(false, fetched, now, s("L", 5), listOf(s("O1", 7), s("O2")), remote("O2")))
+        assertEquals("someone else's change", OpenInApp.Send.CONFLICT, OpenInApp.decide(false, fetched, now, s("L"), listOf(s("O1")), remote("X")))
+        assertEquals("can't read it: ask", OpenInApp.Send.CONFLICT, OpenInApp.decide(false, fetched, now, s("L"), listOf(s("O1")), remote(null)))
+        assertEquals("gone: ask", OpenInApp.Send.CONFLICT, OpenInApp.decide(false, fetched, null, s("L"), listOf(s("L")), remote("L")))
         assertEquals("Upload anyway", OpenInApp.Send.UPLOAD, OpenInApp.decide(true, fetched, now, null, listOf(), remote("X")))
         assertEquals("nothing to compare: ask", OpenInApp.Send.CONFLICT, OpenInApp.decide(false, fetched, now, null, listOf(), remote("X")))
+        // 1.16.0 review: a server size that matches neither this save nor any of ours can't be either: no read
+        reads = 0
+        assertEquals("other size: ask without reading", OpenInApp.Send.CONFLICT, OpenInApp.decide(false, fetched, now, s("L", 5), listOf(s("O1", 7)), remote("L")))
+        assertEquals(0, reads)
+        assertEquals("a size one of ours had: read", OpenInApp.Send.UPLOAD, OpenInApp.decide(false, fetched, now, s("L", 5), listOf(s("O1", 12)), remote("O1")))
+        assertEquals(1, reads)
+    }
+
+    @Test fun sizeAndHashInOnePass() {
+        val dir = java.nio.file.Files.createTempDirectory("oia116s").toFile()
+        try {
+            val f = java.io.File(dir, "a.txt").apply { writeText("hello\n") }
+            val got = OpenInApp.sent(f)!!
+            assertEquals(6L, got.size)
+            assertEquals(OpenInApp.sha256(f), got.sha)
+            assertEquals(null, OpenInApp.sent(java.io.File(dir, "missing")))
+        } finally { dir.deleteRecursively() }
     }
 
     @Test fun contentHashes() {

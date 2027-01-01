@@ -516,7 +516,7 @@ class SftpSession(
          * dropped connection the server may hold one of them with a size + time we never got to read back: that's our
          * upload, not someone else's change.
          */
-        internal val ours: MutableList<String> = java.util.concurrent.CopyOnWriteArrayList()
+        internal val ours: MutableList<OpenInApp.Sent> = java.util.concurrent.CopyOnWriteArrayList()
         val name: String get() = SftpPaths.name(remote)
 
         /** Holds a change that isn't on the server. */
@@ -648,7 +648,7 @@ class SftpSession(
             } catch (_: Exception) { null }
             // 1.16.0: before calling it a server change, read the server's copy: it may be this very save, or one of our
             // own uploads that landed as the connection dropped (its size + time were never read back)
-            val localHash = if (force) null else OpenInApp.sha256(o.local)
+            val localHash = if (force) null else OpenInApp.sent(o.local)
             val verdict = OpenInApp.decide(force, o.remoteFp, cur, localHash, o.ours) {
                 try { if (cur == null || cur.size > OpenInApp.VERIFY_CAP) null else f.openRead(o.remote).use { OpenInApp.sha256(it) } } catch (_: Exception) { null }
             }
@@ -667,7 +667,7 @@ class SftpSession(
                 return@execute
             }
             o.base = now
-            (localHash ?: OpenInApp.sha256(o.local))?.let { h -> o.ours.remove(h); o.ours.add(h); while (o.ours.size > 4) o.ours.removeAt(0) }
+            (localHash ?: OpenInApp.sent(o.local))?.let { h -> o.ours.remove(h); o.ours.add(h); while (o.ours.size > 4) o.ours.removeAt(0) }
             val t = Transfer(transferNo.incrementAndGet(), o.name, Dir.UP, o.local.length())
                 .also { it.local = o.local; it.remote = o.remote; it.policy = ConflictPolicy.REPLACE; it.noFollow = !o.link }
             post { transfers.add(0, t); TaskbarProgress.kick() }
