@@ -2,6 +2,8 @@ package com.lulabs.consolu.desktop.session
 
 import com.lulabs.consolu.core.model.Host
 import com.lulabs.consolu.core.model.HostAuth
+import com.lulabs.consolu.core.model.JumpHops
+import com.lulabs.consolu.core.model.Route
 import com.lulabs.consolu.service.Prompt
 import java.util.concurrent.ConcurrentHashMap
 
@@ -48,8 +50,23 @@ class SignInQueue {
         /** A sign-in that is still going after this long doesn't hold up the rest. */
         const val MAX_WAIT_MS = 60_000L
 
-        /** [h] will ask for a password or other answers: Ask every time, or a password that isn't saved ([saved]). */
-        fun asks(h: Host, saved: (String) -> Boolean): Boolean = when (val a = h.auth) {
+        /**
+         * [h] will ask for a password or other answers: Ask every time, or a password that isn't saved ([saved]).
+         * 1.19.0: a jump host on the way counts too ([lookup] finds saved hops): each host behind a jump host that asks
+         * signs in to that hop on its own, so those hosts have to take turns as well. Every route of a multi-route host
+         * is looked at, since Auto pick may dial any of them.
+         */
+        fun asks(h: Host, lookup: ((String) -> Host?)? = null, saved: (String) -> Boolean): Boolean {
+            if (ownAsks(h, saved)) return true
+            for (r in h.routes) {
+                if (r.route !is Route.Jump) continue
+                val hops = JumpHops.flatten(h, lookup, r.route) as? JumpHops.Result.Ok ?: continue
+                if (hops.hops.any { ownAsks(it.host, saved) }) return true
+            }
+            return false
+        }
+
+        private fun ownAsks(h: Host, saved: (String) -> Boolean): Boolean = when (val a = h.auth) {
             is HostAuth.AskEveryTime -> true
             is HostAuth.Password -> !saved(a.secretRef)
             is HostAuth.Key -> false
@@ -58,7 +75,7 @@ class SignInQueue {
 }
 
 /**
- * 1.18.0: what [PromptCenter] remembers about the questions it showed. Pure (PromptBookTest).
+ * 1.18.0: what [PromptCenter] remembers about the questions it showed. Pure (tests in SignInQueueTest).
  *  - A host key the user just trusted answers every other open question about the very same key (hosts behind one new
  *    jump host each ask for its key: that is asked once now), and the ones that come in during the next [TRUST_MS].
  *  - Which sessions asked for a password or answers, so [SignInQueue] knows when one is done asking.
@@ -77,10 +94,30 @@ class PromptBook {
         return now - at <= TRUST_MS
     }
 
+    /**
+     * The user trusted [p]. 1.19.0: recorded first, before the caller takes its snapshot of the open questions, so a
+     * question about the same key that comes in meanwhile is either in the snapshot or sees the key as trusted.
+     */
+    fun markTrusted(p: Prompt.HostKey, now: Long) {
+        trusted[keyOf(p)] = now
+        trusted.entries.removeIf { now - it.value > TRUST_MS }
+    }
+
+    /** The other open questions in [open] about the same key as [p], to accept with it. */
+    fun sameKey(p: Prompt.HostKey, open: List<Prompt>): List<Prompt.HostKey> =
+        open.filterIsInstance<Prompt.HostKey>().filter { it !== p && !it.isDone && keyOf(it) == keyOf(p) }
+
     /** The user trusted [p]: the other open questions in [open] about the same key, to accept with it. */
     fun trust(p: Prompt.HostKey, open: List<Prompt>, now: Long): List<Prompt.HostKey> {
-        trusted[keyOf(p)] = now
-        return open.filterIsInstance<Prompt.HostKey>().filter { it !== p && !it.isDone && keyOf(it) == keyOf(p) }
+        markTrusted(p, now)
+        return sameKey(p, open)
+    }
+
+    /** [p] is a host key question whose key was trusted in the last [TRUST_MS] (checked again after it was queued). */
+    fun trustedNow(p: Prompt, now: Long): Boolean {
+        if (p !is Prompt.HostKey) return false
+        val at = trusted[keyOf(p)] ?: return false
+        return now - at <= TRUST_MS
     }
 
     /** Session [sid] asked for a password or answers, and none of those is still open in [open]. */

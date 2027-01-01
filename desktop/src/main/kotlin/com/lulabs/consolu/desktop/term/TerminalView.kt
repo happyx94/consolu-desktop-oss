@@ -296,10 +296,12 @@ object TerminalShortcuts {
  * URLs in terminal output become links (hover underline). Ctrl+click opens one in the default browser; a plain click
  * stays a click in the terminal (no accidental browser tabs while selecting). The context menu's "Open link" works too.
  */
-internal class UrlFilter(private val open: (String) -> Unit) : HyperlinkFilter {
+internal class UrlFilter(private val printed: (() -> (String) -> Unit)? = null, private val open: (String) -> Unit) : HyperlinkFilter {
     override fun apply(line: String): LinkResult? {
+        // 1.19.0: [printed] is asked once per line, when it is printed, so a link keeps where the shell was then
+        val o = printed?.invoke() ?: open
         val items = TermLinks.find(line).filter { TermLinks.isSafe(it.second) }.map { (r, url) ->
-            LinkResultItem(r.first, r.last + 1, TermLinks.linkInfo(url, open))
+            LinkResultItem(r.first, r.last + 1, TermLinks.linkInfo(url, o))
         }
         return if (items.isEmpty()) null else LinkResult(items)
     }
@@ -492,7 +494,7 @@ internal fun tickTipText(raw: String): String {
  * One terminal (JediTerm) for a session tab: kept across reconnects (scrollback stays); each new shell channel is
  * attached with [attach]. Theme and prefs changes apply live.
  */
-class TerminalView(openUrlRaw: (String) -> Unit) {
+class TerminalView(private val openUrlRaw: (String) -> Unit) {
     /** 1.6.0: where this terminal's prompts and command output are ([PromptMarks]); before [widget], which uses it. */
     val marks = PromptMarks()
 
@@ -537,6 +539,17 @@ class TerminalView(openUrlRaw: (String) -> Unit) {
     val nested = NestedShell()
     /** Every link this terminal opens: http(s) only, off the UI thread ([TermLinks.open]). */
     private val openUrl: (String) -> Unit = { u -> TermLinks.open(u, TermLinks.testOpener ?: openUrlRaw) }
+    /**
+     * 1.19.0: set by an SSH session: a web address printed as text in this terminal was opened; [away] = the other
+     * machine the shell was on when the line was printed (a nested ssh), or null. Called off the UI thread. OSC 8 links
+     * (whose target can differ from the text shown) never come here.
+     */
+    @Volatile var openPrinted: ((url: String, away: String?) -> Unit)? = null
+    /** The opener for a line being printed now: remembers whether the shell is inside another ssh at this moment. */
+    private fun printedOpener(): (String) -> Unit {
+        val away = nested.away()
+        return { u -> TermLinks.open(u, TermLinks.testOpener ?: openPrinted?.let { f -> { x: String -> f(x, away) } } ?: openUrlRaw) }
+    }
     /** Set by the session: a bell (BEL) rang in this terminal. Called on the UI thread. */
     @Volatile var onBell: (() -> Unit)? = null
     /** Set by the session: the shell asked to notify (OSC 9 / 777) or a command finished (OSC 133). Any thread. */
@@ -1414,7 +1427,7 @@ class TerminalView(openUrlRaw: (String) -> Unit) {
 
     private val settings = Settings()
     val widget: JediTermWidget = Widget(settings).also { w ->
-        w.addHyperlinkFilter(UrlFilter(openUrl))
+        w.addHyperlinkFilter(UrlFilter({ printedOpener() }, openUrl))
         w.addHyperlinkFilter(PathFilter { paths })
         // OSC 8 links (the URI the program sent, not the text shown) go through the same web-only rules; 1.15.0: a
         // file:// link to this tab's machine is a path link
@@ -1533,7 +1546,15 @@ class TerminalView(openUrlRaw: (String) -> Unit) {
         w.revalidate()
     }
     /** 1.18.0: error and warning words in the output stand out. */
-    val highlights = OutputHighlighter(widget.terminalTextBuffer, { prefs.values.highlightWords }, defFg) { widget.terminalPanel.repaint() }
+    val highlights = OutputHighlighter(widget.terminalTextBuffer, { prefs.values.highlightWords }, defFg,
+        // 1.19.0: commands as typed and the line being typed at aren't output
+        command = { l -> marks.isCommand(l) },
+        typing = {
+            val b = widget.terminalTextBuffer
+            val row = widget.terminal.cursorY - 1
+            val now = marks.typingLines(row) { r -> if (r in 0 until b.height) b.getLine(r) else null }
+            if (now.isNotEmpty() || row !in 0 until b.height) now else listOf(b.getLine(row))
+        }) { widget.terminalPanel.repaint() }
     private var highlightOn = prefs.values.highlightWords
     private val prefsListener: (TerminalPrefs.Values) -> Unit = { v ->
         SwingUtilities.invokeLater { applyPrefs(); if (v.highlightWords != highlightOn) { highlightOn = v.highlightWords; highlights.refresh() } }

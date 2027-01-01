@@ -33,6 +33,8 @@ class PromptCenter internal constructor(private val engine: SessionEngine) {
         }
         if (auto?.invoke(p) == true) return
         if (pending.none { it === p }) pending.add(p)
+        // 1.19.0: the same key may have been trusted while this one was on its way in: no second question then
+        if (book.trustedNow(p, System.currentTimeMillis())) { (p as Prompt.HostKey).accept(); prune() }
     }
 
     fun current(): Prompt? = pending.firstOrNull { !it.isDone }
@@ -40,13 +42,18 @@ class PromptCenter internal constructor(private val engine: SessionEngine) {
     /** 1.18.0: Trust on a new host key: every other open question about the same key is answered with it. */
     fun acceptHostKey(p: Prompt.HostKey) {
         if (p.isDone) return
+        // 1.19.0: trust is recorded before the snapshot, so a question arriving in between isn't asked again
+        book.markTrusted(p, System.currentTimeMillis())
         p.accept()
-        for (o in book.trust(p, pending.toList(), System.currentTimeMillis())) o.accept()
+        for (o in book.sameKey(p, pending.toList())) o.accept()
         prune()
     }
 
     /** 1.18.0: session [sid] asked for a password or answers and has none open now ([SignInQueue]). */
     fun answered(sid: String): Boolean = book.answered(sid, pending.toList())
+
+    /** 1.19.0: session [sid] is gone (ended on its own, not through [cancelFor]). */
+    fun forget(sid: String) { book.forget(sid) }
 
     fun prune() { if (pending.any { it.isDone }) pending.removeAll { it.isDone } }
 

@@ -85,7 +85,7 @@ class PromptMarksTest {
         fun resize(w: Int, h: Int) = PromptMarks.resizing(marks, buf, { term.cursorY - 1 }) { term.resize(TermSize(w, h), com.jediterm.terminal.RequestOrigin.User) }
         /** Until everything sent so far has been drawn: nothing left to read and the emulator quiet for 150 ms (5 s at most). */
         fun settle() {
-            val end = System.currentTimeMillis() + 5_000
+            val end = System.currentTimeMillis() + 15_000 // 1.19.0: 5 s was short on a loaded build machine
             Thread.sleep(60)
             while (System.currentTimeMillis() < end) {
                 if (!src.ready() && System.nanoTime() - drained > 150_000_000L) return
@@ -201,6 +201,27 @@ class PromptMarksTest {
         f.q.put("警告：連線失敗\r\n警告：磁碟快滿了\r\n一切正常\r\n"); t.settle()
         hl.scan()
         assertEquals(listOf("警告：連線失敗" to listOf("失敗"), "警告：磁碟快滿了" to listOf("警告")), hl.marked())
+        f.close()
+    }
+
+    /** 1.19.0 (review S4): only output is coloured, not the command as typed, nor what is being typed at the prompt. */
+    @Test fun typedCommandsAreNotColoured() {
+        val f = Feed(); val t = Term(60, 10, f)
+        val hl = OutputHighlighter(t.buf, { true }, null, command = { t.marks.isCommand(it) },
+            typing = { t.marks.typingLines(t.term.cursorY - 1) { r -> t.buf.getLine(r) } }) { }
+        val c = "$esc]133;C\u0007"; val d = "$esc]133;D;1\u0007"
+        f.q.put(osc7("/home/ci") + "$esc]133;A\u0007\$ "); t.settle()
+        f.q.put("echo build failed\r\n" + c + "build failed\r\n" + d + osc7("/home/ci") + "$esc]133;A\u0007\$ git commit -m 'fix error'"); t.settle()
+        hl.scan()
+        assertEquals(listOf("build failed" to listOf("failed")), hl.marked())
+        // the typed line becomes a command too once it runs; its output is coloured
+        f.q.put("\r\n" + c + "error: nothing to commit\r\n" + d + osc7("/home/ci") + "$esc]133;A\u0007\$ "); t.settle()
+        hl.scan()
+        assertEquals(listOf("build failed" to listOf("failed"), "error: nothing to commit" to listOf("error")), hl.marked())
+        // a cleared screen reuses those lines for output: that output is coloured
+        f.q.put("clear\r\n" + c + "$esc[H$esc[2Jwarning: disk almost full\r\n" + d + osc7("/home/ci") + "$esc]133;A\u0007\$ "); t.settle()
+        hl.scan()
+        assertTrue(hl.marked().toString(), hl.marked().any { it == ("warning: disk almost full" to listOf("warning")) })
         f.close()
     }
 
@@ -611,11 +632,11 @@ class PromptMarksTest {
             val f = ShellFeed(listOf(script.path, "-qfec", args(rc).joinToString(" ") { "'$it'" }.let { "${sh.path} $it" }, "/dev/null"),
                 mapOf("HOME" to home.path, "TERM" to "xterm-256color", "ZDOTDIR" to home.path, "HISTFILE" to File(home, "hist").path) + env)
             val t = Term(80, 24, f)
-            assertTrue("prompt: ${t.screen()}", waitFor(10_000) { t.screen().any { it.contains("keep-me") } && promptShown(t.screen(), home) })
+            assertTrue("prompt: ${t.screen()}", waitFor(shellWait()) { t.screen().any { it.contains("keep-me") } && promptShown(t.screen(), home) })
             assertTrue("screen settles: ${t.screen()}", settled(t))
             assertTrue(t.marks.armTidy(target.path))
             f.write(" cd '${target.path}'\recho started-here\r")
-            assertTrue("after cd: ${t.screen()}", waitFor(10_000) { t.screen().count { it.trimEnd() == "started-here" } == 1 && t.screen().last { it.isNotBlank() }.let { l -> !l.contains("started-here") } })
+            assertTrue("after cd: ${t.screen()}", waitFor(shellWait()) { t.screen().count { it.trimEnd() == "started-here" } == 1 && t.screen().last { it.isNotBlank() }.let { l -> !l.contains("started-here") } })
             // (1.17.0: the rest of that prompt drawn and quiet, instead of a fixed pause)
             assertTrue("after cd, settles: ${t.screen()}", settled(t))
             val s = t.screen()
@@ -629,25 +650,40 @@ class PromptMarksTest {
             assertTrue("$shell: prompt under keep-me: $s", next.contains("app one") || next.startsWith(">"))
             // the last output and the prompts, from the same real shell
             f.write("printf 'one\\ntwo\\n'\r")
-            assertTrue("printf: ${t.screen()}", waitFor(10_000) { t.lastOutput() == "one\ntwo" })
+            assertTrue("printf: ${t.screen()}", waitFor(shellWait()) { t.lastOutput() == "one\ntwo" })
             // 1.17.0: the output's end mark comes just before the folder report that marks the next prompt, and the
             // emulator thread can be a moment behind on a busy machine: wait for that prompt instead of reading at once
-            assertTrue("prompts: ${t.promptRows()} ${t.screen()}", waitFor(10_000) { t.promptRows().size >= 3 })
+            assertTrue("prompts: ${t.promptRows()} ${t.screen()}", waitFor(shellWait()) { t.promptRows().size >= 3 })
             f.write("exit\r")
             f.close()
         } finally { dir.deleteRecursively() }
     }
 
-    /** The screen stayed the same for 600 ms in a row (10 s at most): the shell's startup output is all in. */
+    /**
+     * The screen stayed the same for a while (600 ms, longer on a loaded machine; [slow]) within 30 s: the shell's startup
+     * output is all in. 1.19.0: the quiet spell and the limit grow with the machine's load, so a busy build box doesn't
+     * read a shell that is merely slow to draw as settled (or give up on it).
+     */
     private fun settled(t: Term): Boolean {
-        var last = t.screen(); var since = System.currentTimeMillis(); val end = since + 10_000
+        val quiet = (600 * slow()).toLong()
+        var last = t.screen(); var since = System.currentTimeMillis(); val end = since + 30_000
         while (System.currentTimeMillis() < end) {
             Thread.sleep(100)
             val now = t.screen()
-            if (now != last) { last = now; since = System.currentTimeMillis() } else if (System.currentTimeMillis() - since >= 600) return true
+            if (now != last) { last = now; since = System.currentTimeMillis() } else if (System.currentTimeMillis() - since >= quiet) return true
         }
         return false
     }
+
+    /** 1.19.0: 1.0 on an idle machine, up to 4.0 when the load is well above the cores (real-shell waits scale by it). */
+    private fun slow(): Double {
+        val load = java.lang.management.ManagementFactory.getOperatingSystemMXBean().systemLoadAverage
+        val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+        return if (load <= 0) 1.0 else (load / cores).coerceIn(1.0, 4.0)
+    }
+
+    /** A real-shell wait: [ms] on an idle machine, longer under load, never less than 20 s. */
+    private fun shellWait(ms: Long = 20_000) = maxOf(20_000L, (ms * slow()).toLong())
 
     private val twoLineBash = "PS1='\\n[\\w]\\n\$ '\n"
     private val twoLineZsh = "PROMPT=\$'\\n[%~]\\n\$ '\n"

@@ -39,6 +39,13 @@ class PromptMarks {
     private var lastOutput: Pair<Spot, Spot>? = null
     private var lastReport: Spot? = null
     private var tidy: Tidy? = null
+    /**
+     * 1.19.0: lines holding a command as it was typed (its prompt down to the line before its output), by identity, with
+     * their text then: a line the terminal reuses for other text (cleared screen, quiet cd) is no longer a command.
+     */
+    private val cmdLines = java.util.IdentityHashMap<TerminalLine, String>()
+    /** 1.19.0: where the prompt being typed at now began (null = a command is running, or not known). */
+    private var typingFrom: TerminalLine? = null
 
     /**
      * An armed quiet cd: [typed] = the cd line as typed, [prompts] = how many prompts were known then; [outStart] /
@@ -84,14 +91,16 @@ class PromptMarks {
                     rev++
                     // the new prompt's line is a prompt even if a jump pruned the old mark meanwhile
                     addPrompt(t.from.line)
+                    typingFrom = t.from.line
                 } else {
                     lastReport = at
                     addPrompt(at.line)
+                    typingFrom = at.line
                 }
                 out
             }
-            Hit.PromptStart -> { addPrompt(at.line); "" }
-            Hit.OutputStart -> { outStart = at; outAt = now; cmdPrompt = prompts.lastOrNull(); tidy?.let { t -> t.outStart = at }; "" }
+            Hit.PromptStart -> { addPrompt(at.line); typingFrom = at.line; "" }
+            Hit.OutputStart -> { typingFrom?.let { markCommand(it, at) }; typingFrom = null; outStart = at; outAt = now; cmdPrompt = prompts.lastOrNull(); tidy?.let { t -> t.outStart = at }; "" }
             is Hit.OutputEnd -> {
                 outStart?.let { lastOutput = it to at }; outStart = null
                 // 1.7.0: a command that failed: its prompt gets a red mark on the scrollbar
@@ -116,6 +125,31 @@ class PromptMarks {
         for (r in row..at.row) screen(r)?.let { out[it] = true }
         out[at.line] = true
         return out
+    }
+
+    /** 1.19.0: the rows from the prompt at [from] down to the row before the output starting at [at] hold the command. */
+    private fun markCommand(from: TerminalLine, at: Spot) {
+        val screen = screenLine ?: return
+        for (r in at.row - 1 downTo maxOf(0, at.row - MAX_CMD_ROWS)) {
+            if (screen(r) !== from) continue
+            for (k in r until at.row) screen(k)?.let { cmdLines[it] = it.text }
+            break
+        }
+        if (cmdLines.size > MAX_CMD_LINES) {
+            val it = cmdLines.keys.iterator()
+            var drop = cmdLines.size - MAX_CMD_LINES / 2
+            while (it.hasNext() && drop-- > 0) { it.next(); it.remove() }
+        }
+    }
+
+    /** 1.19.0: [l] holds a command as typed (the highlighter leaves those alone: only output is coloured). */
+    @Synchronized fun isCommand(l: TerminalLine): Boolean = cmdLines[l]?.let { it == l.text } == true
+
+    /** 1.19.0: the lines of the prompt being typed at now, from where it began down to screen row [cursorRow]. */
+    @Synchronized fun typingLines(cursorRow: Int, line: (Int) -> TerminalLine?): List<TerminalLine> {
+        val from = typingFrom ?: return emptyList()
+        for (r in cursorRow downTo maxOf(0, cursorRow - MAX_CMD_ROWS)) if (line(r) === from) return (r..cursorRow).mapNotNull(line)
+        return emptyList()
     }
 
     private fun addPrompt(l: TerminalLine) {
@@ -167,7 +201,7 @@ class PromptMarks {
     }
 
     /** A new connection in the same terminal: what the old one started doesn't pair with the new one's marks. */
-    @Synchronized fun newSession(): Int { outStart = null; outAt = 0; tidy = null; lastReport = null; cmdPrompt = null; return ++session }
+    @Synchronized fun newSession(): Int { outStart = null; outAt = 0; tidy = null; lastReport = null; cmdPrompt = null; typingFrom = null; return ++session }
 
     /** Which connection marks belong to now ([newSession] moves it on); a [MarkWatch] passes the one it was made for. */
     @Volatile var session = 0
@@ -177,6 +211,7 @@ class PromptMarks {
     @Synchronized fun prunePrompts(present: (TerminalLine) -> Boolean) {
         val n = prompts.size + failed.size
         prompts.retainAll { present(it) }; failed.keys.removeIf { !present(it) }; took.keys.removeIf { !present(it) }
+        cmdLines.keys.removeIf { !present(it) }
         if (prompts.size + failed.size != n) rev++
     }
 
@@ -223,6 +258,10 @@ class PromptMarks {
             }
         }
         cmdPrompt = cmdPrompt?.let { cp -> map[cp]?.let { o -> locate(o.first, o.second)?.line } }
+        // 1.19.0: command lines follow along (each to the line now holding its first character)
+        val cl = cmdLines.keys.toList(); cmdLines.clear()
+        for (l in cl) { val o = map[l] ?: continue; locate(o.first, o.second)?.let { cmdLines[it.line] = it.line.text } }
+        typingFrom = typingFrom?.let { tf -> map[tf]?.let { o -> locate(o.first, o.second)?.line } }
         rev++
         outStart = move(outStart)
         lastOutput = lastOutput?.let { (a, z) -> move(a)!! to move(z)!! }
@@ -231,7 +270,7 @@ class PromptMarks {
     }
 
     @Synchronized private fun lines(): List<TerminalLine> =
-        prompts + listOfNotNull(cmdPrompt, outStart?.line, lastOutput?.first?.line, lastOutput?.second?.line, lastReport?.line, tidy?.from?.line, tidy?.keep?.first?.line, tidy?.keep?.second?.line, tidy?.outStart?.line)
+        prompts + cmdLines.keys + listOfNotNull(typingFrom, cmdPrompt, outStart?.line, lastOutput?.first?.line, lastOutput?.second?.line, lastReport?.line, tidy?.from?.line, tidy?.keep?.first?.line, tidy?.keep?.second?.line, tidy?.outStart?.line)
 
     companion object {
         const val MAX_PROMPTS = 2_000
@@ -291,6 +330,9 @@ class PromptMarks {
         }
 
         const val MAX_TIDY_ROWS = 12
+        /** 1.19.0: a typed command this many rows long (wrapped) or longer isn't tracked as one. */
+        const val MAX_CMD_ROWS = 40
+        private const val MAX_CMD_LINES = 8_000
         const val TIDY_MS = 5_000L
 
         /**
@@ -343,7 +385,8 @@ class PromptMarks {
         fun clearUp(t: com.jediterm.terminal.Terminal, b: TerminalTextBuffer, n: Int) {
             t.cursorUp(n); t.carriageReturn(); t.eraseInDisplay(0)
             val row = t.cursorY - 1
-            if (row in 0 until b.height) keepBlank(b.getLine(row))
+            // 1.19.0: under the buffer lock (the highlighter reads lines under it); the lock is reentrant
+            if (row in 0 until b.height) { b.lock(); try { keepBlank(b.getLine(row)) } finally { b.unlock() } }
         }
 
         /** [l] with no characters but a piece of text in it becomes a plain blank line (kept when the width changes). */

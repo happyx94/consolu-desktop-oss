@@ -39,6 +39,26 @@ class OutputWordsTest {
         assertEquals(listOf("error" to Level.ERROR), words("error 0x80070005"))
     }
 
+    /** 1.19.0 (review N4): a 0 right after a singular word is a value, not a count of none. */
+    @Test fun aZeroAfterOneWordIsAValue() {
+        assertEquals(listOf("error" to Level.ERROR), words("error: 0 is out of range"))
+        assertEquals(listOf("Warning" to Level.WARNING), words("Warning: 0 bytes free on /var"))
+        assertEquals(emptyList<Any>(), words("Error: 0"))
+        assertEquals(emptyList<Any>(), words("Warnings: 0 (ignored)"))
+    }
+
+    /** 1.19.0 (review S8): Chinese counts of none. */
+    @Test fun aChineseCountOfNoneIsNotAProblem() {
+        assertEquals(emptyList<Any>(), words("沒有錯誤"))
+        assertEquals(emptyList<Any>(), words("编译完成，没有错误"))
+        assertEquals(emptyList<Any>(), words("0 個錯誤，0 個警告"))
+        assertEquals(emptyList<Any>(), words("無警告"))
+        assertEquals(emptyList<Any>(), words("錯誤：0"))
+        assertEquals(listOf("錯誤" to Level.ERROR), words("共 10 個錯誤"))
+        assertEquals(listOf("錯誤" to Level.ERROR), words("錯誤：0x80070005"))
+        assertEquals(listOf("錯誤" to Level.ERROR), words("錯誤：20 個檔案無法讀取"))
+    }
+
     @Test fun chineseOutput() {
         assertEquals(listOf("錯誤" to Level.ERROR), words("套件安裝發生錯誤"))
         assertEquals(listOf("警告" to Level.WARNING, "失敗" to Level.ERROR), words("警告：連線失敗"))

@@ -2,6 +2,7 @@ package com.lulabs.consolu.desktop.session
 
 import com.lulabs.consolu.core.model.Host
 import com.lulabs.consolu.core.model.HostAuth
+import com.lulabs.consolu.core.model.Route
 import com.lulabs.consolu.service.Prompt
 import com.lulabs.consolu.service.SessionInfo
 import com.lulabs.consolu.service.SessionState
@@ -86,5 +87,53 @@ class SignInQueueTest {
         assertTrue(book.answered("s1", emptyList()))
         book.forget("s1")
         assertFalse(book.answered("s1", emptyList()))
+    }
+
+    /** 1.19.0 (review S2): a jump host on the way that asks makes the host behind it ask too. */
+    @Test fun aJumpHostThatAsksCounts() {
+        val saved = setOf("ref-saved")
+        val gatePw = host("gate-pw", HostAuth.AskEveryTime)
+        val gateKey = host("gate-key", HostAuth.Key("k1"))
+        val gateSaved = host("gate-saved", HostAuth.Password("ref-saved"))
+        val hosts = listOf(gatePw, gateKey, gateSaved).associateBy { it.id }
+        fun behind(id: String, vararg via: String) = host(id, HostAuth.Key("k2")).copy(route = Route.Jump(via.toList()))
+        assertTrue(SignInQueue.asks(behind("t1", "gate-pw"), { hosts[it] }) { it in saved })
+        assertFalse(SignInQueue.asks(behind("t2", "gate-key"), { hosts[it] }) { it in saved })
+        assertFalse(SignInQueue.asks(behind("t3", "gate-saved"), { hosts[it] }) { it in saved })
+        assertTrue(SignInQueue.asks(behind("t4", "gate-key", "gate-pw"), { hosts[it] }) { it in saved })
+        // a typed-in hop (user@host) has nothing saved: it asks
+        assertTrue(SignInQueue.asks(behind("t5", "ssh://ops@192.0.2.7:22"), { hosts[it] }) { it in saved })
+        // a hop that can't be found: the chain won't dial, so it doesn't hold anyone up
+        assertFalse(SignInQueue.asks(behind("t6", "gone"), { hosts[it] }) { it in saved })
+    }
+
+    /** 1.19.0 (review S1): trust is recorded before the open questions are read, and checked again for a late one. */
+    @Test fun aQuestionThatArrivesWhileTrustingIsNotAskedAgain() {
+        val book = PromptBook()
+        val a = Prompt.HostKey(info("s1"), "gate-id", "ssh-ed25519", "SHA256:aaa")
+        val late = Prompt.HostKey(info("s2"), "gate-id", "ssh-ed25519", "SHA256:aaa")
+        assertFalse(book.offered(a, 0))
+        assertFalse(book.offered(late, 0))   // came in before the trust, but after any snapshot the caller took
+        book.markTrusted(a, 500)
+        assertTrue(book.trustedNow(late, 600))
+        assertEquals(listOf(late), book.sameKey(a, listOf(a, late)))
+        assertFalse(book.trustedNow(Prompt.Password(info("s3"), "Password:", false), 600))
+        assertFalse(book.trustedNow(late, 500 + PromptBook.TRUST_MS + 1))
+    }
+
+    /** 1.19.0 (review S7): several sessions saving the same trusted key at once leave one known-hosts entry. */
+    @Test fun trustingTheSameKeyFromManyThreadsKeepsOneEntry() {
+        val dir = java.nio.file.Files.createTempDirectory("kh119").toFile()
+        try {
+            val store = com.lulabs.consolu.data.KnownHostsStore(java.io.File(dir, "known_hosts.json"), com.lulabs.consolu.data.Notifier { it.run() })
+            val blob = ByteArray(51) { it.toByte() }
+            val start = java.util.concurrent.CountDownLatch(1)
+            val threads = (1..8).map { Thread { start.await(); store.trust("gate:22", "ssh-ed25519", blob, "gate") } }
+            threads.forEach { it.start() }
+            start.countDown()
+            threads.forEach { it.join(10_000) }
+            assertEquals(1, store.all().size)
+            assertEquals(1, com.lulabs.consolu.data.KnownHostsStore(java.io.File(dir, "known_hosts.json"), com.lulabs.consolu.data.Notifier { it.run() }).all().size)
+        } finally { dir.deleteRecursively() }
     }
 }

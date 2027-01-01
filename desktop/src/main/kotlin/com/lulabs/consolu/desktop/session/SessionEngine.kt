@@ -9,6 +9,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import com.lulabs.consolu.core.fwd.ConnectionBudget
 import com.lulabs.consolu.core.fwd.ForwardAddress
+import com.lulabs.consolu.core.fwd.ForwardState
+import com.lulabs.consolu.core.model.ForwardKind
+import com.lulabs.consolu.core.model.ForwardSpec
 import com.lulabs.consolu.core.model.Host
 import com.lulabs.consolu.core.model.QuickConnect
 import com.lulabs.consolu.data.AppStores
@@ -296,6 +299,7 @@ class SessionEngine(
             if (i == null) { // closed by the registry (shell ended with no lease, host deleted…)
                 t.sessionId = null
                 t.info = t.info?.copy(state = SessionState.DISCONNECTED)
+                prompts.forget(sid) // 1.19.0: a session that ended on its own leaves nothing behind in the prompt book
                 dropFiles(t, carry = true)
             } else {
                 if (i.state == SessionState.RECONNECTING) t.dropped = true
@@ -338,6 +342,8 @@ class SessionEngine(
         if (tab.dropped) Broadcast.leaveOutReconnected(this, tab) else Broadcast.announceJoined(this, tab)
         if (withUi) {
             val view = tab.terminal ?: TerminalView { shell.openBrowser(it) }.also { v ->
+                // 1.19.0: a printed web address on the server itself opens through a port forward ([openWebLink])
+                v.openPrinted = { url, away -> openWebLink(tab, url, away) }
                 tab.terminal = v; v.setDark(dark)
                 // right-click paste of several lines with no bracketed paste: ask first (each line would run as it lands)
                 v.confirmPaste = { req, go -> shell.present { close -> PasteCard(req, go, close) { v.focus() } } }
@@ -414,11 +420,13 @@ class SessionEngine(
             activate(existing.id)
             return
         }
-        val tab = Tab("tab-" + tabNo.incrementAndGet(), host, routeId)
-        tabList.add(tab)
+        val tab = newTab(host, routeId)
         connect(tab)
         activate(tab.id)
     }
+
+    /** 1.19.0: one place that makes a new tab for [host], for [open] and for a tab Connect all holds back. */
+    private fun newTab(host: Host, routeId: String?): Tab = Tab("tab-" + tabNo.incrementAndGet(), host, routeId).also { tabList.add(it) }
 
     /** Opening [t]'s host again dials it: no session yet, failed, ended, or waiting out a long pause before its next try. */
     private fun dialsOnOpen(t: Tab): Boolean {
@@ -439,14 +447,15 @@ class SessionEngine(
      */
     fun openAll(hosts: List<Host>) {
         for (h in hosts) {
-            val asks = SignInQueue.asks(h) { ref -> try { stores.vault.contains(ref) } catch (_: Exception) { false } }
+            // 1.19.0: a jump host on the way that asks counts too
+            val asks = SignInQueue.asks(h, { id -> try { stores.hosts.get(id) } catch (_: Exception) { null } }) { ref -> try { stores.vault.contains(ref) } catch (_: Exception) { false } }
             val existing = primaryTab(h.id)?.let { tabById(it) }
             // already waiting its turn from an earlier Connect all: it keeps its place
             if (existing != null && existing.pending && existing.waitingTurn) continue
             // only a host that really dials now asks now: a tab that is signed in (or still connecting) doesn't
             val dials = existing == null || dialsOnOpen(existing)
             if (asks && dials && signIns.busy { id -> pastSignIn(id) }) {
-                val tab = existing ?: Tab("tab-" + tabNo.incrementAndGet(), h, null).also { tabList.add(it) }
+                val tab = existing ?: newTab(h, null)
                 if (existing != null) {
                     if (existing.host.hostname != h.hostname) { existing.exactCwd = false; existing.cwdHost = null }
                     existing.host = h
@@ -478,6 +487,59 @@ class SessionEngine(
         if (next != null) tabById(next)?.let { t -> t.pending = false; t.waitingTurn = false; if (t.sessionId != null) reconnect(t.id) else connect(t) }
         if (signIns.idle()) (it.source as javax.swing.Timer).stop()
     }
+
+    /** 1.19.0: what the last web link opened through a forward went to (checks): the address on this PC. */
+    @Volatile internal var lastWebLink: String? = null
+    /** 1.19.0: server ports with a forward being started for a link right now (a second quick Ctrl+click waits for it). */
+    private val webStarting = HashMap<String, MutableList<String>>()
+
+    /**
+     * 1.19.0: a web address printed in [tab] was Ctrl+clicked (or opened from the menu); any thread. An address on the
+     * server itself (`http://localhost:5173/`, `http://127.0.0.1:8888/?token=…`) opens through a port forward to that
+     * port: one this tab already has, or a new one-off forward listening on the same port here when it's free (the next
+     * free one if not). The browser then opens the address at 127.0.0.1 on this PC (not "localhost", which a browser
+     * may try as ::1 first, where another app could be listening). Anything else, or a line printed while the shell was
+     * inside another ssh ([away]; that server's localhost isn't this tab's), opens as it is.
+     */
+    internal fun openWebLink(tab: Tab, url: String, away: String? = null) {
+        val W = com.lulabs.consolu.desktop.fwd.LocalWebLink
+        val port = W.serverPort(url)
+        if (port == null || away != null) { shell.openBrowser(url); return }
+        notifier.post(Runnable {
+            val sid = tab.sessionId
+            if (sid == null || tab.state != TabState.CONNECTED) { shell.notify(tr("weblink.notConnected")); return@Runnable }
+            val key = "$sid:$port"
+            webStarting[key]?.let { waiting -> waiting.add(url); return@Runnable }
+            val now = forwards.list(sid)
+            val have = now.firstOrNull { it.spec.kind == ForwardKind.LOCAL && it.state == ForwardState.LISTENING && it.spec.destPort == port && W.isServerItself(it.spec.destHost) }
+            if (have != null) { go(W.onThisPc(url, have.spec.bindPort)); return@Runnable }
+            val taken = now.filter { it.state == ForwardState.LISTENING || it.state == ForwardState.STARTING }.map { it.spec.bindPort }.toSet()
+            webStarting[key] = ArrayList()
+            worker.execute {
+                val bind = W.pickBind(port, taken) { p -> W.freeHere(p) }
+                notifier.post(Runnable {
+                    if (bind == null) { webStarting.remove(key); shell.notify(tr("weblink.noPort", port)); return@Runnable }
+                    val spec = ForwardSpec(id = "fwd-web-" + port + "-" + java.util.UUID.randomUUID().toString().take(6), kind = ForwardKind.LOCAL,
+                        bindPort = bind, destHost = W.destHost(url), destPort = port, label = tr("weblink.label", port))
+                    forwards.start(sid, spec) { r ->
+                        val also = webStarting.remove(key).orEmpty()
+                        if (r.state == ForwardState.LISTENING) {
+                            go(W.onThisPc(url, bind))
+                            for (u in also) if (u != url) go(W.onThisPc(u, bind))
+                            shell.notify(when {
+                                bind == port -> tr("weblink.forwarded", port)
+                                port < ForwardSpec.MIN_BIND_PORT -> tr("weblink.forwardedLow", port, bind)
+                                else -> tr("weblink.forwardedOther", port, bind)
+                            })
+                        } else shell.notify(com.lulabs.consolu.desktop.fwd.forwardStateText(r))
+                    }
+                })
+            }
+        })
+    }
+
+    /** Opens [url] in the browser off the UI thread (it can take seconds). */
+    private fun go(url: String) { lastWebLink = url; worker.execute { shell.openBrowser(url) } }
 
     /** Opens [host] and returns its tab (tests / panels). */
     fun openTab(host: Host, routeId: String? = null): Tab { open(host, routeId); return tabList.first { it.host.id == host.id } }

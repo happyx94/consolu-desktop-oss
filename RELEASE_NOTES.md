@@ -1,36 +1,35 @@
-# Consolu for Windows 1.18.0
+# Consolu for Windows 1.19.0
 
-Errors stand out in the terminal, and Connect all asks fewer questions.
+Open a server's localhost in your browser with one Ctrl+click, and error colouring that only flags real problems.
 
 ## New
 
-- **Errors and warnings stand out.** Words like error, failed, fatal, Permission denied and warning are coloured in the terminal output (red for errors, yellow for warnings), on screen and in the scrollback, so a problem in a long log or build is easy to spot. One word per line is coloured: the first error word, or the first warning word if there's no error. Only whole words count: `error.log`, `/srv/errors/` and `--fail-fast` stay as they are, and "0 errors" or "no warnings" isn't flagged. Programs that colour their own output keep their colours, and full-screen programs such as vim, less and htop are left alone. Turn it off in Settings → Terminal.
+- **Open a server's localhost in your browser.** When a dev server, Jupyter or any web app on the server prints an address like `http://localhost:5173/` or `http://127.0.0.1:8888/?token=…`, Ctrl+click it in the SSH tab. Consolu forwards that port from the server and opens it in your browser on this PC at 127.0.0.1, path and token included. It uses the same port here when it's free (the next free one if not), reuses a forward you already have to that port, and tells you which port it picked. The forward shows in Port forwards, where you can stop it. Other addresses open as before.
 
 ## Improved
 
-- **Connect all on hosts behind a new jump host** asks for the jump host's key once. Trusting it answers the same question for every other host going through it.
-- **Connect all on hosts that need a password** asks one host at a time. The next host only starts connecting once you've answered the one before, so none of them times out on the server while its question waits behind another. A waiting tab shows as connecting and connects at once if you open it.
-- Connect all now switches to the first host's own tab (not a duplicate of it), counts the tabs it really opened, asks first only when more than 8 *new* tabs would open, and reconnects a tab that is waiting to retry.
-- The Connect all button names its group for screen readers and in its tooltip ("Connect all 3 hosts in Web").
+- **Commands you type aren't coloured.** `echo build failed`, `grep error app.log` and `git commit -m "fix error"` no longer light up, neither while you type them nor after they ran. Only the output is checked.
+- **"No errors" isn't a problem.** 「沒有錯誤」, 「0 個錯誤」, 「錯誤：0」 and "0 errors" style lines aren't coloured. A 0 after a single word ("error: 0 is out of range", "Warning: 0 bytes free") is still flagged, since it's a value there, not a count.
+- Connect all: a host behind a jump host that needs a password now waits its turn too, not only hosts that ask for their own password.
+- Lines far back in a long scrollback are checked for error words too, a chunk at a time, instead of only the last few thousand lines.
 
 ## Fixes
 
-- With a two-line prompt, the blank line above it could disappear when a new pane (Split, Duplicate) changed width right after opening in the same folder.
-- 繁體中文: Connect all's notices read more naturally.
+- A session that ends no longer leaves its sign-in questions behind in memory.
 
 ## Tested on every build
 
-On top of the 1.17.0 checks, each build now also goes through:
+On top of the 1.18.0 checks, each build now also goes through:
 
-- a search that narrows a group: the header counts the hosts shown, the button names the group, and Connect all opens exactly those, without asking (English and 繁體中文)
-- two hosts behind a jump host whose key is new: one Trust connects both
-- two hosts that need a password: the second waits until the first is answered, then asks
-- error and warning words coloured on screen and in the scrollback, a file name like error.log left alone, and the switch in Settings turning it off and on (English and 繁體中文)
-- the blank line above a two-line prompt surviving a width change
-- the divider, Move pane and closed-tab memory checks now wait for what they check, so a busy build machine no longer fails them
+- a command whose output is coloured while the command line itself isn't, and text typed at the prompt staying uncoloured until it's cleared
+- 「沒有錯誤」, 「0 個錯誤」 and "Found 0 errors" left alone next to a real Chinese error that is coloured
+- a localhost address printed in the terminal, Ctrl+clicked: it opens at 127.0.0.1 on the server's own port when that's free here and on the next port when it isn't, through a forward that really reaches the server's port; a second click reuses it; a link printed inside another ssh and an address elsewhere open unchanged (English and 繁體中文)
+- the real-shell prompt tests wait longer on a busy build machine instead of failing
 
 ## Known issues
 
+- Telling a command you typed from its output needs the shell to mark where output starts (the lines in Settings → Terminal). Without them, a typed command line can still be coloured once it has run; text at the prompt before Enter never is.
+- A localhost address opened with Ctrl+click keeps its port forward until you stop it in Port forwards or the tab closes. A link printed while the shell was inside another ssh opens as it is, since that localhost isn't this tab's server. Only addresses printed as text are forwarded; a link whose target is hidden behind other text (OSC 8) opens as before.
 - Only a fixed set of words is coloured (error, failed, fatal, denied, refused, warning, deprecated and a few more, plus 錯誤, 失敗 and 警告). The list can't be edited yet; the colouring can be turned off in Settings → Terminal. A word the program printed in its own colour keeps that colour.
 - When Connect all holds a host back until the one before it has signed in, a sign-in still open after a minute stops holding up the rest.
 - Telling that the shell is inside another ssh is a best guess from what you type and what the shell prints. `ssh host command` (a one-off command) doesn't count as being there, and printing a line that reads exactly like "Connection to host closed." counts as leaving. It can't see an ssh end that prints nothing (`ssh -q`, `LogLevel QUIET`, Ctrl+C at the password or host-key prompt), and it can't see ssh run inside tmux or screen. If the guess is wrong, the notice's buttons still open the path on this server, or clear the guess with **I'm back on …**.
@@ -41,39 +40,38 @@ On top of the 1.17.0 checks, each build now also goes through:
 - Scrollbar marks, command times, Jump and Copy last output only know about commands run since the tab opened, and need the shell to mark them (see Settings → Terminal).
 - Copying a wrapped line where a wide character (Chinese, Japanese, Korean) didn't fit in the last column adds a space before it. The terminal stores that empty cell as an ordinary space, so it can't be told apart from one you typed.
 
-# Consolu for Windows 1.18.0（繁體中文）
+# Consolu for Windows 1.19.0（繁體中文）
 
-終端機裡的錯誤一眼就看到，「全部連線」也少問幾次。
+Ctrl+點一下就能在瀏覽器開啟伺服器的 localhost，錯誤上色也只標出真正的問題。
 
 ## 新功能
 
-- **錯誤和警告一眼就看到。** 終端機輸出裡的 error、failed、fatal、Permission denied、warning 等字會上色（錯誤是紅色，警告是黃色），畫面上和捲動紀錄裡都一樣，長長的紀錄或建置輸出裡也能馬上找到問題。每一行只標一個字：第一個錯誤字詞；沒有錯誤時，標第一個警告字詞。只認完整的字：`error.log`、`/srv/errors/`、`--fail-fast` 不會上色，「0 errors」或「no warnings」也不會被標出來。程式自己上色的輸出維持原本的顏色，vim、less、htop 這類全螢幕程式也不受影響。可以在「設定 → 終端機」關閉。
+- **在瀏覽器開啟伺服器的 localhost。** 伺服器上的開發伺服器、Jupyter 或任何網頁應用程式印出 `http://localhost:5173/`、`http://127.0.0.1:8888/?token=…` 這類網址時，在 SSH 分頁裡 Ctrl+點選它。Consolu 會從伺服器轉送那個連接埠，並在這台電腦的瀏覽器以 127.0.0.1 開啟，路徑和 token 都保留。這台電腦的同一個連接埠沒被佔用時就用它（被佔用時改用下一個可用的），已經有轉送到那個連接埠時會直接沿用，也會告訴你用了哪個連接埠。轉送會列在「連接埠轉送」裡，可以在那裡停止。其他網址照舊開啟。
 
 ## 改進
 
-- **經由同一台新跳板主機的主機按「全部連線」**，只會問一次跳板主機的金鑰。信任之後，其他經由它的主機也一併回答。
-- **需要密碼的主機按「全部連線」**，會一台一台問。前一台回答完，下一台才開始連線，所以不會有主機在等候時被伺服器判定逾時。等候中的分頁顯示為連線中，打開它就會馬上連線。
-- 「全部連線」現在會切換到第一台主機本身的分頁（不是它的複製分頁），通知裡的數字是實際開啟的分頁數；只有超過 8 個*新*分頁時才會先問；正在等候重試的分頁會立刻重新連線。
-- 「全部連線」按鈕的螢幕報讀文字和提示會寫出群組名稱（「全部連線：Web（3 台）」）。
+- **你輸入的指令不會上色。** `echo build failed`、`grep error app.log`、`git commit -m "fix error"` 不論是輸入中還是執行後都不會再上色，只檢查輸出。
+- **「沒有錯誤」不是問題。** 「沒有錯誤」、「0 個錯誤」、「錯誤：0」和「0 errors」這類的行不會上色。單一字詞（非複數）後面接 0（「error: 0 is out of range」、「Warning: 0 bytes free」）仍會標出，因為那裡的 0 是數值，不是數量。
+- 「全部連線」：經由需要密碼的跳板主機連線的主機，現在也會排隊等候，不只是自己需要密碼的主機。
+- 很長的捲動紀錄裡，較早的內容現在也會檢查錯誤字詞（分批處理），不再只看最後幾千行。
 
 ## 修正
 
-- 使用兩行提示字元時，新窗格（分割、複製分頁）在同一個資料夾開啟後如果馬上改變寬度，提示字元上方的空白行可能會消失。
-- 繁體中文：「全部連線」的通知讀起來更自然。
+- 連線結束後，不會再把它的登入詢問留在記憶體裡。
 
 ## 每個版本都會測試
 
-除了 1.17.0 的檢查，每個版本現在還會測試：
+除了 1.18.0 的檢查，每個版本現在還會測試：
 
-- 用搜尋縮小群組：標題顯示目前列出的台數，按鈕寫出群組名稱，「全部連線」只開啟這幾台，也不會先問（英文和繁體中文）
-- 兩台經由新跳板主機的主機：按一次「信任」兩台都連上
-- 兩台需要密碼的主機：第二台等第一台回答完才詢問
-- 錯誤和警告字詞在畫面上和捲動紀錄裡都會上色，error.log 這種檔名不會，設定裡的開關可以關閉和開啟（英文和繁體中文）
-- 兩行提示字元上方的空白行在寬度改變後仍然保留
-- 分隔線、移動窗格和關閉分頁後釋放記憶體的檢查，改成等到要檢查的結果出現，忙碌的建置機器不會再讓它們失敗
+- 指令的輸出會上色，指令那一行本身不會；在提示字元輸入的文字在清除前都不會上色
+- 「沒有錯誤」、「0 個錯誤」、「Found 0 errors」不會上色，旁邊真正的中文錯誤會上色
+- 終端機裡印出的 localhost 網址，Ctrl+點選後：這台電腦的同一個連接埠沒被佔用時就用它、被佔用時改用下一個，以 127.0.0.1 開啟，經由真的連到伺服器連接埠的轉送；再點一次會沿用同一個轉送；在另一個 ssh 裡印出的網址和其他網址照原樣開啟（英文和繁體中文）
+- 用真實 shell 的提示字元測試在忙碌的建置機器上會多等一會兒，不會因此失敗
 
 ## 已知問題
 
+- 要分辨你輸入的指令和它的輸出，shell 需要標出輸出從哪裡開始（「設定 → 終端機」裡的那幾行）。沒有這幾行時，指令執行後那一行仍可能上色；按 Enter 之前在提示字元輸入的文字則一律不會上色。
+- 用 Ctrl+點選開啟的 localhost 網址，它的連接埠轉送會一直開著，直到你在「連接埠轉送」停止它或關閉分頁。shell 在另一個 ssh 裡時印出的網址會照原樣開啟，因為那裡的 localhost 不是這個分頁的伺服器。只有以文字印出的網址會轉送；目標藏在其他文字後面的連結（OSC 8）照舊開啟。
 - 只有固定的一組字會上色（error、failed、fatal、denied、refused、warning、deprecated 等，以及錯誤、失敗、警告），目前還不能自訂；可以在「設定 → 終端機」關閉。程式自己上色的字維持原本的顏色。
 - 「全部連線」讓主機等前一台登入完才連線時，前一台的登入超過一分鐘還沒完成，就不再擋住後面的主機。
 - 判斷 shell 是否在另一個 ssh 裡，是依你輸入的內容和 shell 印出的文字推測。`ssh 主機 指令`（一次性指令）不算進去；印出一行和「Connection to 主機 closed.」一模一樣的文字會被當成離開。ssh 結束時什麼都沒印（`ssh -q`、`LogLevel QUIET`、在密碼或主機金鑰提示時按 Ctrl+C）就看不出來，在 tmux 或 screen 裡執行的 ssh 也看不出來。猜錯時，通知上的按鈕仍然可以在這台伺服器開啟路徑，或用 **我已回到 …** 清除判斷。

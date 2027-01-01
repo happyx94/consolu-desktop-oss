@@ -909,7 +909,16 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     ck("reopen: the palette lists Reopen closed tab", waitUntil(3_000) { UiProbe.rects["palette-field"] != null } && sw2 {
         com.lulabs.consolu.desktop.ui.PaletteModel.filter(com.lulabs.consolu.desktop.ui.paletteEntries(app, true) { }, "reopen closed").firstOrNull()?.id == "act:reopen_closed" })
     // 1.7.0: Enter only once the palette itself has the typed query and selects that entry (keys arrive late under load)
-    ck("reopen: Reopen closed tab is selected (${UiProbe.texts["palette-sel"]})", waitUntil(15_000) { UiProbe.texts["palette-sel"] == "act:reopen_closed" })
+    // 1.19.0: the keys can land before the field has the keyboard on a busy machine: if nothing is selected after a
+    // while, click the field again, select what's there and type the query once more (at most twice)
+    var sel = waitUntil(8_000) { UiProbe.texts["palette-sel"] == "act:reopen_closed" }
+    for (i in 1..2) {
+        if (sel) break
+        click(w, "palette-field"); Thread.sleep(300)
+        chord(KeyEvent.VK_CONTROL, KeyEvent.VK_A); typeKeys("reopen closed")
+        sel = waitUntil(8_000) { UiProbe.texts["palette-sel"] == "act:reopen_closed" }
+    }
+    ck("reopen: Reopen closed tab is selected (${UiProbe.texts["palette-sel"]})", sel)
     shot(w, File(out, "13-palette-reopen.png"), 300)
     chord(KeyEvent.VK_ENTER)
     ck("reopen: the tab is back with both panes, split", waitUntil(15_000) { engine.tabObjects.size == 2 && engine.tabObjects.map { it.group }.distinct().size == 1 && engine.layoutOf(engine.tabObjects[0].group) != null })
@@ -918,7 +927,7 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     shot(w, File(out, "14-reopened.png"), 300)
     // a pane whose shell exits isn't a tab the user closed: not remembered
     ck("reopen: reopened panes settled", waitUntil(15_000) { engine.tabObjects.all { it.typing == null } } && engine.tabObjects.all { settled(it, 600, 10_000) })
-    sw { engine.tabObjects.last().terminal!!.focus(); engine.activate(engine.tabObjects.last().id) }; Thread.sleep(400)
+    sw { engine.tabObjects.lastOrNull()?.let { l -> l.terminal?.focus(); engine.activate(l.id) } }; Thread.sleep(400)
     typeKeys("exit\n")
     ck("reopen: a pane whose shell exited closes", waitUntil(15_000) { engine.tabObjects.size == 1 })
     ck("negative control: … and isn't offered for reopening", engine.closedTabs.isEmpty())
@@ -1459,6 +1468,7 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     batch116Check(app, engine, lab, w, out, dir)
     batch117Check(app, engine, lab, w, out)
     batch118Check(app, engine, lab, w, out)
+    batch119Check(app, engine, lab, w, out, echoPort)
     setClip("")
 }
 
@@ -2902,4 +2912,138 @@ private fun batch118Check(app: AppState, engine: SessionEngine, lab: Host, w: ja
     }
     sw { app.setLanguage("en"); app.toast(""); app.nav = Nav.SESSIONS }
     closeAll()
+}
+
+/**
+ * 1.19.0: what you type is never coloured (a finished command line, and text at the prompt before Enter), nor a Chinese
+ * "no errors" line; and a server's localhost address Ctrl+clicked in the terminal opens through a port forward.
+ */
+private fun batch119Check(app: AppState, engine: SessionEngine, lab: Host, w: java.awt.Window, out: File, echoPort: Int) {
+    fun closeAll() { sw { engine.closeTabs(engine.tabObjects.map { it.id }) }; waitUntil(5_000) { engine.tabObjects.isEmpty() } }
+    closeAll()
+    markOutput = true
+    try {
+        sw { app.setLanguage("en"); app.toast(""); app.connect(lab); app.nav = Nav.SESSIONS }
+        val t = engine.tabObjects.firstOrNull { it.host.id == lab.id }
+        ck("calmer colours: tab connects", waitUntil(40_000) { live(t) })
+        val hl = t?.terminal?.highlights
+        fun marked() = hl?.marked().orEmpty()
+        fun wordsOf(line: String) = marked().filter { it.first == line }.map { it.second }
+        // ---- a command you ran: its output is coloured, the command line itself isn't
+        val bad = "build failed with 2 errors"
+        sw { t?.terminal?.type("echo $bad\r") }
+        ck("typed command: the output's failed is coloured (${marked()})", waitUntil(5_000) { wordsOf(bad) == listOf(listOf("failed")) })
+        ck("typed command: the command line \"$ echo $bad\" isn't (${marked()})", settled(t, 400, 5_000) && wordsOf("$ echo $bad").isEmpty())
+        // ---- text at the prompt, no Enter yet
+        val typing = "git commit -m fix error"
+        sw { t?.terminal?.type(typing) }
+        ck("typing: the text shows at the prompt", waitUntil(5_000) { screenOf(t).lines().any { it.trimEnd() == "$ $typing" } })
+        ck("typing: nothing on that line is coloured (${marked()})", settled(t, 400, 5_000) && wordsOf("$ $typing").isEmpty())
+        shot(w, File(out, "80-typed-not-coloured.png"), 200)
+        sw { t?.terminal?.type("\u007f".repeat(typing.length)) }
+        ck("typing: cleared again", waitUntil(5_000) { screenOf(t).lines().none { it.contains(typing) } })
+        // ---- "no errors" in Chinese and English is no problem; a real Chinese error is
+        val none = "編譯完成，沒有錯誤"
+        val zero = "0 個錯誤"
+        val en0 = "Found 0 errors"
+        val real = "編譯錯誤：找不到檔案"
+        for (l in listOf(none, zero, en0, real)) sw { t?.terminal?.type("echo $l\r") }
+        ck("no errors: the real Chinese error is coloured (${marked()})", waitUntil(5_000) { wordsOf(real) == listOf(listOf("錯誤")) })
+        ck("no errors: 沒有錯誤 / 0 個錯誤 / 0 errors aren't (${marked()})", settled(t, 400, 5_000) &&
+            wordsOf(none).isEmpty() && wordsOf(zero).isEmpty() && wordsOf(en0).isEmpty())
+        shot(w, File(out, "81-no-errors-zh.png"), 200)
+        ck("shell setup: the bash and zsh lines mark where a command starts and ends",
+            listOf("bash", "zsh").all { sh -> com.lulabs.consolu.desktop.term.ShellSetup.snippet(sh).let { it.contains("133;C") && it.contains("133;D") } })
+
+        // ---- a server's localhost address opens through a port forward
+        val opened = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        com.lulabs.consolu.desktop.platform.Platform.openBrowserHook = { u -> opened.set(u); true }
+        try {
+            for (lang in listOf("en", "zh_TW")) {
+                opened.set(null); sw { app.setLanguage(lang); app.toast("") }
+                sw { engine.forwards.list(t!!.sessionId!!).forEach { f -> engine.forwards.stop(t.sessionId!!, f.spec.id) } }
+                waitUntil(5_000) { engine.forwards.listeningCount(t!!.sessionId!!) == 0 }
+                val url = "http://localhost:$echoPort/app?x=1"
+                val printed = "Local:   $url"
+                sw { t?.terminal?.type("echo $printed\r") }
+                ck("[$lang] web link: the address is printed", waitUntil(5_000) { lines(t, printed.trimEnd()) >= 1 } && settled(t, 400, 5_000))
+                // the link is on the output line (column 14 = inside the address)
+                val at = sw2 { t?.terminal?.rowPointForTest(printed.trimEnd(), 14) }
+                ck("[$lang] web link: the address is a link (${at?.second})", at?.second == true)
+                if (at != null) {
+                    move(at.first); robot.keyPress(KeyEvent.VK_CONTROL); Thread.sleep(80)
+                    robot.mousePress(InputEvent.BUTTON1_DOWN_MASK); Thread.sleep(80); robot.mouseRelease(InputEvent.BUTTON1_DOWN_MASK)
+                    Thread.sleep(80); robot.keyRelease(KeyEvent.VK_CONTROL); Thread.sleep(450)
+                }
+                ck("[$lang] web link: Ctrl+click opens it here (${opened.get()})", waitUntil(15_000) { opened.get() != null })
+                val got = opened.get().orEmpty()
+                val port = Regex("""^http://127\.0\.0\.1:(\d+)/app\?x=1$""").find(got)?.groupValues?.get(1)?.toIntOrNull()
+                ck("[$lang] web link: … as the same address at 127.0.0.1 on this PC, on another port since the echo server holds ${echoPort} here ($got)", port != null && port != echoPort)
+                val fw = sw2 { engine.forwards.list(t!!.sessionId!!).firstOrNull { it.spec.bindPort == port } }
+                ck("[$lang] web link: … through a forward to the server's port ($fw)", fw != null && fw.spec.destPort == echoPort && fw.state == com.lulabs.consolu.core.fwd.ForwardState.LISTENING)
+                // the echo server answers through it
+                val echoed = port != null && try {
+                    java.net.Socket("127.0.0.1", port).use { s -> s.soTimeout = 5_000; s.getOutputStream().write("ping\n".toByteArray()); s.getOutputStream().flush()
+                        s.getInputStream().bufferedReader().readLine() == "ping" }
+                } catch (_: Exception) { false }
+                ck("[$lang] web link: the server's port answers through it", echoed)
+                val said = app.snack.orEmpty()
+                ck("[$lang] web link: it says what it did ($said)", said.contains(echoPort.toString()) && (lang == "en" || said.any { it.code > 0x2E80 }))
+                if (lang == "zh_TW") shot(w, File(out, "82-web-link-zh.png"), 200)
+                // a second Ctrl+click reuses the forward
+                opened.set(null)
+                if (at != null) {
+                    move(at.first); robot.keyPress(KeyEvent.VK_CONTROL); Thread.sleep(80)
+                    robot.mousePress(InputEvent.BUTTON1_DOWN_MASK); Thread.sleep(80); robot.mouseRelease(InputEvent.BUTTON1_DOWN_MASK)
+                    Thread.sleep(80); robot.keyRelease(KeyEvent.VK_CONTROL); Thread.sleep(450)
+                }
+                ck("[$lang] web link: again opens at once ($opened)", waitUntil(10_000) { opened.get() == got })
+                ck("[$lang] web link: … with the same forward, not a second one", sw2 { engine.forwards.list(t!!.sessionId!!).count { it.spec.destPort == echoPort } } == 1)
+                // negative control: an address elsewhere opens as it is
+                opened.set(null)
+                val other = "https://example.com/docs"
+                sw { engine.openWebLink(t!!, other) }
+                ck("[$lang] negative control: an address elsewhere opens unchanged, no forward", waitUntil(5_000) { opened.get() == other } &&
+                    sw2 { engine.forwards.list(t!!.sessionId!!).count { it.spec.destPort == echoPort } } == 1)
+            }
+            // ---- a port that is free on this PC: the same port here, so the address reads the same
+            sw { app.setLanguage("en"); app.toast("") }
+            val freePort = java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1")).use { it.localPort }
+            val same = "Serving at http://localhost:$freePort/"
+            opened.set(null)
+            sw { t?.terminal?.type("echo $same\r") }
+            ck("same port: the address is printed", waitUntil(5_000) { lines(t, same) >= 1 } && settled(t, 400, 5_000))
+            val at2 = sw2 { t?.terminal?.rowPointForTest(same, 20) }
+            ck("same port: the address is a link (${at2?.second})", at2?.second == true)
+            if (at2 != null) {
+                move(at2.first); robot.keyPress(KeyEvent.VK_CONTROL); Thread.sleep(80)
+                robot.mousePress(InputEvent.BUTTON1_DOWN_MASK); Thread.sleep(80); robot.mouseRelease(InputEvent.BUTTON1_DOWN_MASK)
+                Thread.sleep(80); robot.keyRelease(KeyEvent.VK_CONTROL); Thread.sleep(450)
+            }
+            ck("same port: it opens on the same port here (${opened.get()})", waitUntil(15_000) { opened.get() == "http://127.0.0.1:$freePort/" })
+            ck("same port: the notice says so (${app.snack})", waitUntil(5_000) { app.snack == com.lulabs.consolu.desktop.i18n.tr("weblink.forwarded", freePort) })
+            ck("same port: the forward listens on $freePort", sw2 { engine.forwards.list(t!!.sessionId!!).any { it.spec.bindPort == freePort && it.spec.destPort == freePort && it.state == com.lulabs.consolu.core.fwd.ForwardState.LISTENING } })
+            // ---- a link printed inside another ssh opens as it is, even after leaving it
+            opened.set(null)
+            val inside = "http://localhost:$freePort/inner"
+            sw { t?.terminal?.type("ssh box2\r") }
+            ck("nested: the shell is on box2", waitUntil(5_000) { lines(t, "Welcome to box2") >= 1 })
+            sw { t?.terminal?.type("echo $inside\r") }
+            waitUntil(5_000) { lines(t, inside) >= 1 }
+            sw { t?.terminal?.type("exit\r") }
+            ck("nested: back on the tab's own server", waitUntil(5_000) { lines(t, "Connection to box2 closed.") >= 1 } && settled(t, 400, 5_000))
+            val at3 = sw2 { t?.terminal?.rowPointForTest(inside, 10) }
+            if (at3 != null) {
+                move(at3.first); robot.keyPress(KeyEvent.VK_CONTROL); Thread.sleep(80)
+                robot.mousePress(InputEvent.BUTTON1_DOWN_MASK); Thread.sleep(80); robot.mouseRelease(InputEvent.BUTTON1_DOWN_MASK)
+                Thread.sleep(80); robot.keyRelease(KeyEvent.VK_CONTROL); Thread.sleep(450)
+            }
+            ck("nested: a link printed on box2 opens unchanged after exit (${opened.get()})", at3?.second == true && waitUntil(10_000) { opened.get() == inside })
+        } finally { com.lulabs.consolu.desktop.platform.Platform.openBrowserHook = null }
+
+    } finally {
+        markOutput = false
+        sw { app.setLanguage("en"); app.toast(""); app.nav = Nav.SESSIONS }
+        closeAll()
+    }
 }

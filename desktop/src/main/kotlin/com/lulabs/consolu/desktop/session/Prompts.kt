@@ -37,7 +37,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import com.lulabs.consolu.desktop.ui.common.probe
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -57,6 +56,7 @@ import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.rememberDialogState
 import com.lulabs.consolu.desktop.i18n.tr
 import com.lulabs.consolu.service.Prompt
+import com.lulabs.consolu.desktop.ui.common.probe
 
 /** The current prompt as its own small window (always above the terminal, which is a heavyweight Swing component). */
 @Composable

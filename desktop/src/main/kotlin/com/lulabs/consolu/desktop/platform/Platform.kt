@@ -65,6 +65,7 @@ object Platform {
      * checked http(s) URLs (terminal links go through TermLinks.isSafe).
      */
     fun openBrowser(url: String): Boolean {
+        openBrowserHook?.let { return it(url) }
         try {
             if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)) { Desktop.getDesktop().browse(URI(url)); return true }
         } catch (_: Throwable) { }
@@ -74,6 +75,9 @@ object Platform {
         } catch (_: Throwable) { }
         return false
     }
+
+    /** 1.19.0: tests catch [openBrowser] here instead of opening a browser. */
+    @Volatile var openBrowserHook: ((String) -> Boolean)? = null
 
     /** 1.11.0: tests catch [showInFolder] here instead of opening a window. */
     @Volatile var showInFolderHook: ((File) -> Boolean)? = null
