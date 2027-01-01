@@ -136,4 +136,49 @@ class PathLinksTest {
         assertTrue("linear on punctuation runs", System.nanoTime() - t0 < 500_000_000L)
         assertEquals("/etc/hosts", PathLinks.find("edit /etc/hosts...:", null).single().path)
     }
+
+    // ------------------------------------------------------------------------------------------------ 1.16.0
+
+    @Test fun mimeTypesDomainsAndSwitchesStayPlain() {
+        val cwd = "/home/ci/proj"
+        for (t in listOf("Content-Type: text/html", "accept application/json", "type application/vnd.api+json",
+                "image/svg+xml", "text/x-python", "see example.com/foo", "www.example.org/docs", "example.com/index.html",
+                "ipconfig /all", "help /?", "dir /s", "robocopy a b /e", "cmd /c echo", "/release")) {
+            assertTrue(t, links(t, cwd).isEmpty())
+        }
+    }
+
+    @Test fun realPathsNextToThemStillLink() {
+        val cwd = "/home/ci/proj"
+        assertEquals("conf.d/x.conf" to "/home/ci/proj/conf.d/x.conf", one("edit conf.d/x.conf", cwd))
+        assertEquals("image/logo.png" to "/home/ci/proj/image/logo.png", one("added image/logo.png", cwd))
+        assertEquals("/tmp" to "/tmp", one("cd /tmp"))
+        assertEquals("/srv" to "/srv", one("ls /srv"))
+        assertEquals("/notes.txt" to "/notes.txt", one("wrote /notes.txt"))
+        assertEquals("./example.com/foo" to "/home/ci/proj/example.com/foo", one("cd ./example.com/foo", cwd))
+    }
+
+    @Test fun linksRememberWhatTheyWereMadeFrom() {
+        val opened = ArrayList<String>(); val away = ArrayList<String>()
+        var cwd = "/srv/one"
+        var nested: String? = null
+        val target = TerminalView.PathTarget(cwd = { cwd }, hostOk = { true }, open = { p, _ -> opened.add(p) },
+            away = { nested }, elsewhere = { p, _, h -> away.add("$h:$p") })
+        val info = PathFilter { target }.apply("edit src/a.kt")!!.items.single().linkInfo
+        cwd = "/srv/two" // the shell moved on after printing
+        val l = TermLinks.pathOf(info)!!
+        assertEquals("/srv/one/src/a.kt", l.path)
+        assertNull(l.away)
+        TermLinks.go(target, l, false)
+        assertEquals(listOf("/srv/one/src/a.kt"), opened)
+        nested = "db.example.com"
+        val far = TermLinks.pathOf(PathFilter { target }.apply("tail /var/log/syslog")!!.items.single().linkInfo)!!
+        assertEquals("db.example.com", far.away)
+        TermLinks.go(target, far, true)
+        assertEquals(listOf("db.example.com:/var/log/syslog"), away)
+        assertEquals(1, opened.size)
+        val url = TermLinks.linkInfo("https://example.com/a") { }
+        assertEquals("https://example.com/a", TermLinks.urlOf(url))
+        assertNull(TermLinks.pathOf(url))
+    }
 }

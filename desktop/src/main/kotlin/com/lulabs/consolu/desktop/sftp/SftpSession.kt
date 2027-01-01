@@ -94,6 +94,8 @@ class SftpSession(
     @Volatile private var ended = false
     /** 1.14.0: the saved host this session dials (opened files only carry over to a new session of the same host). */
     private val hostKey: String? = registry.session(sessionId)?.host?.id
+    /** 1.16.0: the saved host's id (pinned folders are kept per host), or null. */
+    val hostId: String? get() = hostKey
     /** 1.5.0: the tab is gone (its rows no longer count on the taskbar). */
     val isClosed: Boolean get() = closed
     private val transferNo = AtomicInteger()
@@ -108,6 +110,13 @@ class SftpSession(
             else done(Execs.outcome(out.stdout, out.stderr, if (out.timedOut) null else out.exitCode, out.timedOut, out.truncated, System.currentTimeMillis() - t0), null)
         }
     }
+
+    /**
+     * 1.16.0 (N7): where the first listing goes when the panel is opened for a clicked path (that path's folder), so the
+     * panel doesn't show the home folder first and then jump. Read once by [open]; a path that can't be listed falls
+     * back to the usual start.
+     */
+    @Volatile var startAt: String? = null
 
     fun open() {
         closed = false
@@ -125,7 +134,14 @@ class SftpSession(
                     }
                 })
                 startClient()
-                val (start, list) = nearestListable(cwd.ifEmpty { home }) { listSorted(it) }
+                val first = startAt?.also { startAt = null }?.takeIf { cwd.isEmpty() }?.let { GoToFolder.resolve(it, "", home) }?.let { p ->
+                    try {
+                        val e = fs!!.stat(p)
+                        val dir = if (e.isDirectoryLike) p else SftpPaths.parent(p)
+                        dir to listSorted(dir)
+                    } catch (_: Exception) { null }
+                }
+                val (start, list) = first ?: nearestListable(cwd.ifEmpty { home }) { listSorted(it) }
                 post { cwd = start; entries = list; phase = Phase.READY; error = null }
             } catch (e: Exception) {
                 post { phase = Phase.FAILED; error = message(e) }
@@ -495,14 +511,21 @@ class SftpSession(
         internal val sending = java.util.concurrent.atomic.AtomicBoolean(false)
         /** A save that didn't reach the server (refused for a server change, or the upload failed). */
         @Volatile internal var unsent = false
+        /**
+         * 1.16.0: SHA-256 of what our own uploads of this file sent (the last few, one in flight included). After a
+         * dropped connection the server may hold one of them with a size + time we never got to read back: that's our
+         * upload, not someone else's change.
+         */
+        internal val ours: MutableList<String> = java.util.concurrent.CopyOnWriteArrayList()
         val name: String get() = SftpPaths.name(remote)
 
         /** Holds a change that isn't on the server. */
-        internal fun pending(): Boolean = unsent || sending.get() || OpenInApp.Stamp.of(local).let { it != null && it != base }
+        internal fun pending(): Boolean = unsent || sending.get() || OpenInApp.Stamp.of(local, base).let { it != null && !it.same(base) }
 
         /** A copy for the next session: anything not sent yet goes on its first look. */
         internal fun carried(): OpenedFile = OpenedFile(remote, local, link, hostKey).also { c ->
             c.remoteFp = remoteFp
+            c.ours.addAll(ours)
             c.unsent = pending()
             c.base = if (c.unsent) NOT_SENT else base
             c.seen = null
@@ -569,7 +592,7 @@ class SftpSession(
         if (!o.sending.compareAndSet(false, true)) { show(); return }
         worker.execute {
             val cur = try { fs?.stat(o.remote)?.let { com.lulabs.consolu.core.sftp.ResumePlan.Fingerprint(it.size, it.mtimeSec) } } catch (_: Exception) { null }
-            val fresh = cur != null && cur != o.remoteFp && !o.unsent && OpenInApp.Stamp.of(o.local) == o.base
+            val fresh = cur != null && cur != o.remoteFp && !o.unsent && OpenInApp.Stamp.of(o.local, o.base).let { it != null && it.same(o.base) }
             post {
                 if (!fresh || closed) { o.sending.set(false); show(); return@post }
                 lateinit var t: Transfer
@@ -603,8 +626,8 @@ class SftpSession(
         }
         for (o in opened) {
             if (o.sending.get()) continue
-            val now = OpenInApp.Stamp.of(o.local)
             val seen = o.seen
+            val now = OpenInApp.Stamp.of(o.local, seen)
             o.seen = now
             val base = o.base ?: continue
             if (now != null && OpenInApp.saveDone(base, seen, now)) sendBack(o, now, force = false)
@@ -623,7 +646,18 @@ class SftpSession(
                 if (x.error == FsError.CONNECTION_LOST || x.error == FsError.CANCELLED) { o.sending.set(false); return@execute }
                 null // gone or unreadable: can't vouch for it
             } catch (_: Exception) { null }
-            if (OpenInApp.decide(force, o.remoteFp, cur) == OpenInApp.Send.CONFLICT) {
+            // 1.16.0: before calling it a server change, read the server's copy: it may be this very save, or one of our
+            // own uploads that landed as the connection dropped (its size + time were never read back)
+            val localHash = if (force) null else OpenInApp.sha256(o.local)
+            val verdict = OpenInApp.decide(force, o.remoteFp, cur, localHash, o.ours) {
+                try { if (cur == null || cur.size > OpenInApp.VERIFY_CAP) null else f.openRead(o.remote).use { OpenInApp.sha256(it) } } catch (_: Exception) { null }
+            }
+            if (verdict == OpenInApp.Send.ALREADY_THERE) {
+                o.remoteFp = cur; o.base = now; o.unsent = false; o.sending.set(false)
+                post { notice(tr("sftp.open_app.already", o.name)) }
+                return@execute
+            }
+            if (verdict == OpenInApp.Send.CONFLICT) {
                 o.base = now; o.unsent = true; o.sending.set(false) // asked once per save, not every second
                 post {
                     noticeAction(tr("sftp.open_app.changed", o.name), tr("sftp.open_app.upload_anyway")) {
@@ -633,6 +667,7 @@ class SftpSession(
                 return@execute
             }
             o.base = now
+            (localHash ?: OpenInApp.sha256(o.local))?.let { h -> o.ours.remove(h); o.ours.add(h); while (o.ours.size > 4) o.ours.removeAt(0) }
             val t = Transfer(transferNo.incrementAndGet(), o.name, Dir.UP, o.local.length())
                 .also { it.local = o.local; it.remote = o.remote; it.policy = ConflictPolicy.REPLACE; it.noFollow = !o.link }
             post { transfers.add(0, t); TaskbarProgress.kick() }

@@ -13,16 +13,67 @@ import java.util.concurrent.ScheduledExecutorService
  * [SftpSession.openInApp]). Pure helpers here (tested).
  */
 object OpenInApp {
-    /** What a save looks like from outside: size + last-modified. A save is done once this stops moving for a tick. */
-    data class Stamp(val size: Long, val mtime: Long) {
+    /**
+     * What a save looks like from outside: size + last-modified, and (1.16.0) a CRC-32 of the content for files up to
+     * [HASH_CAP], so a save that keeps both size and time (same length, within the file system's time step) is still
+     * seen. A save is done once this stops moving for a tick.
+     */
+    data class Stamp(val size: Long, val mtime: Long, val crc: Long? = null) {
+        /**
+         * Same file state: size and time equal, and the content too when both looks could read it. A look that couldn't
+         * read the content (the program had it locked) doesn't count as a change by itself, so it can't send twice.
+         */
+        fun same(o: Stamp?): Boolean = o != null && size == o.size && mtime == o.mtime && (crc == null || o.crc == null || crc == o.crc)
+
         companion object {
-            /** One stat (size and time read together); null when the file isn't there or isn't a plain file. */
-            fun of(f: File): Stamp? = try {
+            /**
+             * One stat (size and time read together) plus the content check; null when the file isn't there or isn't a
+             * plain file. [prev] = the last look: when the content can't be read right now (an app holding it open
+             * without sharing) and size + time are unchanged, its CRC stands, so a locked file never looks saved.
+             */
+            fun of(f: File, prev: Stamp? = null): Stamp? = try {
                 val a = Files.readAttributes(f.toPath(), BasicFileAttributes::class.java)
-                if (a.isRegularFile) Stamp(a.size(), a.lastModifiedTime().toMillis()) else null
+                if (!a.isRegularFile) null else {
+                    val size = a.size(); val mtime = a.lastModifiedTime().toMillis()
+                    val crc = if (size <= HASH_CAP) crc32(f) ?: prev?.takeIf { it.size == size && it.mtime == mtime }?.crc else null
+                    Stamp(size, mtime, crc)
+                }
             } catch (_: Exception) { null }
         }
     }
+
+    /** Files up to this size get a content check every tick (about a millisecond for 2 MB); bigger ones go by size + time. */
+    const val HASH_CAP = 2L * 1024 * 1024
+
+    /** CRC-32 of [f]'s content, or null when it can't be read. */
+    fun crc32(f: File): Long? = try {
+        val c = java.util.zip.CRC32()
+        f.inputStream().use { inp -> val buf = ByteArray(64 * 1024); while (true) { val n = inp.read(buf); if (n < 0) break; c.update(buf, 0, n) } }
+        c.value
+    } catch (_: Exception) { null }
+
+    /** SHA-256 of [f]'s content (hex), or null when it's bigger than [VERIFY_CAP] or can't be read. */
+    fun sha256(f: File): String? = try {
+        if (f.length() > VERIFY_CAP) null else f.inputStream().use { sha256(it, VERIFY_CAP) }
+    } catch (_: Exception) { null }
+
+    /** SHA-256 (hex) of what [inp] holds, or null past [cap] bytes. Doesn't close [inp]. */
+    fun sha256(inp: java.io.InputStream, cap: Long = VERIFY_CAP): String? {
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(64 * 1024); var total = 0L
+        while (true) {
+            val n = inp.read(buf); if (n < 0) break
+            total += n; if (total > cap) return null
+            md.update(buf, 0, n)
+        }
+        return md.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    /**
+     * 1.16.0: the server's copy is read back (at most this much) when its size + time say it changed, to tell our own
+     * upload (one that landed just as the connection dropped) from someone else's change. Bigger files ask, as before.
+     */
+    const val VERIFY_CAP = 64L * 1024 * 1024
 
     /**
      * Types Windows runs (or hands to an interpreter, or that carry macros or mount as a drive) instead of just showing:
@@ -52,10 +103,13 @@ object OpenInApp {
     }
 
     /** True once [now] differs from what was last sent or fetched ([base]) and didn't move since the last look ([seen]). */
-    fun saveDone(base: Stamp, seen: Stamp?, now: Stamp?): Boolean = now != null && now != base && now == seen
+    fun saveDone(base: Stamp, seen: Stamp?, now: Stamp?): Boolean = now != null && !now.same(base) && now.same(seen)
 
-    /** What to do with a save: send it, or stop and ask because the server's copy isn't the one that was fetched. */
-    enum class Send { UPLOAD, CONFLICT }
+    /**
+     * What to do with a save: send it, stop and ask because the server's copy isn't the one that was fetched, or (1.16.0)
+     * nothing, because the server already holds exactly this save.
+     */
+    enum class Send { UPLOAD, CONFLICT, ALREADY_THERE }
 
     /**
      * [fetched] = the server's size + time when the open copy was fetched (or last sent), [current] = now. Anything not
@@ -63,6 +117,25 @@ object OpenInApp {
      */
     fun decide(force: Boolean, fetched: ResumePlan.Fingerprint?, current: ResumePlan.Fingerprint?): Send =
         if (force || (fetched != null && current != null && fetched == current)) Send.UPLOAD else Send.CONFLICT
+
+    /**
+     * 1.16.0: [decide], and when that says CONFLICT, a second look at the content before asking. [remoteHash] reads the
+     * server's copy (null = can't tell: missing, unreadable, too big), [localHash] = this save, [ours] = what our own
+     * uploads of this file sent (including one in flight when the session ended). The server holding this very save →
+     * ALREADY_THERE; holding one of our own uploads → UPLOAD (it's not someone else's change); anything else → CONFLICT.
+     * Never reads when the size + time already agree, and never turns an unknown into an upload.
+     */
+    fun decide(force: Boolean, fetched: ResumePlan.Fingerprint?, current: ResumePlan.Fingerprint?,
+               localHash: String?, ours: Collection<String>, remoteHash: () -> String?): Send {
+        val first = decide(force, fetched, current)
+        if (first == Send.UPLOAD || current == null || (localHash == null && ours.isEmpty())) return first
+        val r = remoteHash() ?: return Send.CONFLICT
+        return when {
+            r == localHash -> Send.ALREADY_THERE
+            r in ours -> Send.UPLOAD
+            else -> Send.CONFLICT
+        }
+    }
 
     /** Bigger than this asks first (a whole video or disk image to the temp folder is rarely what was meant). */
     const val LARGE_BYTES = 200L * 1024 * 1024

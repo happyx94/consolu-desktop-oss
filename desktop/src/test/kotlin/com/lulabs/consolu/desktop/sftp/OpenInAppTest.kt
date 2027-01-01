@@ -135,4 +135,69 @@ class OpenInAppTest {
             assertEquals(null, OpenInApp.Stamp.of(dir))
         } finally { dir.deleteRecursively() }
     }
+
+    // ------------------------------------------------------------------------------------------------ 1.16.0
+
+    @Test fun aSameSizeSameTimeSaveIsStillSeen() {
+        val dir = java.nio.file.Files.createTempDirectory("oia116").toFile()
+        try {
+            val f = java.io.File(dir, "a.conf")
+            f.writeText("port=8080\n")
+            val t = f.lastModified()
+            val base = OpenInApp.Stamp.of(f)!!
+            f.writeText("port=9090\n") // same length
+            f.setLastModified(t)          // and the same time (a save within the file system's time step)
+            val now = OpenInApp.Stamp.of(f, base)!!
+            assertEquals(base.size, now.size); assertEquals(base.mtime, now.mtime)
+            assertFalse("content differs", now.same(base))
+            assertTrue("done once it stays put", OpenInApp.saveDone(base, now, OpenInApp.Stamp.of(f, now)))
+            assertFalse("nothing new: not a save", OpenInApp.saveDone(base, base, OpenInApp.Stamp.of(f.also { it.writeText("port=8080\n"); it.setLastModified(t) }, now)))
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun aLookThatCouldNotReadTheContentIsNotASave() {
+        val a = OpenInApp.Stamp(10, 1000, 42L)
+        assertTrue(OpenInApp.Stamp(10, 1000, null).same(a))
+        assertTrue(a.same(OpenInApp.Stamp(10, 1000, null)))
+        assertFalse(a.same(OpenInApp.Stamp(10, 1000, 43L)))
+        assertFalse(a.same(OpenInApp.Stamp(11, 1000, 42L)))
+        assertFalse(a.same(null))
+        assertFalse(OpenInApp.saveDone(a, OpenInApp.Stamp(10, 1000, null), OpenInApp.Stamp(10, 1000, null)))
+    }
+
+    @Test fun bigFilesGoBySizeAndTime() {
+        val dir = java.nio.file.Files.createTempDirectory("oia116b").toFile()
+        try {
+            val f = java.io.File(dir, "big.bin")
+            java.io.RandomAccessFile(f, "rw").use { it.setLength(OpenInApp.HASH_CAP + 1) }
+            assertEquals(null, OpenInApp.Stamp.of(f)!!.crc)
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun ourOwnUploadIsNotAServerChange() {
+        val fetched = com.lulabs.consolu.core.sftp.ResumePlan.Fingerprint(10, 100)
+        val now = com.lulabs.consolu.core.sftp.ResumePlan.Fingerprint(12, 200)
+        var reads = 0
+        fun remote(h: String?): () -> String? = { reads++; h }
+        assertEquals("unchanged: no read", OpenInApp.Send.UPLOAD, OpenInApp.decide(false, fetched, fetched, "L", listOf(), remote("X")))
+        assertEquals(0, reads)
+        assertEquals("the server already holds this save", OpenInApp.Send.ALREADY_THERE, OpenInApp.decide(false, fetched, now, "L", listOf(), remote("L")))
+        assertEquals("it holds an earlier upload of ours", OpenInApp.Send.UPLOAD, OpenInApp.decide(false, fetched, now, "L", listOf("O1", "O2"), remote("O2")))
+        assertEquals("someone else's change", OpenInApp.Send.CONFLICT, OpenInApp.decide(false, fetched, now, "L", listOf("O1"), remote("X")))
+        assertEquals("can't read it: ask", OpenInApp.Send.CONFLICT, OpenInApp.decide(false, fetched, now, "L", listOf("O1"), remote(null)))
+        assertEquals("gone: ask", OpenInApp.Send.CONFLICT, OpenInApp.decide(false, fetched, null, "L", listOf("L"), remote("L")))
+        assertEquals("Upload anyway", OpenInApp.Send.UPLOAD, OpenInApp.decide(true, fetched, now, null, listOf(), remote("X")))
+        assertEquals("nothing to compare: ask", OpenInApp.Send.CONFLICT, OpenInApp.decide(false, fetched, now, null, listOf(), remote("X")))
+    }
+
+    @Test fun contentHashes() {
+        val dir = java.nio.file.Files.createTempDirectory("oia116c").toFile()
+        try {
+            val f = java.io.File(dir, "x.txt"); f.writeText("abc")
+            assertEquals("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", OpenInApp.sha256(f))
+            assertEquals(OpenInApp.sha256(f), "abc".byteInputStream().use { OpenInApp.sha256(it) })
+            assertEquals(null, "abcd".byteInputStream().use { OpenInApp.sha256(it, cap = 3) })
+            assertEquals(0x352441c2L, OpenInApp.crc32(f))
+        } finally { dir.deleteRecursively() }
+    }
 }

@@ -37,13 +37,13 @@ import java.io.File
  * patch release (1.0.1) doesn't show the same list again. Bump it when [HIGHLIGHTS] change.
  */
 object WhatsNew {
-    const val SINCE = "1.14.0"
+    const val SINCE = "1.15.0"
     /** The version these highlights belong to. */
-    const val WHATS_NEW_VERSION = "1.15.0"
+    const val WHATS_NEW_VERSION = "1.16.0"
     const val TAG = "whats-new"
 
     /** Highlight keys: `wn.<k>` = title, `wn.<k>.d` = one line under it. */
-    val HIGHLIGHTS = listOf("pathlinks")
+    val HIGHLIGHTS = listOf("pins", "pathsmart")
 
     enum class Decision { SHOW, RECORD_ONLY, NOTHING }
 

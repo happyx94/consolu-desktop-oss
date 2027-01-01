@@ -352,7 +352,10 @@ class SessionEngine(
                 v.paths = com.lulabs.consolu.desktop.term.TerminalView.PathTarget(
                     cwd = { tab.shellCwd },
                     hostOk = { h -> com.lulabs.consolu.desktop.term.OscScanner.cwdHostOk(h, tab.cwdHost, tab.host.hostname) },
-                    open = { p, reveal -> openPath(tab, p, reveal) })
+                    open = { p, reveal -> openPath(tab, p, reveal) },
+                    // 1.16.0: printed inside a nested ssh: say where it is, and offer this machine only on request
+                    away = { v.nested.away() },
+                    elsewhere = { p, reveal, other -> pathElsewhere(tab, p, reveal, other) })
                 // a click into another pane's terminal of the same tab makes that pane the focused one
                 v.onFocus = {
                     if (activeId != tab.id && tabById(activeId)?.group == tab.group && tabList.any { it === tab } &&
@@ -1172,7 +1175,7 @@ class SessionEngine(
     @Composable override fun Area(modifier: Modifier) = SessionArea(this, modifier)
 
     /** The tab's SFTP session for its current registry session (opens it on first use); null when not connected. */
-    fun files(tab: Tab): SftpSession? {
+    fun files(tab: Tab, startAt: String? = null): SftpSession? {
         val sid = tab.sessionId ?: return null
         val cur = tab.sftp
         if (cur != null && cur.sessionId == sid && cur.phase != SftpSession.Phase.CLOSED) {
@@ -1185,6 +1188,7 @@ class SessionEngine(
         return SftpSession(registry, sid, worker, notifier).also {
             it.notice = { m -> shell.notify(m) }
             it.noticeAction = { m, label, action -> shell.notifyAction(m, label, action) }
+            it.startAt = startAt // 1.16.0 (N7): opened for a clicked path: list its folder first, not home
             tab.sftp = it; it.open()
             it.adopt(carry)
         }
@@ -1264,9 +1268,11 @@ class SessionEngine(
             // once the shell sent an exact report (OSC 7 …), title guesses no longer apply for this tab; an OSC 7 report
             // that names another machine (a nested ssh) is ignored
             is com.lulabs.consolu.desktop.term.OscScanner.Event.Cwd -> when {
-                !ev.fromTitle && !com.lulabs.consolu.desktop.term.OscScanner.cwdHostOk(ev.host, tab.cwdHost, tab.host.hostname) -> Unit
+                !ev.fromTitle && !com.lulabs.consolu.desktop.term.OscScanner.cwdHostOk(ev.host, tab.cwdHost, tab.host.hostname) ->
+                    tab.terminal?.nested?.report(own = false, host = ev.host) // 1.16.0: the shell is on another machine now
                 !ev.fromTitle -> {
                     if (ev.host != null && tab.cwdHost == null) tab.cwdHost = ev.host
+                    tab.terminal?.nested?.report(own = true, host = ev.host)
                     tab.exactCwd = true
                     tab.shellCwd = ev.path
                     tab.typing?.let { typeNow(tab, StartIn.onReport(it, ev.path, System.currentTimeMillis()))
@@ -1331,7 +1337,7 @@ class SessionEngine(
      */
     fun openPath(tab: Tab, path: String, reveal: Boolean = false) {
         if (!javax.swing.SwingUtilities.isEventDispatchThread()) { javax.swing.SwingUtilities.invokeLater { openPath(tab, path, reveal) }; return }
-        val s = if (tab.state == TabState.CONNECTED && tabList.any { it === tab }) files(tab) else null
+        val s = if (tab.state == TabState.CONNECTED && tabList.any { it === tab }) files(tab, startAt = path) else null
         if (s == null) { tab.revealPath = null; shell.notify(tr("sftp.notConnected")); return }
         s.probe(path) { abs, folder, plain, err ->
             when {
@@ -1342,6 +1348,17 @@ class SessionEngine(
                 else -> openEditor(tab, abs)
             }
         }
+    }
+
+    /**
+     * 1.16.0: a path printed while the shell was inside another ssh ([com.lulabs.consolu.desktop.term.NestedShell]) was
+     * clicked: it's on [other], not on this tab's server. A notice says so; its button opens this server's path anyway.
+     */
+    fun pathElsewhere(tab: Tab, path: String, reveal: Boolean, other: String) {
+        if (!javax.swing.SwingUtilities.isEventDispatchThread()) { javax.swing.SwingUtilities.invokeLater { pathElsewhere(tab, path, reveal, other) }; return }
+        if (tabList.none { it === tab }) return
+        val here = tab.host.name.ifBlank { tab.host.hostname }
+        shell.notifyAction(tr("termx.path.elsewhere", other, here), tr("termx.path.open_here", here)) { openPath(tab, path, reveal) }
     }
 
     /** 1.15.0: [tab]'s Files panel goes to [path] (a file: its folder, with the file picked); the panel opens if it was closed. */

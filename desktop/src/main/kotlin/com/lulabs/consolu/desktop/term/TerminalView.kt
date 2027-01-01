@@ -315,21 +315,23 @@ internal class Osc8Filter(private val paths: () -> TerminalView.PathTarget? = { 
         // 1.15.0: `ls --hyperlink` and friends: file://<this machine>/path is a path link like a printed one
         val p = paths() ?: return null
         val path = PathLinks.fromFileUri(uri, p.hostOk) ?: return null
-        return LinkResult(listOf(LinkResultItem(0, uri.length, TermLinks.pathInfo(path, p))))
+        return LinkResult(listOf(LinkResultItem(0, uri.length, TermLinks.pathInfo(path, p, p.away()))))
     }
 }
 
 /**
  * 1.15.0: remote paths printed in an SSH tab ([PathLinks]): Ctrl+click opens a folder in the Files panel and a file in
  * the editor; a plain click stays a terminal click. Relative paths are read from the folder the shell reported when the
- * line was printed. No [TerminalView.PathTarget] (nothing wired it) = no path links.
+ * line was printed. No [TerminalView.PathTarget] (nothing wired it) = no path links. 1.16.0: whether the shell was inside
+ * another ssh ([NestedShell]) is also taken when the line is printed, and the link remembers it.
  */
 internal class PathFilter(private val paths: () -> TerminalView.PathTarget?) : HyperlinkFilter {
     override fun apply(line: String): LinkResult? {
         val p = paths() ?: return null
         val found = PathLinks.find(line, p.cwd())
         if (found.isEmpty()) return null
-        return LinkResult(found.map { f -> LinkResultItem(f.range.first, f.range.last + 1, TermLinks.pathInfo(f.path, p)) })
+        val away = p.away()
+        return LinkResult(found.map { f -> LinkResultItem(f.range.first, f.range.last + 1, TermLinks.pathInfo(f.path, p, away)) })
     }
 }
 
@@ -404,6 +406,9 @@ object TermLinks {
      * at the top of the terminal menu.
      */
     internal fun linkInfo(url: String, open: (String) -> Unit): LinkInfo =
+        linkInfo0(url, open).also { urlLinks[it] = url }
+
+    private fun linkInfo0(url: String, open: (String) -> Unit): LinkInfo =
         com.jediterm.terminal.ui.hyperlinks.LinkInfoEx.Builder()
             .setNavigateCallback { if (followNow()) open(url) }
             .setPopupMenuGroupProvider { _ ->
@@ -417,18 +422,42 @@ object TermLinks {
             }
             .build()
 
+    /**
+     * 1.16.0: what a path link was made from, kept with the link itself: the path as read when its line was printed (a
+     * relative path with the folder of that moment), and [away] = the other machine the shell was on then (a nested
+     * ssh), or null. A right-click and a wrapped second row read the link, never the line again with today's folder.
+     */
+    class PathLink(val path: String, val away: String?)
+    private val pathLinks = java.util.Collections.synchronizedMap(java.util.WeakHashMap<LinkInfo, PathLink>())
+    private val urlLinks = java.util.Collections.synchronizedMap(java.util.WeakHashMap<LinkInfo, String>())
+
+    /** The path link [info] was made for, or null (a web link, or not one of ours). */
+    fun pathOf(info: LinkInfo?): PathLink? = info?.let { pathLinks[it] }
+    /** The web address [info] was made for, or null. */
+    fun urlOf(info: LinkInfo?): String? = info?.let { urlLinks[it] }
+
+    /** Opens [l] through [target]: on this tab's machine, or (printed on another machine) only after asking. */
+    fun go(target: TerminalView.PathTarget, l: PathLink, reveal: Boolean) {
+        val a = l.away
+        if (a != null) target.elsewhere(l.path, reveal, a) else target.open(l.path, reveal)
+    }
+
     /** 1.15.0: the link object for a remote [path]: Ctrl+click opens it; its menu has Open, Show in Files and Copy path. */
-    internal fun pathInfo(path: String, target: TerminalView.PathTarget): LinkInfo =
-        com.jediterm.terminal.ui.hyperlinks.LinkInfoEx.Builder()
-            .setNavigateCallback { if (followNow()) target.open(path, false) }
+    internal fun pathInfo(path: String, target: TerminalView.PathTarget, away: String? = null): LinkInfo {
+        val l = PathLink(path, away)
+        val info = com.jediterm.terminal.ui.hyperlinks.LinkInfoEx.Builder()
+            .setNavigateCallback { if (followNow()) go(target, l, false) }
             .setPopupMenuGroupProvider { _ ->
                 listOf(
-                    com.jediterm.terminal.ui.TerminalAction(TerminalActionPresentation(tr("termx.path.open"), emptyList())) { _ -> target.open(path, false); true },
-                    com.jediterm.terminal.ui.TerminalAction(TerminalActionPresentation(tr("termx.path.reveal"), emptyList())) { _ -> target.open(path, true); true },
+                    com.jediterm.terminal.ui.TerminalAction(TerminalActionPresentation(tr("termx.path.open"), emptyList())) { _ -> go(target, l, false); true },
+                    com.jediterm.terminal.ui.TerminalAction(TerminalActionPresentation(tr("termx.path.reveal"), emptyList())) { _ -> go(target, l, true); true },
                     com.jediterm.terminal.ui.TerminalAction(TerminalActionPresentation(tr("termx.path.copy"), emptyList())) { _ -> copy(path); true },
                 )
             }
             .build()
+        pathLinks[info] = l
+        return info
+    }
 }
 
 /** Multi-line paste check (pure; TerminalShortcutsTest). */
@@ -496,8 +525,16 @@ class TerminalView(openUrlRaw: (String) -> Unit) {
      * 1.15.0: set by an SSH session: the shell's reported folder (relative paths), whether an OSC 8 `file://` host is
      * this tab's machine, and what opening a printed path does ([reveal] = Show in Files). Null = no path links.
      */
-    class PathTarget(val cwd: () -> String?, val hostOk: (String) -> Boolean, val open: (path: String, reveal: Boolean) -> Unit)
+    class PathTarget(
+        val cwd: () -> String?, val hostOk: (String) -> Boolean, val open: (path: String, reveal: Boolean) -> Unit,
+        /** 1.16.0: the other machine the shell is on right now (a nested ssh, [NestedShell]), or null when it's this tab's own. */
+        val away: () -> String? = { null },
+        /** 1.16.0: a path printed on [host] (another machine) was clicked: say so instead of opening this machine's file. */
+        val elsewhere: (path: String, reveal: Boolean, host: String) -> Unit = { p, r, _ -> open(p, r) },
+    )
     @Volatile var paths: PathTarget? = null
+    /** 1.16.0: whether this terminal's shell is inside another ssh right now (paths printed there are on that machine). */
+    val nested = NestedShell()
     /** Every link this terminal opens: http(s) only, off the UI thread ([TermLinks.open]). */
     private val openUrl: (String) -> Unit = { u -> TermLinks.open(u, TermLinks.testOpener ?: openUrlRaw) }
     /** Set by the session: a bell (BEL) rang in this terminal. Called on the UI thread. */
@@ -760,7 +797,7 @@ class TerminalView(openUrlRaw: (String) -> Unit) {
             val ask = confirmPaste
             val n = PasteGuard.lineCount(text)
             val elsewhere = try { pasteAlsoElsewhere?.invoke() == true } catch (_: Throwable) { false }
-            fun go(t: String) { sendPaste(t); try { onPasteText?.invoke(t) } catch (_: Throwable) { } }
+            fun go(t: String) { sendPaste(t); noteTyped(t); try { onPasteText?.invoke(t) } catch (_: Throwable) { } }
             if (ask != null && PasteGuard.shouldAsk(n, bracketed && !elsewhere, prefs.values.warnMultiLinePaste)) ask(PasteRequest(text, n)) { one -> go(if (one) PasteText.oneLine(text) else text) }
             else go(text)
         }
@@ -793,31 +830,47 @@ class TerminalView(openUrlRaw: (String) -> Unit) {
             lastPasteSent = out
         }
 
-        /** The http(s) link printed under [p] (same finder as the hover links), or null. */
+        /** 1.16.0: the link object the terminal put on the cell under [p] when its line was printed, or null. */
+        private fun linkInfoAt(p: java.awt.Point): LinkInfo? {
+            val c = cellAt(p)
+            val b = terminalTextBuffer
+            return try { b.lock(); (b.getLine(c.y).getStyleAt(c.x) as? com.jediterm.terminal.HyperlinkStyle)?.linkInfo } catch (_: Throwable) { null } finally { b.unlock() }
+        }
+
+        /** The http(s) link printed under [p] (the hover link there, also on a wrapped row; else the same finder), or null. */
         fun linkAt(p: java.awt.Point): String? {
+            TermLinks.urlOf(linkInfoAt(p))?.let { return it }
             val c = cellAt(p)
             val b = terminalTextBuffer
             val line = try { b.lock(); b.getLine(c.y).text } catch (_: Throwable) { null } finally { b.unlock() } ?: return null
             return TermLinks.find(line).firstOrNull { (r, u) -> c.x in r && TermLinks.isSafe(u) }?.second
         }
 
-        /** 1.15.0: the remote path printed under [p] (same finder as the hover links), or null. */
-        fun pathAt(p: java.awt.Point): String? {
+        /**
+         * 1.15.0: the remote path printed under [p], or null. 1.16.0: read from the link made when the line was printed
+         * (a relative path keeps that moment's folder, a path wrapped onto two rows is whole on both, a path printed in a
+         * nested ssh knows it). A line not linked yet only gives absolute and ~/ paths (no guess with today's folder).
+         */
+        fun pathAt(p: java.awt.Point): TermLinks.PathLink? {
             val target = paths ?: return null
+            val info = linkInfoAt(p)
+            TermLinks.pathOf(info)?.let { return it }
+            if (info != null) return null // a web link
             val c = cellAt(p)
             val b = terminalTextBuffer
             val line = try { b.lock(); b.getLine(c.y).text } catch (_: Throwable) { null } finally { b.unlock() } ?: return null
-            return PathLinks.find(line, target.cwd()).firstOrNull { c.x in it.range }?.path
+            return PathLinks.find(line, null).firstOrNull { c.x in it.range }?.let { TermLinks.PathLink(it.path, target.away()) }
         }
 
         /** 1.15.0: Paste mode, right-click on a printed path: Open / Show in Files / Copy path / Paste. */
-        private fun showPathMenu(e: java.awt.event.MouseEvent, path: String) {
+        private fun showPathMenu(e: java.awt.event.MouseEvent, link: TermLinks.PathLink) {
             val target = paths ?: return
+            val path = link.path
             val dark = colors.dark
             val menu = com.lulabs.consolu.desktop.session.TabMenu.ThemedPopupMenu(dark)
             fun item(label: String, run: () -> Unit) = javax.swing.JMenuItem(label).also { it.addActionListener { run() }; menu.add(it) }
-            item(tr("termx.path.open")) { target.open(path, false) }
-            item(tr("termx.path.reveal")) { target.open(path, true) }
+            item(tr("termx.path.open")) { TermLinks.go(target, link, false) }
+            item(tr("termx.path.reveal")) { TermLinks.go(target, link, true) }
             item(tr("termx.path.copy")) { TermLinks.copy(path) }
             menu.addSeparator()
             item(tr("term.menu.paste")) { pasteChecked() }
@@ -1439,6 +1492,31 @@ class TerminalView(openUrlRaw: (String) -> Unit) {
     fun showDropOverlayForTest(folder: String?) = (widget.terminalPanel as Panel).showDrop(folder)
 
     /**
+     * 1.16.0 (harness): the rows of the lowest visible line that, joined across its wrapped rows, reads [text]: for each
+     * row the screen point of its column [col] and the link object there (null = no link yet). Empty when none. EDT.
+     */
+    fun wrappedRowsForTest(text: String, col: Int = 2): List<Pair<java.awt.Point, Any?>> {
+        val b = widget.terminalTextBuffer
+        b.lock()
+        val rows = try {
+            var found: IntRange? = null
+            var r = 0
+            while (r < b.height) {
+                var e = r
+                val sb = StringBuilder(b.getLine(r).text)
+                while (b.getLine(e).isWrapped && e + 1 < b.height) { e++; sb.append(b.getLine(e).text) }
+                if (e > r && sb.toString().trimEnd() == text) found = r..e
+                r = e + 1
+            }
+            found?.map { row -> row to (b.getLine(row).getStyleAt(col) as? com.jediterm.terminal.HyperlinkStyle)?.linkInfo }.orEmpty()
+        } finally { b.unlock() }
+        return rows.map { (row, info) -> (widget.terminalPanel as Panel).cellPoint(col, row) to info }
+    }
+
+    /** 1.16.0 (harness): the path a link object stands for (see [TermLinks.pathOf]). */
+    fun pathOfForTest(info: Any?): String? = TermLinks.pathOf(info as? LinkInfo)?.path
+
+    /**
      * Even padding + centred grid ([TermPadding]). The border sits on the widget (terminal + scrollbar inside it), its
      * area painted in the terminal background, so the whole pane reads as one terminal surface. The scrollbar keeps
      * the right edge: the right inset leaves it 3 px (plus the centring share) from the pane edge.
@@ -1513,7 +1591,10 @@ class TerminalView(openUrlRaw: (String) -> Unit) {
                 reconnectNote = null
                 val lead = ReconnectBreak.lead(reconnect = old != null, cursorX = col) + (note?.let { it + "\r\n" } ?: "")
                 // notify sequences (OSC 9 / 777) and command-finished marks (OSC 133) the emulator ignores
-                val watched0 = CursorWatch(LogTap(OscWatch(c, OscScanner { ev -> try { onShellEvent?.invoke(ev) } catch (_: Throwable) { } })) { logSink }, cursorRequests)
+                // 1.16.0: a new shell starts at home; the lines it prints tell when a nested ssh it ran has ended
+                nested.reset()
+                val scan = OscScanner { ev -> try { onShellEvent?.invoke(ev) } catch (_: Throwable) { } }.also { sc -> sc.onLine = { l -> nested.output(l) } }
+                val watched0 = CursorWatch(LogTap(OscWatch(c, scan)) { logSink }, cursorRequests)
                 // 1.6.0: prompts and command output, measured as the emulator draws them (jump, copy output, quiet cd)
                 val sid = marks.newSession()
                 val tb = widget.terminalTextBuffer
@@ -1635,7 +1716,29 @@ class TerminalView(openUrlRaw: (String) -> Unit) {
 
     private fun typed(text: String) {
         if (selfWrite || inKey == 0 || text.isEmpty() || !SwingUtilities.isEventDispatchThread() || BroadcastInput.isReport(text)) return
+        noteTyped(text)
         try { onUserInput?.invoke(text) } catch (_: Throwable) { }
+    }
+
+    /** 1.16.0: keys and pastes on their way to the shell, for [nested] (an `ssh` run inside this tab). EDT. */
+    private fun noteTyped(text: String) {
+        try {
+            val b = widget.terminalTextBuffer
+            val full = try { b.lock(); b.isUsingAlternateBuffer } finally { b.unlock() }
+            nested.typed(text, full) { cursorRowText() }
+        } catch (_: Throwable) { }
+    }
+
+    /** The cursor's row, with the rows it wraps on from (a long command line). */
+    private fun cursorRowText(): String? {
+        val b = widget.terminalTextBuffer
+        return try {
+            b.lock()
+            var r = widget.terminal.cursorY - 1
+            val sb = StringBuilder(b.getLine(r).text)
+            while (r > 0 && b.getLine(r - 1).isWrapped && sb.length < 4_096) { r--; sb.insert(0, b.getLine(r).text) }
+            sb.toString()
+        } catch (_: Throwable) { null } finally { b.unlock() }
     }
 
     /** 0.1.20: input typed in another tab, sent here as if typed (scrolls to the bottom like a key press). EDT. */

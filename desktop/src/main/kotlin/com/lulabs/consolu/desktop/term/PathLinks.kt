@@ -85,9 +85,11 @@ object PathLinks {
                 val segs = text.trim('/').split('/')
                 if (segs.none { s -> s.any { it.isLetter() } }) return null              // "/1/2", "/24"
                 if (segs.size == 1) {
-                    // one segment: only something like /etc, /tmp, /srv (not /c, /s, /24, /I)
+                    // one segment: a folder every Linux box has (/etc, /tmp, /srv) or a file at the root (/swap.img).
+                    // 1.16.0: anything else stays plain: Windows-style switches (/all, /s, /release, /quiet) look the same
                     val s = segs[0]
-                    if (s.length < 3 || !s.all { it.isLowerCase() || it.isDigit() || it in "._-" } || !s[0].isLowerCase()) return null
+                    if (s.length < 2 || !s.all { it.isLowerCase() || it.isDigit() || it in "._-+" } || !s[0].isLowerCase()) return null
+                    if (s !in ROOTS && !(s.lastIndexOf('.') > 0 && s.substringAfterLast('.').any { it.isLetter() })) return null
                 }
                 return normalize(text)
             }
@@ -101,6 +103,8 @@ object PathLinks {
                 if (!explicit) {
                     val first = segs[0]
                     if (first.isEmpty() || first.all { it.isDigit() }) return null          // 1/2, 2026/12/31
+                    if (looksLikeDomain(first)) return null                                 // example.com/docs/a.html
+                    if (looksLikeMime(segs)) return null                                    // application/vnd.api+json
                     val last = segs.last()
                     val ext = last.substringAfterLast('.', "").takeIf { last.lastIndexOf('.') > 0 }
                     val fileLike = ext != null && ext.isNotEmpty() && ext.any { it.isLetter() } && ext.length <= 12
@@ -114,6 +118,37 @@ object PathLinks {
                 return join(base, text)
             }
         }
+    }
+
+    /** 1.16.0: the top-level folders a one-part absolute path may name (`/etc`); `/all`, `/s`, `/release` stay plain. */
+    private val ROOTS = setOf("etc", "tmp", "var", "usr", "opt", "srv", "home", "root", "boot", "dev", "proc", "sys", "run",
+        "mnt", "media", "bin", "sbin", "lib", "lib32", "lib64", "libx32", "snap", "nix", "data", "app", "apps", "workspace",
+        "www", "backup", "backups", "logs", "export", "storage", "volumes", "efi", "cdrom", "scratch", "lost+found")
+
+    /** The last label of a domain name: a relative `name.<this>/…` is a web address without its scheme, not a folder. */
+    private val DOMAIN_ENDS = hostEnds + setOf("app", "so", "gg", "ly", "tv", "fm", "to", "eu", "ca", "au", "fr", "nl", "ru", "in",
+        "br", "kr", "hk", "sg", "ch", "se", "no", "es", "it", "pl", "page", "blog", "tech", "online", "store", "shop", "pub")
+
+    /** `example.com`, `www.example.org`, `docs.python.org` (a dot and a known last label; `conf.d` and `v1.2` aren't). */
+    private fun looksLikeDomain(first: String): Boolean {
+        if (first.startsWith("www.", ignoreCase = true)) return true
+        val dot = first.lastIndexOf('.')
+        if (dot <= 0 || dot == first.length - 1) return false
+        val end = first.substring(dot + 1)
+        return end.all { it in 'a'..'z' } && end in DOMAIN_ENDS && first.substring(0, dot).any { it.isLetter() }
+    }
+
+    /** The registered top-level media types (`text/html`, `image/svg+xml`). */
+    private val MIME_TOPS = setOf("application", "audio", "font", "image", "message", "model", "multipart", "text", "video", "chemical")
+
+    /**
+     * `type/subtype` as in a Content-Type: two parts, a media type first and a subtype that a file name wouldn't have
+     * (a vendor or personal tree `vnd.` / `prs.` / `x.` / `x-`, or a `+suffix`). `image/logo.png` stays a path.
+     */
+    private fun looksLikeMime(segs: List<String>): Boolean {
+        if (segs.size != 2 || segs[0].lowercase() !in MIME_TOPS) return false
+        val sub = segs[1].lowercase()
+        return '+' in sub || sub.startsWith("vnd.") || sub.startsWith("prs.") || sub.startsWith("x.") || sub.startsWith("x-")
     }
 
     /** Every `/`-separated part is a plain name ("." and ".." included); an empty last part (a trailing slash) is fine. */

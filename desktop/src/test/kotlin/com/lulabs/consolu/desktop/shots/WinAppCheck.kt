@@ -116,6 +116,17 @@ import javax.swing.SwingUtilities
  *  - paths printed in the terminal: Ctrl+click on a folder opens Files there, on a file opens it in the editor (an
  *    absolute path, and `file:line` read from the shell's folder), on a path that isn't on the server only says so;
  *    a plain click does nothing; the notice and the link menu in Traditional Chinese.
+ * 1.16.0 adds:
+ *  - Ctrl+click on a path a moment after Files was never opened lists only that folder (no stop at home or the shell's
+ *    folder first);
+ *  - Paste-mode right-click → Copy path uses the folder from when the line was printed, not the shell's folder now;
+ *  - MIME types, domain/path text and Windows switches print plain next to a real relative path that links;
+ *  - a path too long for one row links on both rows as one path, and Ctrl+click on the second row uses all of it;
+ *  - inside `ssh` to another machine (and when only that machine's folder reports say so) a Ctrl+clicked path says
+ *    it's on the other machine, with Open anyway; after `exit` paths open as before;
+ *  - Open in default app: a save the server already holds isn't called a server change; a save that keeps both the
+ *    size and the time is still sent;
+ *  - pinned folders in Files: pin, jump back from the pin menu, kept per host, unpin; all of it in Traditional Chinese.
  * Screenshots go to the folder in args[0]. Prints `CHECK PASS|FAIL …`; exit 2 on any FAIL.
  */
 private val wr = ArrayList<String>()
@@ -148,8 +159,16 @@ private class LineShell : Command, Runnable {
         // 1.4.0: like a shell with integration, each prompt reports the folder (OSC 7)
         var cwd = "/home/ci"
         var mode = promptMode
+        // 1.16.0: `ssh <host>` / `nest <host>` act as a shell on another machine until `exit` (a host named quiet…
+        // reports no folder, like a shell without the setup lines)
+        var nested: String? = null
         fun prompt() {
             mode = promptMode
+            val n = nested
+            if (n != null) {
+                w((if (n.startsWith("quiet")) "" else "\u001b]7;file://$n" + cwd.replace(" ", "%20") + "\u0007") + "$n$ ")
+                return
+            }
             val report = "\u001b]7;file://localhost" + cwd.replace(" ", "%20") + "\u0007"
             w(report + if (mode == PromptMode.ONE) "$ " else "\r\n[$cwd]\r\n$ ")
         }
@@ -166,7 +185,9 @@ private class LineShell : Command, Runnable {
                         if (markOutput) w("\u001b]133;C\u0007")
                         var code = 0
                         when {
+                            cmd == "exit" && nested != null -> { w("logout\r\nConnection to $nested closed.\r\n"); nested = null }
                             cmd == "exit" -> { exit?.onExit(0); return }
+                            cmd.startsWith("ssh ") || cmd.startsWith("nest ") -> { nested = cmd.substringAfterLast(' '); w("Welcome to $nested\r\n") }
                             cmd == "clear" -> w("\u001b[H\u001b[2J")
                             // 1.3.0: an OSC 52 copy, written in two pieces (the terminal must put them back together)
                             cmd.startsWith("osc52 ") -> {
@@ -1347,6 +1368,7 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     panesAndForwardsCheck(app, engine, lab, w, out, echoPort)
     batch113Check(app, engine, lab, w, out, echoPort)
     batch114Check(app, engine, lab, w, out, echoPort, dir)
+    batch116Check(app, engine, lab, w, out, dir)
     setClip("")
 }
 
@@ -2171,4 +2193,244 @@ private fun tabMenuItem(w: java.awt.Window, tab: Tab, label: String): java.awt.P
         robot.keyPress(KeyEvent.VK_ESCAPE); robot.keyRelease(KeyEvent.VK_ESCAPE); Thread.sleep(300)
     }
     return null
+}
+
+/** Clicks the showing Swing menu item labelled [label] (the terminal's own popups), true when it was there. */
+private fun swingMenuItem(label: String): java.awt.Point? {
+    var item: java.awt.Point? = null
+    waitUntil(3_000) {
+        sw {
+            item = null
+            fun walk(c: java.awt.Component) {
+                if (c is javax.swing.JMenuItem && c.isShowing && c.text == label) item = c.locationOnScreen.let { p -> java.awt.Point(p.x + c.width / 2, p.y + c.height / 2) }
+                if (c is java.awt.Container) c.components.forEach { walk(it) }
+            }
+            for (wnd in java.awt.Window.getWindows()) if (wnd.isShowing) walk(wnd)
+        }
+        item != null
+    }
+    return item
+}
+
+/** 1.16.0: path links that keep what they were printed with, nested ssh, Open in default app leftovers, pinned folders. */
+private fun batch116Check(app: AppState, engine: SessionEngine, lab: Host, w: java.awt.Window, out: File, dir: File) {
+    val tr = { k: String -> com.lulabs.consolu.desktop.i18n.tr(k) }
+    val root = File(dir, "sftp-root")
+    File(root, "pl/var/log/nginx").mkdirs(); File(root, "pl/var/log/nginx/error.log").writeText("upstream timed out\n")
+    File(root, "pl/src").mkdirs(); File(root, "pl/src/main.c").writeText("int main(void) { return 0; }\n")
+    val prefs = com.lulabs.consolu.desktop.sftp.FilesPrefs.get()
+    val followWas = prefs.followTerminal
+    sw { prefs.setFollow(true) } // the case N7 was about: Follow on, and a Ctrl+click
+    UiProbe.texts.remove("files-cwd"); UiProbe.texts.remove("files-cwd-trail")
+    sw { app.connect(lab); app.nav = Nav.SESSIONS }
+    val g = engine.tabObjects.firstOrNull { it.host.id == lab.id }
+    ck("1.16: tab connects", waitUntil(40_000) { live(g) })
+    if (g == null) return
+    sw { engine.activate(g.id) }
+    waitUntil(4_000) { focusedTerminal(engine) === g }
+    val here = g.host.name.ifBlank { g.host.hostname }
+    fun cwd() = UiProbe.texts["files-cwd"].orEmpty()
+    fun editorFor(p: String) = sw2 { engine.editors.open.any { it.tab === g && it.doc.path == p } }
+    fun printed(text: String, tag: String = "1.16"): java.awt.Point? {
+        // pasted, not typed: the robot can't type every character (':' needs a layout-dependent Shift)
+        setClip("echo $text")
+        chord(KeyEvent.VK_CONTROL, KeyEvent.VK_SHIFT, KeyEvent.VK_V); chord(KeyEvent.VK_ENTER)
+        var at: Pair<java.awt.Point, Boolean>? = null
+        waitUntil(6_000) { at = sw2 { g.terminal!!.rowPointForTest(text) }; at?.second == true }
+        ck("$tag: '$text' is printed as a link", at?.second == true)
+        return at?.first
+    }
+    fun ctrlClick(p: java.awt.Point) {
+        move(p); robot.keyPress(KeyEvent.VK_CONTROL); Thread.sleep(80)
+        robot.mousePress(InputEvent.BUTTON1_DOWN_MASK); Thread.sleep(80); robot.mouseRelease(InputEvent.BUTTON1_DOWN_MASK)
+        Thread.sleep(80); robot.keyRelease(KeyEvent.VK_CONTROL)
+    }
+    fun closeEditors() {
+        waitUntil(3_000) { sw2 { engine.editors.open.isNotEmpty() } }
+        sw { engine.editors.closeAll() }
+        waitUntil(3_000) { sw2 { engine.editors.open.isEmpty() } }
+        sw { (w as? java.awt.Frame)?.toFront(); w.toFront(); w.requestFocus() }
+        waitUntil(5_000) { w.isActive }
+        sw { g.terminal!!.focus() }
+        ck("1.16: the terminal has the keyboard again", waitUntil(5_000) { focusedTerminal(engine) === g })
+    }
+    typeKeys("cd /pl\n")
+    ck("1.16: the shell reports its folder (${g.shellCwd})", waitUntil(4_000) { g.shellCwd == "/pl" })
+
+    // ---- N7: the first reveal lists only the clicked folder
+    val folder = printed("/pl/var/log/nginx/")
+    if (folder != null) {
+        ctrlClick(folder)
+        ck("N7: Ctrl+click opens Files at the folder (${cwd()})", waitUntil(10_000) { g.panel.name == "FILES" && cwd() == "/pl/var/log/nginx" })
+        // a second listing (Follow going to the shell's folder, or back) would show up here within a moment
+        val extra = waitUntil(1_500) { UiProbe.texts["files-cwd-trail"] != "|/pl/var/log/nginx" }
+        ck("N7: … and that's the only folder it listed (${UiProbe.texts["files-cwd-trail"]})", !extra && UiProbe.texts["files-cwd-trail"] == "|/pl/var/log/nginx")
+    }
+    sw { prefs.setFollow(followWas) }
+
+    // ---- MIME types, domains and switches stay plain beside a real relative path
+    val mixed = "conf.d/x.conf text/html application/json example.com/foo ipconfig /all"
+    typeKeys("echo $mixed\n")
+    var mixedAt: Pair<java.awt.Point, Boolean>? = null
+    waitUntil(6_000) { mixedAt = sw2 { g.terminal!!.rowPointForTest(mixed, 2) }; mixedAt?.second == true }
+    ck("plain text: 'conf.d/x.conf' links (positive control)", mixedAt?.second == true)
+    for (word in listOf("text/html", "application/json", "example.com/foo", "/all")) {
+        val col = mixed.indexOf(word) + 1
+        ck("plain text: '$word' stays plain", sw2 { g.terminal!!.rowPointForTest(mixed, col) }?.second == false)
+    }
+
+    // ---- right-click (Paste mode) → Copy path: the folder from when the line was printed
+    sw { com.lulabs.consolu.desktop.term.TerminalPrefs.get().update { it.copy(rightClick = com.lulabs.consolu.desktop.term.TerminalPrefs.RIGHT_PASTE) } }
+    try {
+        val rel = printed("src/main.c:7")
+        typeKeys("cd /pl/var\n")
+        ck("right-click: the shell moved on (${g.shellCwd})", waitUntil(4_000) { g.shellCwd == "/pl/var" })
+        if (rel != null) {
+            setClip("")
+            move(rel); press(InputEvent.BUTTON3_DOWN_MASK)
+            val copy = swingMenuItem(tr("termx.path.copy"))
+            ck("right-click: the path menu shows Copy path", copy != null)
+            if (copy != null) { move(copy); press(InputEvent.BUTTON1_DOWN_MASK) }
+            ck("right-click: Copy path gives the folder it was printed in (${clip()})", waitUntil(4_000) { clip() == "/pl/src/main.c" })
+            ck("negative control: … not the shell's folder now", clip() != "/pl/var/src/main.c")
+        }
+    } finally {
+        sw { com.lulabs.consolu.desktop.term.TerminalPrefs.get().update { it.copy(rightClick = com.lulabs.consolu.desktop.term.TerminalPrefs.RIGHT_MENU) } }
+    }
+    typeKeys("cd /pl\n")
+    waitUntil(4_000) { g.shellCwd == "/pl" }
+
+    // ---- a path wrapped onto two rows is one link on both
+    val cols = sw2 { g.terminal!!.bufferSize().width }
+    val sb = StringBuilder("/pl/nope")
+    while (sb.length < cols + 12) sb.append("/folder-").append(sb.length)
+    val long = sb.append("/wrapped.log").toString()
+    setClip("echo $long")
+    chord(KeyEvent.VK_CONTROL, KeyEvent.VK_SHIFT, KeyEvent.VK_V); chord(KeyEvent.VK_ENTER)
+    var rows: List<Pair<java.awt.Point, Any?>> = emptyList()
+    waitUntil(6_000) { rows = sw2 { g.terminal!!.wrappedRowsForTest(long) }; rows.size >= 2 && rows.all { it.second != null } }
+    ck("wrapped path: printed on ${rows.size} rows, each one a link (cols=$cols)", rows.size >= 2 && rows.all { it.second != null })
+    ck("wrapped path: … the same link on every row", rows.map { it.second }.distinct().size == 1)
+    ck("wrapped path: … standing for the whole path", sw2 { g.terminal!!.pathOfForTest(rows.firstOrNull()?.second) } == long)
+    if (rows.size >= 2) {
+        sw { app.toast("") }
+        ctrlClick(rows[1].first)
+        ck("wrapped path: Ctrl+click on the second row asks for the whole path (${app.snack})",
+            waitUntil(6_000) { app.snack == com.lulabs.consolu.desktop.i18n.tr("termx.path.missing", long) })
+        shot(w, File(out, "67-wrapped-path.png"), 200)
+    }
+
+    // ---- nested ssh: paths printed on another machine say so
+    val nginxLog = "/pl/var/log/nginx/error.log"
+    typeKeys("ssh quiet.example.com\n")
+    ck("nested: the inner shell is up", waitUntil(5_000) { screenOf(g).lines().any { it.trimEnd() == "quiet.example.com$" } })
+    ck("nested: the tab knows it's on another machine (${g.terminal!!.nested.away()})", waitUntil(3_000) { g.terminal!!.nested.away() == "quiet.example.com" })
+    val away = printed(nginxLog, "nested")
+    if (away != null) {
+        sw { app.toast("") }
+        ctrlClick(away)
+        val want = com.lulabs.consolu.desktop.i18n.tr("termx.path.elsewhere", "quiet.example.com", here)
+        ck("nested: Ctrl+click says the path is on the other machine (${app.snack})", waitUntil(6_000) { app.snack == want })
+        ck("nested: … with Open anyway (${app.snackActionLabel})", app.snackActionLabel == com.lulabs.consolu.desktop.i18n.tr("termx.path.open_here", here))
+        ck("negative control: … nothing opened", sw2 { engine.editors.open.isEmpty() })
+        shot(w, File(out, "68-nested-path.png"), 200)
+        sw { app.snackClicked() }
+        ck("nested: Open anyway opens this server's file", waitUntil(10_000) { editorFor(nginxLog) })
+        closeEditors()
+    }
+    typeKeys("exit\n")
+    ck("nested: back home after exit", waitUntil(5_000) { g.terminal!!.nested.away() == null })
+    val back = printed(nginxLog, "nested")
+    if (back != null) {
+        ctrlClick(back)
+        ck("nested: after exit Ctrl+click opens the file again", waitUntil(10_000) { editorFor(nginxLog) })
+        closeEditors()
+    }
+    typeKeys("nest box.example.com\n")
+    ck("nested: a folder report from another machine is enough (${g.terminal!!.nested.away()})", waitUntil(5_000) { g.terminal!!.nested.away() == "box.example.com" })
+    ck("nested: … and doesn't move the tab's folder (${g.shellCwd})", g.shellCwd == "/pl")
+    val boxed = printed(nginxLog, "nested")
+    if (boxed != null) {
+        sw { app.toast("") }
+        ctrlClick(boxed)
+        ck("nested: Ctrl+click there says so too (${app.snack})", waitUntil(6_000) { app.snack == com.lulabs.consolu.desktop.i18n.tr("termx.path.elsewhere", "box.example.com", here) })
+        ck("negative control: … nothing opened", sw2 { engine.editors.open.isEmpty() })
+    }
+    typeKeys("exit\n")
+    ck("nested: home again", waitUntil(5_000) { g.terminal!!.nested.away() == null && screenOf(g).contains("Connection to box.example.com closed.") })
+
+    // ---- Open in default app: the server already holds this save; a save keeping size and time
+    val remote = File(root, "oa16/b.txt").apply { parentFile.mkdirs(); writeText("v1\n") }
+    val opened = java.util.concurrent.atomic.AtomicReference<File?>(null)
+    com.lulabs.consolu.desktop.platform.Platform.openFileHook = { f -> opened.set(f); true }
+    try {
+        sw { if (g.panel.name != "FILES") engine.toggleFiles() }
+        waitUntil(6_000) { cwd().isNotEmpty() }
+        sw { g.sftp!!.cd("/oa16") }
+        ck("open in app: the folder lists the file", waitUntil(6_000) { cwd() == "/oa16" && UiProbe.rects["file-menu:b.txt"] != null })
+        UiProbe.rects.remove("file-open-app:b.txt")
+        clickUntil(w, "file-menu:b.txt") { UiProbe.rects["file-open-app:b.txt"] != null }
+        click(w, "file-open-app:b.txt")
+        ck("open in app: the copy is opened (${opened.get()})", waitUntil(10_000) { opened.get()?.name == "b.txt" })
+        val local = opened.get()
+        if (local != null) {
+            fun ups() = g.sftp!!.transfers.count { it.dir == com.lulabs.consolu.desktop.sftp.SftpSession.Dir.UP }
+            // the server got exactly this save already (as when our upload landed just as the connection dropped)
+            remote.writeText("same on both\n"); remote.setLastModified(System.currentTimeMillis() + 3_000)
+            val remoteTime = remote.lastModified()
+            local.writeText("same on both\n"); local.setLastModified(System.currentTimeMillis() + 4_000)
+            ck("open in app: a save the server already holds isn't a conflict (${app.snack})",
+                waitUntil(12_000) { app.snack == com.lulabs.consolu.desktop.i18n.tr("sftp.open_app.already", "b.txt") })
+            ck("negative control: … nothing uploaded, the server's copy untouched", ups() == 0 && remote.lastModified() == remoteTime)
+            // a save that keeps both size and time (a same-length edit inside the file system's time step)
+            local.writeText("v2 aaaa\n"); local.setLastModified(System.currentTimeMillis() + 6_000)
+            ck("open in app: a save uploads (${remote.readText().trim()})", waitUntil(12_000) { remote.readText() == "v2 aaaa\n" })
+            ck("open in app: … and it says so", waitUntil(4_000) { app.snack == com.lulabs.consolu.desktop.i18n.tr("sftp.open_app.sent", "b.txt") })
+            waitUntil(8_000) { !(g.sftp!!.openedFiles().firstOrNull()?.let { it.pending() } ?: true) }
+            val t = local.lastModified()
+            local.writeText("v2 bbbb\n"); local.setLastModified(t)
+            ck("open in app: a same-size same-time save is still sent (${remote.readText().trim()})", waitUntil(12_000) { remote.readText() == "v2 bbbb\n" })
+            ck("open in app: … two uploads in all (${ups()})", waitUntil(4_000) { ups() == 2 })
+        }
+    } finally { com.lulabs.consolu.desktop.platform.Platform.openFileHook = null }
+
+    // ---- pinned folders
+    val host = g.sftp!!.hostId
+    sw { g.sftp!!.cd("/pl/var/log") }
+    ck("pins: Files is at /pl/var/log", waitUntil(6_000) { cwd() == "/pl/var/log" })
+    UiProbe.rects.remove("files-pin-toggle")
+    clickUntil(w, "files-pins") { UiProbe.rects["files-pin-toggle"] != null }
+    ck("pins: the pin menu offers Pin this folder, inside the window", UiProbe.rects["files-pin-toggle"] != null && inside(w, "files-pin-toggle"))
+    shot(w, File(out, "69-pins-empty.png"), 200)
+    click(w, "files-pin-toggle")
+    ck("pins: the folder is pinned (${UiProbe.texts["files-pins"]})", waitUntil(4_000) { UiProbe.texts["files-pins"] == "/pl/var/log" })
+    ck("pins: … kept for this host on disk", com.lulabs.consolu.desktop.sftp.FilesPrefs(prefs.file).pinsFor(host) == listOf("/pl/var/log"))
+    sw { g.sftp!!.cd("/") }
+    ck("pins: browsed away", waitUntil(6_000) { cwd() == "/" })
+    UiProbe.rects.remove("files-pin:/pl/var/log")
+    clickUntil(w, "files-pins") { UiProbe.rects["files-pin:/pl/var/log"] != null }
+    shot(w, File(out, "70-pins-menu.png"), 200)
+    click(w, "files-pin:/pl/var/log")
+    ck("pins: one click goes back (${cwd()})", waitUntil(6_000) { cwd() == "/pl/var/log" })
+    ck("negative control: another host has no pins", com.lulabs.consolu.desktop.sftp.FilesPrefs(prefs.file).pinsFor(host + "-other").isEmpty())
+    UiProbe.rects.remove("files-pin-toggle")
+    clickUntil(w, "files-pins") { UiProbe.rects["files-pin-toggle"] != null }
+    click(w, "files-pin-toggle")
+    ck("pins: unpinned again (${UiProbe.texts["files-pins"]})", waitUntil(4_000) { UiProbe.texts["files-pins"] == "" } && prefs.pinsFor(host).isEmpty())
+
+    // ---- Traditional Chinese, word for word
+    sw { app.setLanguage("zh_TW") }
+    val z = { k: String, a: Array<Any> -> com.lulabs.consolu.desktop.i18n.tr(k, *a) }
+    ck("[zh_TW] 1.16 strings read as written",
+        z("termx.path.elsewhere", arrayOf("db", "web")) == "這個路徑在 db 上，不在 web。" && z("termx.path.open_here", arrayOf("web")) == "仍在 web 開啟" &&
+            z("sftp.open_app.already", arrayOf("a.txt")) == "伺服器上的 a.txt 已經和你的存檔相同。" &&
+            tr("ui.sftp.pins") == "釘選的資料夾" && tr("ui.sftp.pin") == "釘選這個資料夾" && tr("ui.sftp.unpin") == "取消釘選這個資料夾" &&
+            tr("wn.pins") == "「檔案」可以釘選資料夾" && tr("wn.pathsmart") == "路徑連結更準確")
+    UiProbe.rects.remove("files-pin-toggle")
+    clickUntil(w, "files-pins") { UiProbe.rects["files-pin-toggle"] != null }
+    shot(w, File(out, "71-pins-zh.png"), 200)
+    robot.keyPress(KeyEvent.VK_ESCAPE); robot.keyRelease(KeyEvent.VK_ESCAPE)
+    sw { app.setLanguage("en"); app.toast("") }
+    sw { engine.closeTabs(engine.tabObjects.map { it.id }) }
+    waitUntil(5_000) { engine.tabObjects.isEmpty() }
 }

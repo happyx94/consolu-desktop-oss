@@ -139,9 +139,35 @@ class OscScanner(private val clock: () -> Long = System::currentTimeMillis, priv
     fun feed(chars: CharArray, off: Int, len: Int) { for (i in off until off + len) feed(chars[i]) }
     fun feed(text: String) { for (c in text) feed(c) }
 
+    /**
+     * 1.16.0: each printed line (up to [LINE_CAP] characters, escape sequences' letters may remain), given when its line
+     * break arrives; a line redrawn with a bare carriage return starts over. Null = not collected (the default).
+     */
+    var onLine: ((String) -> Unit)? = null
+    private val text = StringBuilder()
+    private var textOver = false
+    private var cr = false
+
+    private fun textChar(c: Char) {
+        val sink = onLine ?: return
+        if (c == '\n') {
+            cr = false
+            if (text.isNotEmpty() && !textOver) try { sink(text.toString()) } catch (_: Throwable) { }
+            text.setLength(0); textOver = false
+            return
+        }
+        if (cr) { cr = false; text.setLength(0); textOver = false }
+        when {
+            c == '\r' -> cr = true
+            c.isISOControl() -> {}
+            text.length < LINE_CAP -> text.append(c)
+            else -> textOver = true
+        }
+    }
+
     fun feed(c: Char) {
         when (s) {
-            S.TEXT -> if (c == '\u001b') s = S.ESC else if (c == '\u009d') start()
+            S.TEXT -> if (c == '\u001b') s = S.ESC else if (c == '\u009d') start() else textChar(c)
             S.ESC -> if (c == ']') start() else s = if (c == '\u001b') S.ESC else S.TEXT
             S.OSC -> when (c) {
                 '\u0007', '\u009c' -> finish()
@@ -195,6 +221,8 @@ class OscScanner(private val clock: () -> Long = System::currentTimeMillis, priv
     }
 
     companion object {
+        /** 1.16.0: longest line [onLine] passes on (longer ones are skipped). */
+        const val LINE_CAP = 300
         /** `file://host/some%20dir` → `/some dir` (percent-decoded as UTF-8); null when it isn't a file URL. */
         fun fileUrlPath(url: String): String? {
             if (!url.startsWith("file://")) return null

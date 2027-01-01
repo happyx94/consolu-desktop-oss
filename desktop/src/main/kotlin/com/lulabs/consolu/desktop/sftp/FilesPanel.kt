@@ -11,6 +11,7 @@ import androidx.compose.foundation.draganddrop.dragAndDropTarget
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -38,6 +39,7 @@ import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.Refresh
@@ -210,6 +212,8 @@ fun FilesPanel(engine: SessionEngine, tab: Tab) {
     LaunchedEffect(s, follow, tab.shellCwd, s.phase, s.busy) {
         if (!follow) { followed = null; return@LaunchedEffect }
         val sc = tab.shellCwd ?: return@LaunchedEffect
+        // 1.16.0 (N7): a clicked path is on its way: it wins, without a stop at the shell's folder first
+        if (tab.revealPath != null) { followed = sc; return@LaunchedEffect }
         if (sc == followed || s.phase != SftpSession.Phase.READY || s.busy) return@LaunchedEffect
         followed = sc
         FollowFolder.target(sc, s.home, s.cwd)?.let { s.cd(it) }
@@ -229,6 +233,9 @@ fun FilesPanel(engine: SessionEngine, tab: Tab) {
     if (com.lulabs.consolu.desktop.ui.common.UiProbe.enabled) androidx.compose.runtime.SideEffect {
         com.lulabs.consolu.desktop.ui.common.UiProbe.texts["files-follow"] = "$follow:${tab.shellCwd ?: ""}"
         com.lulabs.consolu.desktop.ui.common.UiProbe.texts["files-cwd"] = s.cwd
+        // 1.16.0 (harness): every folder the panel has listed, in order (N7: a reveal lists only its folder)
+        val trail = com.lulabs.consolu.desktop.ui.common.UiProbe.texts["files-cwd-trail"].orEmpty()
+        if (s.cwd.isNotEmpty() && trail.substringAfterLast('|') != s.cwd) com.lulabs.consolu.desktop.ui.common.UiProbe.texts["files-cwd-trail"] = (trail + "|" + s.cwd).takeLast(2_000)
     }
     LaunchedEffect(s, s.cwd, s.entries, pick, s.showHidden, order) {
         val p = pick ?: return@LaunchedEffect
@@ -304,6 +311,7 @@ fun FilesPanel(engine: SessionEngine, tab: Tab) {
             IconAction(if (follow) Icons.Outlined.Link else Icons.Outlined.LinkOff, tr(if (follow) "ui.sftp.follow.off" else "ui.sftp.follow.on"),
                 Modifier.probe("files-follow").then(if (follow) Modifier.background(t.accentSoft, RoundedCornerShape(8.dp)) else Modifier),
                 tint = if (follow) t.accentText else null) { prefs.setFollow(!follow) }
+            PinsMenu(s, prefs)
             IconAction(Icons.Outlined.CreateNewFolder, tr("sftp.mkdir")) { askMkdir = true }
             IconAction(Icons.Outlined.Upload, tr("ui.sftp.upload_files")) { pickUpload()?.let { startUpload(it) } }
             IconAction(if (s.showHidden) Icons.Outlined.Visibility else Icons.Outlined.VisibilityOff, tr(if (s.showHidden) "sftp.hideHidden" else "sftp.showHidden")) { s.showHidden = !s.showHidden }
@@ -648,6 +656,49 @@ private fun EntryRow(e: RemoteEntry, s: SftpSession, preparing: Boolean = false,
                 }
                 DropdownMenuItem({ Text(tr("sftp.rename")) }, leadingIcon = { Icon(Icons.Outlined.Description, null) }, onClick = { menu = false; onRename() })
                 DropdownMenuItem({ Text(tr("sftp.delete"), color = cs.error) }, onClick = { menu = false; onDelete() })
+            }
+        }
+    }
+}
+
+/** 1.16.0: the pin button: pin / unpin the folder shown, and the host's pinned folders, one click each. */
+@Composable
+private fun PinsMenu(s: SftpSession, prefs: FilesPrefs) {
+    val t = LocalTokens.current
+    var open by remember { mutableStateOf(false) }
+    val host = s.hostId ?: return // a host not saved: nowhere to keep pins
+    val pins = prefs.pinsFor(host)
+    val here = FolderPins.clean(s.cwd)
+    val pinned = here != null && here in pins
+    if (com.lulabs.consolu.desktop.ui.common.UiProbe.enabled) androidx.compose.runtime.SideEffect {
+        com.lulabs.consolu.desktop.ui.common.UiProbe.texts["files-pins"] = pins.joinToString("|")
+    }
+    Box(Modifier.probe("files-pins")) {
+        IconAction(Icons.Outlined.PushPin, tr("ui.sftp.pins"),
+            Modifier.then(if (pinned) Modifier.background(t.accentSoft, RoundedCornerShape(8.dp)) else Modifier),
+            tint = if (pinned) t.accentText else null) { open = true }
+        AppMenu(open, { open = false }) {
+            if (here != null && s.phase == SftpSession.Phase.READY) DropdownMenuItem(
+                { Text(tr(if (pinned) "ui.sftp.unpin" else "ui.sftp.pin")) },
+                leadingIcon = { Icon(Icons.Outlined.PushPin, null) },
+                onClick = { open = false; prefs.togglePin(host, here) },
+                modifier = Modifier.probe("files-pin-toggle"))
+            if (pins.isEmpty()) Text(tr("ui.sftp.pins.empty"), Modifier.padding(horizontal = 14.dp, vertical = 8.dp).widthIn(max = 280.dp),
+                color = t.muted, fontSize = 12.sp)
+            else {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                for (p in pins) {
+                    val (name, where) = FolderPins.label(p)
+                    DropdownMenuItem(
+                        { Column {
+                            Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (where.isNotEmpty()) Text(where, color = t.muted, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        } },
+                        leadingIcon = { Icon(Icons.Outlined.Folder, null) },
+                        enabled = s.phase == SftpSession.Phase.READY,
+                        onClick = { open = false; s.goTo(p) },
+                        modifier = Modifier.probe("files-pin:$p"))
+                }
             }
         }
     }
