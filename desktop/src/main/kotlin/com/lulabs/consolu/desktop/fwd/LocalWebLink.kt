@@ -15,13 +15,49 @@ object LocalWebLink {
     /** [host] (as printed, or a forward's destination) is the server itself. */
     fun isServerItself(host: String?): Boolean {
         val h = host?.trim()?.lowercase()?.removeSuffix(".") ?: return false
-        return h in SELF || h.endsWith(".localhost") || Regex("""127\.\d{1,3}\.\d{1,3}\.\d{1,3}""").matches(h)
+        return h in SELF || h.endsWith(".localhost") || loopback4(h)
+    }
+
+    /** 1.20.0 (review N5): 127.x.y.z with every part 0–255 (127.999.0.1 isn't an address). */
+    private fun loopback4(h: String): Boolean {
+        val p = h.split('.')
+        return p.size == 4 && p[0] == "127" && p.all { it.length in 1..3 && it.all(Char::isDigit) && it.toInt() <= 255 }
+    }
+
+    /**
+     * 1.20.0 (review N6): an address split by hand, not by java.net.URI, which turns down a `|`, `{`, `^` or a raw space
+     * in the query (some dev tools print those): scheme, host (without brackets), port (-1 = none) and the rest (path,
+     * query, fragment) exactly as printed. Null when it isn't scheme://host….
+     */
+    internal class Parts(val scheme: String, val host: String, val port: Int, val rest: String)
+
+    internal fun parts(url: String): Parts? {
+        val m = Regex("""^([A-Za-z][A-Za-z0-9+.-]*)://([^/?#]*)(.*)$""", RegexOption.DOT_MATCHES_ALL).find(url.trim()) ?: return null
+        val auth = m.groupValues[2].substringAfterLast('@')
+        val host: String; val portText: String?
+        if (auth.startsWith("[")) {
+            val close = auth.indexOf(']'); if (close < 0) return null
+            host = auth.substring(1, close)
+            val after = auth.substring(close + 1)
+            portText = if (after.isEmpty()) null else if (after.startsWith(":")) after.substring(1) else return null
+        } else {
+            val colons = auth.count { it == ':' }
+            if (colons > 1) { host = auth; portText = null }   // a bare IPv6 address isn't valid in a URL; taken as printed
+            else { host = auth.substringBefore(':'); portText = if (colons == 1) auth.substringAfter(':') else null }
+        }
+        if (host.isEmpty()) return null
+        val port = when {
+            portText.isNullOrEmpty() -> -1
+            portText.length <= 5 && portText.all(Char::isDigit) -> portText.toInt()
+            else -> return null
+        }
+        return Parts(m.groupValues[1].lowercase(), host.lowercase(), port, m.groupValues[3])
     }
 
     /** The server's port [url] points at when it is a web address on the server itself, else null. */
     fun serverPort(url: String): Int? {
-        val u = try { java.net.URI(url) } catch (_: Exception) { return null }
-        val scheme = u.scheme?.lowercase() ?: return null
+        val u = parts(url) ?: return null
+        val scheme = u.scheme
         if (scheme != "http" && scheme != "https") return null
         if (!isServerItself(u.host)) return null
         val p = if (u.port > 0) u.port else if (scheme == "https") 443 else 80
@@ -33,7 +69,7 @@ object LocalWebLink {
      * localhost, one on 127.0.0.1 only at 127.0.0.1), except that "all addresses" (0.0.0.0, ::) becomes localhost.
      */
     fun destHost(url: String): String {
-        val h = try { java.net.URI(url).host } catch (_: Exception) { null }?.lowercase()?.removeSurrounding("[", "]") ?: return "localhost"
+        val h = parts(url)?.host ?: return "localhost"
         // a *.localhost name goes to the server's own resolver as printed, which could send it anywhere: plain localhost
         return when { h == "0.0.0.0" || h == "::" || h.endsWith(".localhost") -> "localhost"; else -> h }
     }
@@ -43,8 +79,8 @@ object LocalWebLink {
      * fragment stay as printed. Not "localhost": a browser may try ::1 first, and another app on this PC could be there.
      */
     fun onThisPc(url: String, bindPort: Int): String {
-        val u = java.net.URI(url)
-        return u.scheme.lowercase() + "://127.0.0.1:" + bindPort + (u.rawPath ?: "") + (u.rawQuery?.let { "?$it" } ?: "") + (u.rawFragment?.let { "#$it" } ?: "")
+        val u = parts(url) ?: return "http://127.0.0.1:$bindPort/"
+        return u.scheme + "://127.0.0.1:" + bindPort + u.rest
     }
 
     /**

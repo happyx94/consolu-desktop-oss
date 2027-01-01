@@ -49,6 +49,8 @@ class TerminalPrefs private constructor(internal val file: File?) {
         val pasteRunsLine: Boolean = false,
         /** 1.18.0: error and warning words in the output are coloured ([OutputHighlighter]). */
         val highlightWords: Boolean = true,
+        /** 1.20.0: the connected tab shows its server's load, memory and disk above the terminal ([com.lulabs.consolu.desktop.session.ServerGlance]). */
+        val serverGlance: Boolean = true,
     )
 
     var values by mutableStateOf(load())
@@ -97,6 +99,7 @@ class TerminalPrefs private constructor(internal val file: File?) {
                 sameFolder = p.getProperty("sameFolder")?.toBoolean() ?: d.sameFolder,
                 pasteRunsLine = p.getProperty("pasteRunsLine")?.toBoolean() ?: d.pasteRunsLine,
                 highlightWords = p.getProperty("highlightWords")?.toBoolean() ?: d.highlightWords,
+                serverGlance = p.getProperty("serverGlance")?.toBoolean() ?: d.serverGlance,
             )
         } catch (_: Exception) { Values() }
     }
@@ -115,6 +118,7 @@ class TerminalPrefs private constructor(internal val file: File?) {
             p["sameFolder"] = v.sameFolder.toString()
             p["pasteRunsLine"] = v.pasteRunsLine.toString()
             p["highlightWords"] = v.highlightWords.toString()
+            p["serverGlance"] = v.serverGlance.toString()
             f.parentFile?.mkdirs()
             // File.renameTo never replaces an existing file on Windows: write through AtomicFiles like the other stores
             val text = java.io.StringWriter().also { p.store(it, "Consolu terminal") }.toString()

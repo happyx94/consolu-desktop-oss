@@ -1,34 +1,32 @@
-# Consolu for Windows 1.19.0
+# Consolu for Windows 1.20.0
 
-Open a server's localhost in your browser with one Ctrl+click, and error colouring that only flags real problems.
+See how busy your server is without typing a command, and errors coloured while a command is still running.
 
 ## New
 
-- **Open a server's localhost in your browser.** When a dev server, Jupyter or any web app on the server prints an address like `http://localhost:5173/` or `http://127.0.0.1:8888/?token=…`, Ctrl+click it in the SSH tab. Consolu forwards that port from the server and opens it in your browser on this PC at 127.0.0.1, path and token included. It uses the same port here when it's free (the next free one if not), reuses a forward you already have to that port, and tells you which port it picked. The forward shows in Port forwards, where you can stop it. Other addresses open as before.
+- **Your server at a glance.** Above the terminal, next to Files and Port forwards, a connected tab now shows its server's load, memory in use and how full the disk is, like `load 0.42 · mem 41% · disk 61%`. Hover for the details (cores, GB used of total, GB free). It turns amber when memory or the disk is 90% full or the load is well above the number of cores, so a full disk shows before the build fails. It uses the tab's own connection (no extra sign-in) and updates every 15 seconds for the tab in front. Settings → Terminal turns it off.
 
 ## Improved
 
-- **Commands you type aren't coloured.** `echo build failed`, `grep error app.log` and `git commit -m "fix error"` no longer light up, neither while you type them nor after they ran. Only the output is checked.
-- **"No errors" isn't a problem.** 「沒有錯誤」, 「0 個錯誤」, 「錯誤：0」 and "0 errors" style lines aren't coloured. A 0 after a single word ("error: 0 is out of range", "Warning: 0 bytes free") is still flagged, since it's a value there, not a count.
-- Connect all: a host behind a jump host that needs a password now waits its turn too, not only hosts that ask for their own password.
-- Lines far back in a long scrollback are checked for error words too, a chunk at a time, instead of only the last few thousand lines.
-
-## Fixes
-
-- A session that ends no longer leaves its sign-in questions behind in memory.
+- **Output is coloured while a command runs, on any shell.** On a shell that reports its folder but doesn't mark where output starts (bash before 4.4 is one), errors and warnings used to be coloured only after the command finished. They're now coloured as they're printed. Text at the prompt still isn't.
+- A localhost link reuses a saved forward to that port that another pane of the same server already has open, instead of trying to open a second one, and tells you when it opens on a different port here than on the server.
+- `127.999.0.1` and similar addresses that aren't real are no longer taken for the server itself.
+- 「v1.0 錯誤」, 「Python 3.0 錯誤」 and 「連線失敗 0.5 秒後重試」 are flagged again: a 0 that is part of a number isn't a count of none.
+- A long command that wraps onto more lines after the window gets narrower stays uncoloured on every line.
+- Long sessions keep their list of typed commands trimmed oldest first.
 
 ## Tested on every build
 
-On top of the 1.18.0 checks, each build now also goes through:
+On top of the 1.19.0 checks, each build now also goes through:
 
-- a command whose output is coloured while the command line itself isn't, and text typed at the prompt staying uncoloured until it's cleared
-- 「沒有錯誤」, 「0 個錯誤」 and "Found 0 errors" left alone next to a real Chinese error that is coloured
-- a localhost address printed in the terminal, Ctrl+clicked: it opens at 127.0.0.1 on the server's own port when that's free here and on the next port when it isn't, through a forward that really reaches the server's port; a second click reuses it; a link printed inside another ssh and an address elsewhere open unchanged (English and 繁體中文)
-- the real-shell prompt tests wait longer on a busy build machine instead of failing
+- the server glance in the real window (English and 繁體中文): the load, memory and disk text above the terminal, the hover hint with cores and sizes, the amber colour on a 96% full disk, Off and On in Settings → Terminal with real clicks, and a server without /proc (only `df` answers) that shows nothing and stops being asked
+- a command still running on a shell without output marks: its error line is coloured before the command ends, while text typed at the next prompt isn't
+- a localhost link reusing a forward: a second Ctrl+click says which port it opened on here, and a link in a split pane opens through the saved forward the other pane holds, without a second forward
 
 ## Known issues
 
-- Telling a command you typed from its output needs the shell to mark where output starts (the lines in Settings → Terminal). Without them, a typed command line can still be coloured once it has run; text at the prompt before Enter never is.
+- The server glance reads Linux's /proc and `df`, so it shows on Linux servers (and WSL), not on Windows, macOS or BSD servers; after three answers without /proc it stops asking for that tab (a slow answer doesn't count). Inside a nested `ssh` it still shows the tab's own server. It shows the root disk (`/`) only, and load is the 1-minute average. It runs one short command on the tab's connection every 15 seconds, only for the tab in front while Consolu is the active window.
+- Telling a command you typed from its output works best with the lines in Settings → Terminal. Without them (and on bash older than 4.4, which can't mark where output starts), output is coloured as it arrives, but a typed command line can still be coloured once it has run; text at the prompt before Enter never is.
 - A localhost address opened with Ctrl+click keeps its port forward until you stop it in Port forwards or the tab closes. A link printed while the shell was inside another ssh opens as it is, since that localhost isn't this tab's server. Only addresses printed as text are forwarded; a link whose target is hidden behind other text (OSC 8) opens as before.
 - Only a fixed set of words is coloured (error, failed, fatal, denied, refused, warning, deprecated and a few more, plus 錯誤, 失敗 and 警告). The list can't be edited yet; the colouring can be turned off in Settings → Terminal. A word the program printed in its own colour keeps that colour.
 - When Connect all holds a host back until the one before it has signed in, a sign-in still open after a minute stops holding up the rest.
@@ -40,37 +38,35 @@ On top of the 1.18.0 checks, each build now also goes through:
 - Scrollbar marks, command times, Jump and Copy last output only know about commands run since the tab opened, and need the shell to mark them (see Settings → Terminal).
 - Copying a wrapped line where a wide character (Chinese, Japanese, Korean) didn't fit in the last column adds a space before it. The terminal stores that empty cell as an ordinary space, so it can't be told apart from one you typed.
 
-# Consolu for Windows 1.19.0（繁體中文）
+# Consolu for Windows 1.20.0（繁體中文）
 
-Ctrl+點一下就能在瀏覽器開啟伺服器的 localhost，錯誤上色也只標出真正的問題。
+不用打指令就看得到伺服器忙不忙，指令還在跑時錯誤就會上色。
 
 ## 新功能
 
-- **在瀏覽器開啟伺服器的 localhost。** 伺服器上的開發伺服器、Jupyter 或任何網頁應用程式印出 `http://localhost:5173/`、`http://127.0.0.1:8888/?token=…` 這類網址時，在 SSH 分頁裡 Ctrl+點選它。Consolu 會從伺服器轉送那個連接埠，並在這台電腦的瀏覽器以 127.0.0.1 開啟，路徑和 token 都保留。這台電腦的同一個連接埠沒被佔用時就用它（被佔用時改用下一個可用的），已經有轉送到那個連接埠時會直接沿用，也會告訴你用了哪個連接埠。轉送會列在「連接埠轉送」裡，可以在那裡停止。其他網址照舊開啟。
+- **一眼看出伺服器狀況。** 連線中的分頁會在終端機上方、「檔案」和「連接埠轉送」旁邊，顯示伺服器的負載、記憶體用量和磁碟用量，例如 `負載 0.42 · 記憶體 41% · 磁碟 61%`。滑鼠移上去可以看細節（核心數、已用／總共幾 GB、還剩幾 GB）。記憶體或磁碟用到 90%，或負載明顯超過核心數時會變成琥珀色，磁碟快滿時在建置失敗前就看得到。它使用分頁本身的連線（不用再登入一次），前面的分頁每 15 秒更新一次。可以在「設定 → 終端機」關掉。
 
 ## 改進
 
-- **你輸入的指令不會上色。** `echo build failed`、`grep error app.log`、`git commit -m "fix error"` 不論是輸入中還是執行後都不會再上色，只檢查輸出。
-- **「沒有錯誤」不是問題。** 「沒有錯誤」、「0 個錯誤」、「錯誤：0」和「0 errors」這類的行不會上色。單一字詞（非複數）後面接 0（「error: 0 is out of range」、「Warning: 0 bytes free」）仍會標出，因為那裡的 0 是數值，不是數量。
-- 「全部連線」：經由需要密碼的跳板主機連線的主機，現在也會排隊等候，不只是自己需要密碼的主機。
-- 很長的捲動紀錄裡，較早的內容現在也會檢查錯誤字詞（分批處理），不再只看最後幾千行。
-
-## 修正
-
-- 連線結束後，不會再把它的登入詢問留在記憶體裡。
+- **指令執行中就上色，任何 shell 都一樣。** 會回報資料夾、但不會標出輸出從哪裡開始的 shell（例如 4.4 以前的 bash），以前要等指令跑完錯誤和警告才會上色，現在一印出就上色。提示字元上輸入的文字仍然不會上色。
+- localhost 連結會沿用同一台伺服器的其他窗格已經開著的、轉送到那個連接埠的已存轉送，不會再試著開第二個；在這台電腦用的連接埠和伺服器上不同時也會告訴你。
+- `127.999.0.1` 這類不存在的位址不再被當成伺服器本身。
+- 「v1.0 錯誤」、「Python 3.0 錯誤」、「連線失敗 0.5 秒後重試」又會標出來了：數字裡的 0 不是「沒有」。
+- 視窗變窄後換成好幾行的長指令，每一行都不會上色。
+- 長時間的連線裡，記下的已輸入指令會從最舊的開始清掉。
 
 ## 每個版本都會測試
 
-除了 1.18.0 的檢查，每個版本現在還會測試：
+除了 1.19.0 的檢查，每個版本現在還會測試：
 
-- 指令的輸出會上色，指令那一行本身不會；在提示字元輸入的文字在清除前都不會上色
-- 「沒有錯誤」、「0 個錯誤」、「Found 0 errors」不會上色，旁邊真正的中文錯誤會上色
-- 終端機裡印出的 localhost 網址，Ctrl+點選後：這台電腦的同一個連接埠沒被佔用時就用它、被佔用時改用下一個，以 127.0.0.1 開啟，經由真的連到伺服器連接埠的轉送；再點一次會沿用同一個轉送；在另一個 ssh 裡印出的網址和其他網址照原樣開啟（英文和繁體中文）
-- 用真實 shell 的提示字元測試在忙碌的建置機器上會多等一會兒，不會因此失敗
+- 在真實視窗裡的伺服器狀況（英文和繁體中文）：終端機上方的負載、記憶體、磁碟文字，滑鼠移上去的提示裡有核心數和大小，磁碟用到 96% 時變成琥珀色，用真的點擊在「設定 → 終端機」關掉再打開，以及沒有 /proc（只有 `df` 有回應）的伺服器什麼都不顯示、也不再詢問
+- 在不標出輸出的 shell 上還在執行的指令：錯誤那一行在指令結束前就上色，下一個提示字元輸入的文字則不會
+- 沿用轉送的 localhost 連結：再 Ctrl+點選一次會說在這台電腦用哪個連接埠開啟；分割窗格裡的連結會透過另一個窗格開著的已存轉送開啟，不會多開一個轉送
 
 ## 已知問題
 
-- 要分辨你輸入的指令和它的輸出，shell 需要標出輸出從哪裡開始（「設定 → 終端機」裡的那幾行）。沒有這幾行時，指令執行後那一行仍可能上色；按 Enter 之前在提示字元輸入的文字則一律不會上色。
+- 伺服器狀況是讀取 Linux 的 /proc 和 `df`，所以只在 Linux 伺服器（和 WSL）上顯示，Windows、macOS、BSD 伺服器不會；連續三次回應裡沒有 /proc 就不再詢問那個分頁（回應太慢不算）。在分頁裡再 `ssh` 到別台時，顯示的仍是分頁本身的伺服器。磁碟只顯示根目錄（`/`），負載是 1 分鐘平均值。它每 15 秒在分頁的連線上執行一個簡短指令，只針對前面的分頁，而且只在 Consolu 是目前使用中的視窗時。
+- 要分辨你輸入的指令和它的輸出，最好加上「設定 → 終端機」裡的那幾行。沒有這幾行時（以及 4.4 以前的 bash，它無法標出輸出從哪裡開始），輸出一印出就會上色，但指令執行後那一行仍可能上色；按 Enter 之前在提示字元輸入的文字則一律不會上色。
 - 用 Ctrl+點選開啟的 localhost 網址，它的連接埠轉送會一直開著，直到你在「連接埠轉送」停止它或關閉分頁。shell 在另一個 ssh 裡時印出的網址會照原樣開啟，因為那裡的 localhost 不是這個分頁的伺服器。只有以文字印出的網址會轉送；目標藏在其他文字後面的連結（OSC 8）照舊開啟。
 - 只有固定的一組字會上色（error、failed、fatal、denied、refused、warning、deprecated 等，以及錯誤、失敗、警告），目前還不能自訂；可以在「設定 → 終端機」關閉。程式自己上色的字維持原本的顏色。
 - 「全部連線」讓主機等前一台登入完才連線時，前一台的登入超過一分鐘還沒完成，就不再擋住後面的主機。

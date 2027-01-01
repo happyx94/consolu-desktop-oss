@@ -46,6 +46,14 @@ class PromptMarks {
     private val cmdLines = java.util.IdentityHashMap<TerminalLine, String>()
     /** 1.19.0: where the prompt being typed at now began (null = a command is running, or not known). */
     private var typingFrom: TerminalLine? = null
+    /**
+     * 1.20.0: this session's shell marks where a command's output starts (OSC 133 C). Without that mark (bash before 4.4
+     * has no PS0, so the setup lines can't send it) a running command's output can't be told apart from the prompt being
+     * typed at, so only the cursor's own row counts as typing (the output above it gets coloured as it arrives).
+     */
+    private var marksOutput = false
+    /** 1.20.0: [cmdLines] keys, oldest first (entries dropped from the map are skipped when trimming). */
+    private val cmdOrder = ArrayDeque<TerminalLine>()
 
     /**
      * An armed quiet cd: [typed] = the cd line as typed, [prompts] = how many prompts were known then; [outStart] /
@@ -100,7 +108,7 @@ class PromptMarks {
                 out
             }
             Hit.PromptStart -> { addPrompt(at.line); typingFrom = at.line; "" }
-            Hit.OutputStart -> { typingFrom?.let { markCommand(it, at) }; typingFrom = null; outStart = at; outAt = now; cmdPrompt = prompts.lastOrNull(); tidy?.let { t -> t.outStart = at }; "" }
+            Hit.OutputStart -> { marksOutput = true; typingFrom?.let { markCommand(it, at) }; typingFrom = null; outStart = at; outAt = now; cmdPrompt = prompts.lastOrNull(); tidy?.let { t -> t.outStart = at }; "" }
             is Hit.OutputEnd -> {
                 outStart?.let { lastOutput = it to at }; outStart = null
                 // 1.7.0: a command that failed: its prompt gets a red mark on the scrollbar
@@ -132,14 +140,21 @@ class PromptMarks {
         val screen = screenLine ?: return
         for (r in at.row - 1 downTo maxOf(0, at.row - MAX_CMD_ROWS)) {
             if (screen(r) !== from) continue
-            for (k in r until at.row) screen(k)?.let { cmdLines[it] = it.text }
+            for (k in r until at.row) screen(k)?.let { putCommand(it) }
             break
         }
-        if (cmdLines.size > MAX_CMD_LINES) {
-            val it = cmdLines.keys.iterator()
-            var drop = cmdLines.size - MAX_CMD_LINES / 2
-            while (it.hasNext() && drop-- > 0) { it.next(); it.remove() }
-        }
+        trimCommands()
+    }
+
+    private fun putCommand(l: TerminalLine) {
+        if (cmdLines.put(l, l.text) == null) cmdOrder.addLast(l)
+    }
+
+    /** 1.20.0 (1.19 review N7): over the cap, the oldest commands go first (not whatever order the map keeps). */
+    private fun trimCommands() {
+        if (cmdLines.size > MAX_CMD_LINES) while (cmdLines.size > MAX_CMD_LINES / 2 && cmdOrder.isNotEmpty()) cmdLines.remove(cmdOrder.removeFirst())
+        // entries that left the map some other way: the order list doesn't grow without end
+        if (cmdOrder.size > 2 * MAX_CMD_LINES) cmdOrder.retainAll { cmdLines.containsKey(it) }
     }
 
     /** 1.19.0: [l] holds a command as typed (the highlighter leaves those alone: only output is coloured). */
@@ -148,6 +163,14 @@ class PromptMarks {
     /** 1.19.0: the lines of the prompt being typed at now, from where it began down to screen row [cursorRow]. */
     @Synchronized fun typingLines(cursorRow: Int, line: (Int) -> TerminalLine?): List<TerminalLine> {
         val from = typingFrom ?: return emptyList()
+        // 1.20.0 (S6): no output marks from this shell yet: the cursor's row and the rows a long typed line wrapped
+        // from, never above the prompt's own row, so a running command's output is coloured as it prints
+        if (!marksOutput) {
+            val cur = line(cursorRow) ?: return emptyList()
+            var top = cursorRow
+            while (top > 0 && cursorRow - top < MAX_CMD_ROWS && cur !== from && line(top) !== from && line(top - 1)?.isWrapped == true) top--
+            return (top..cursorRow).mapNotNull(line)
+        }
         for (r in cursorRow downTo maxOf(0, cursorRow - MAX_CMD_ROWS)) if (line(r) === from) return (r..cursorRow).mapNotNull(line)
         return emptyList()
     }
@@ -201,7 +224,7 @@ class PromptMarks {
     }
 
     /** A new connection in the same terminal: what the old one started doesn't pair with the new one's marks. */
-    @Synchronized fun newSession(): Int { outStart = null; outAt = 0; tidy = null; lastReport = null; cmdPrompt = null; typingFrom = null; return ++session }
+    @Synchronized fun newSession(): Int { outStart = null; outAt = 0; tidy = null; lastReport = null; cmdPrompt = null; typingFrom = null; marksOutput = false; return ++session }
 
     /** Which connection marks belong to now ([newSession] moves it on); a [MarkWatch] passes the one it was made for. */
     @Volatile var session = 0
@@ -212,6 +235,7 @@ class PromptMarks {
         val n = prompts.size + failed.size
         prompts.retainAll { present(it) }; failed.keys.removeIf { !present(it) }; took.keys.removeIf { !present(it) }
         cmdLines.keys.removeIf { !present(it) }
+        cmdOrder.retainAll { cmdLines.containsKey(it) }
         if (prompts.size + failed.size != n) rev++
     }
 
@@ -259,8 +283,21 @@ class PromptMarks {
         }
         cmdPrompt = cmdPrompt?.let { cp -> map[cp]?.let { o -> locate(o.first, o.second)?.line } }
         // 1.19.0: command lines follow along (each to the line now holding its first character)
-        val cl = cmdLines.keys.toList(); cmdLines.clear()
-        for (l in cl) { val o = map[l] ?: continue; locate(o.first, o.second)?.let { cmdLines[it.line] = it.line.text } }
+        // 1.20.0 (review N8): every row the command takes after the rewrap (a narrower pane wraps it onto more rows, whose
+        // new lines weren't marked before), oldest first
+        val cl = cmdOrder.filter { cmdLines.containsKey(it) }; val texts = cl.map { cmdLines[it] ?: "" }
+        cmdLines.clear(); cmdOrder.clear()
+        for ((i, l) in cl.withIndex()) {
+            val o = map[l] ?: continue
+            val first = locate(o.first, o.second) ?: continue
+            putCommand(first.line)
+            val len = texts[i].replace("\u0000", "").trimEnd().length
+            val last = if (len > 1) locate(o.first, o.second + len - 1) else null
+            if (last != null && last.row > first.row && first.width > 0) {
+                val base = o.second - first.col
+                for (k in first.row + 1..last.row) locate(o.first, base + (k - first.row) * first.width)?.let { if (it.row == k) putCommand(it.line) }
+            }
+        }
         typingFrom = typingFrom?.let { tf -> map[tf]?.let { o -> locate(o.first, o.second)?.line } }
         rev++
         outStart = move(outStart)

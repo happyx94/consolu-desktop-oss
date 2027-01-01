@@ -66,7 +66,7 @@ object OutputWords {
 
     /**
      * "0 errors", "no warnings", "Errors: 0", "warnings=0": the count says there are none. 1.19.0: a 0 after the word is
-     * a count only when the word is plural ("Errors: 0") or the line ends right after it ("Error count: 0" style), so
+     * a count only when the word is plural ("Errors: 0") or the line ends right after it ("Error: 0"), so
      * "error: 0 is out of range" and "Warning: 0 bytes free" still stand out.
      */
     private fun noneOf(line: String, start: Int, end: Int, word: String): Boolean {
@@ -82,10 +82,11 @@ object OutputWords {
     /** 1.19.0: 「沒有錯誤」「0 個錯誤」「無警告」「錯誤：0」: a Chinese count of none. */
     private fun cjkNoneOf(line: String, start: Int, end: Int): Boolean {
         val before = line.substring(0, start).replace(DWC.toString(), "").trimEnd().replace(" ", "")
-        // a 0 only as the whole count (not the end of 10 or 20)
-        if (CJK_NONE_BEFORE.any { before.endsWith(it) && !(it.startsWith("0") && before.dropLast(it.length).lastOrNull()?.isDigit() == true) }) return true
+        // a 0 only as the whole count: not the end of 10 or 20, nor of a value like v1.0 or 3.0 (1.20.0, review N9)
+        if (CJK_NONE_BEFORE.any { w -> before.endsWith(w) && !(w.startsWith("0") && before.dropLast(w.length).let { p -> p.lastOrNull()?.isDigit() == true || (p.endsWith(".") && p.getOrNull(p.length - 2)?.isDigit() == true) }) }) return true
         val rest = line.substring(end).replace(DWC.toString(), "").trimStart(' ', ':', '：', '=', '\t')
-        return rest.startsWith("0") && rest.getOrNull(1)?.let { it.isDigit() || (it.code < 0x80 && it.isLetter()) } != true
+        // …nor the start of 0.5 (「連線失敗 0.5 秒後重試」)
+        return rest.startsWith("0") && rest.getOrNull(1)?.let { it.isDigit() || (it == '.' && rest.getOrNull(2)?.isDigit() == true) || (it.code < 0x80 && it.isLetter()) } != true
     }
 }
 

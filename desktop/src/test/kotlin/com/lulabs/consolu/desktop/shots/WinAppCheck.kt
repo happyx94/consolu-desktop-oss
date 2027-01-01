@@ -142,6 +142,25 @@ private enum class PromptMode { ONE, TWO, TRANSIENT }
 @Volatile private var markOutput = false
 /** 1.16.0 review: while false, the home shell sends no folder reports (a shell without the setup lines). */
 @Volatile private var homeReports = true
+/**
+ * 1.20.0: what the servers answer to the server-glance command ([com.lulabs.consolu.desktop.session.ServerGlance.COMMAND]);
+ * null = they refuse it, like a server without /proc, so the glance stays away in every other check.
+ */
+@Volatile private var glanceAnswer: String? = null
+
+/** 1.20.0: a one-off command (exec channel) that prints [text] and exits. */
+private class CannedCommand(private val text: String) : Command {
+    private lateinit var out: OutputStream
+    private var exit: ExitCallback? = null
+    override fun setInputStream(i: InputStream) {}
+    override fun setOutputStream(o: OutputStream) { out = o }
+    override fun setErrorStream(e: OutputStream) {}
+    override fun setExitCallback(c: ExitCallback) { exit = c }
+    override fun start(channel: ChannelSession, env: Environment) {
+        Thread({ try { out.write(text.toByteArray(Charsets.UTF_8)); out.flush() } catch (_: Exception) { }; exit?.onExit(0) }, "ci-exec").apply { isDaemon = true }.start()
+    }
+    override fun destroy(channel: ChannelSession) {}
+}
 
 /** A tiny line shell: echoes what is typed, runs `echo …`, `clear` and `exit`. No bracketed paste (so the paste card shows). */
 private class LineShell : Command, Runnable {
@@ -210,6 +229,8 @@ private class LineShell : Command, Runnable {
                             cmd.startsWith("rows ") -> w((1..(cmd.removePrefix("rows ").toIntOrNull() ?: 1)).joinToString("") { "row $it\r\n" })
                             cmd.startsWith("echo ") -> w(cmd.removePrefix("echo ") + "\r\n")
                             // 1.11.0: a command that takes a while (ms)
+                            // 1.20.0: a command still running after its first line (no prompt yet)
+                            cmd.startsWith("slowecho ") -> { w(cmd.removePrefix("slowecho ") + "\r\n"); Thread.sleep(3_000); w("finished\r\n") }
                             cmd.startsWith("sleep ") -> { Thread.sleep(cmd.removePrefix("sleep ").trim().toLongOrNull() ?: 0L); w("slept\r\n") }
                             // 1.7.0: a command that fails (exit code 1 in its OSC 133 D)
                             cmd == "false" -> code = 1
@@ -240,6 +261,12 @@ private fun server(dir: File, name: String): SshServer = SshServer.setUpDefaultS
     passwordAuthenticator = org.apache.sshd.server.auth.password.PasswordAuthenticator { _, pw, _ -> pw == CI_PASSWORD }
     forwardingFilter = AcceptAllForwardingFilter.INSTANCE
     shellFactory = ShellFactory { LineShell() }
+    // 1.20.0: the server glance's command gets [glanceAnswer]; anything else is refused, as before there was a factory
+    commandFactory = org.apache.sshd.server.command.CommandFactory { _, command ->
+        val a = glanceAnswer
+        if (a != null && command == com.lulabs.consolu.desktop.session.ServerGlance.COMMAND) CannedCommand(a)
+        else throw java.io.IOException("not supported: $command")
+    }
     // 1.3.0: SFTP into a folder of the check's own (uploads from Ctrl+V of copied files land here)
     subsystemFactories = listOf(org.apache.sshd.sftp.server.SftpSubsystemFactory())
     fileSystemFactory = org.apache.sshd.common.file.virtualfs.VirtualFileSystemFactory(File(dir, "sftp-root").apply { mkdirs() }.toPath())
@@ -1469,6 +1496,7 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     batch117Check(app, engine, lab, w, out)
     batch118Check(app, engine, lab, w, out)
     batch119Check(app, engine, lab, w, out, echoPort)
+    batch120Check(app, engine, lab, w, out)
     setClip("")
 }
 
@@ -1645,6 +1673,21 @@ private fun batch113Check(app: AppState, engine: SessionEngine, lab: Host, w: ja
         val st2 = engine.forwards.list(p2!!.sessionId!!).firstOrNull { it.spec.id == auto.id }
         ck("fwd share: the split pane didn't try to bind it again (${st2?.state} ${st2?.errorCode})", st2 != null && st2.state == ForwardState.STOPPED)
         ck("fwd share: the split pane knows the first pane holds it", engine.forwards.holder(p2!!.sessionId!!, auto.id) == p1!!.sessionId)
+        // 1.20.0 (1.19 review N3, N2): a localhost link in the split pane opens through the forward the first pane holds,
+        // not a second one, and says it opens here on another port than the server's
+        run {
+            val opened = java.util.concurrent.atomic.AtomicReference<String?>(null)
+            com.lulabs.consolu.desktop.platform.Platform.openBrowserHook = { u -> opened.set(u); true }
+            try {
+                val before = engine.forwards.list(p2!!.sessionId!!).size
+                sw { app.toast(""); engine.openWebLink(p2!!, "http://localhost:$echoPort/x?y=1") }
+                ck("fwd share: a localhost link in the split pane opens through the first pane's forward (${opened.get()})",
+                    waitUntil(10_000) { opened.get() == "http://127.0.0.1:$bind/x?y=1" })
+                ck("fwd share: … without a second forward", engine.forwards.list(p2!!.sessionId!!).size == before)
+                ck("fwd share: … and says it opens on port $bind here (${app.snack})",
+                    waitUntil(3_000) { app.snack == com.lulabs.consolu.desktop.i18n.tr("weblink.reused", echoPort, bind) })
+            } finally { com.lulabs.consolu.desktop.platform.Platform.openBrowserHook = null }
+        }
         ck("fwd share: the badge says 1, no ! (${UiProbe.texts["fwd-button-badge"]})", waitUntil(4_000) { UiProbe.texts["fwd-button-badge"] == "1" })
         ck("fwd share: the port answers", echoes())
         UiProbe.texts.remove("fwd-rows")
@@ -2952,7 +2995,7 @@ private fun batch119Check(app: AppState, engine: SessionEngine, lab: Host, w: ja
         ck("no errors: 沒有錯誤 / 0 個錯誤 / 0 errors aren't (${marked()})", settled(t, 400, 5_000) &&
             wordsOf(none).isEmpty() && wordsOf(zero).isEmpty() && wordsOf(en0).isEmpty())
         shot(w, File(out, "81-no-errors-zh.png"), 200)
-        ck("shell setup: the bash and zsh lines mark where a command starts and ends",
+        ck("shell setup: the bash and zsh lines include the command start and end marks (133;C, 133;D)",
             listOf("bash", "zsh").all { sh -> com.lulabs.consolu.desktop.term.ShellSetup.snippet(sh).let { it.contains("133;C") && it.contains("133;D") } })
 
         // ---- a server's localhost address opens through a port forward
@@ -2991,13 +3034,15 @@ private fun batch119Check(app: AppState, engine: SessionEngine, lab: Host, w: ja
                 ck("[$lang] web link: it says what it did ($said)", said.contains(echoPort.toString()) && (lang == "en" || said.any { it.code > 0x2E80 }))
                 if (lang == "zh_TW") shot(w, File(out, "82-web-link-zh.png"), 200)
                 // a second Ctrl+click reuses the forward
-                opened.set(null)
+                opened.set(null); sw { app.toast("") }
                 if (at != null) {
                     move(at.first); robot.keyPress(KeyEvent.VK_CONTROL); Thread.sleep(80)
                     robot.mousePress(InputEvent.BUTTON1_DOWN_MASK); Thread.sleep(80); robot.mouseRelease(InputEvent.BUTTON1_DOWN_MASK)
                     Thread.sleep(80); robot.keyRelease(KeyEvent.VK_CONTROL); Thread.sleep(450)
                 }
                 ck("[$lang] web link: again opens at once ($opened)", waitUntil(10_000) { opened.get() == got })
+                // 1.20.0 (review N2): the reused forward is on another port here: it says so
+                ck("[$lang] web link: … and says it opens here on $port (${app.snack})", waitUntil(3_000) { app.snack == com.lulabs.consolu.desktop.i18n.tr("weblink.reused", echoPort, port ?: -1) })
                 ck("[$lang] web link: … with the same forward, not a second one", sw2 { engine.forwards.list(t!!.sessionId!!).count { it.spec.destPort == echoPort } } == 1)
                 // negative control: an address elsewhere opens as it is
                 opened.set(null)
@@ -3044,6 +3089,118 @@ private fun batch119Check(app: AppState, engine: SessionEngine, lab: Host, w: ja
     } finally {
         markOutput = false
         sw { app.setLanguage("en"); app.toast(""); app.nav = Nav.SESSIONS }
+        closeAll()
+    }
+}
+
+/**
+ * 1.20.0: the server at a glance above the terminal (EN + 繁中; hover hint; warn colour on a full disk; off in Settings;
+ * a server that doesn't answer shows nothing), and a running command's output coloured while it runs on a shell that
+ * doesn't mark where output starts (bash before 4.4).
+ */
+private fun batch120Check(app: AppState, engine: SessionEngine, lab: Host, w: java.awt.Window, out: File) {
+    val tr = { k: String -> com.lulabs.consolu.desktop.i18n.tr(k) }
+    fun closeAll() { sw { engine.closeTabs(engine.tabObjects.map { it.id }) }; waitUntil(5_000) { engine.tabObjects.isEmpty() } }
+    val tp = com.lulabs.consolu.desktop.term.TerminalPrefs.get()
+    val before = tp.values
+    closeAll()
+    val normal = """@L
+0.42 0.30 0.25 1/123 4567
+@M
+MemTotal:        8000000 kB
+MemAvailable:    4720000 kB
+@C
+4
+@D
+Filesystem     1024-blocks     Used Available Capacity Mounted on
+/dev/sda1         41152736 25102168  16050568      61% /
+"""
+    val full = normal.replace("61% /", "96% /").replace("16050568", "1646000")
+    com.lulabs.consolu.desktop.session.ServerGlance.everyMs = 1_500
+    try {
+        for (lang in listOf("en", "zh_TW")) {
+            glanceAnswer = normal
+            sw { tp.update { it.copy(serverGlance = true) }; app.setLanguage(lang); app.toast(""); app.connect(lab); app.nav = Nav.SESSIONS }
+            val t = engine.tabObjects.firstOrNull { it.host.id == lab.id }
+            ck("[$lang] glance: tab connects", waitUntil(40_000) { live(t) })
+            ck("[$lang] glance: the tab in front asks its server (${t?.sessionId})", t?.sessionId != null)
+            val want = com.lulabs.consolu.desktop.i18n.tr("glance.load", "0.42") + " · " + com.lulabs.consolu.desktop.i18n.tr("glance.mem", 41) + " · " +
+                com.lulabs.consolu.desktop.i18n.tr("glance.disk", 61)
+            ck("[$lang] glance: load, memory and disk show above the terminal (${UiProbe.texts["server-glance"]})",
+                waitUntil(10_000) { "server-glance" in UiProbe.shown && UiProbe.texts["server-glance"] == want })
+            ck("[$lang] glance: it is inside the window", inside(w, "server-glance"))
+            ck("[$lang] glance: calm colour at 61% (${UiProbe.texts["server-glance-busy"]})", UiProbe.texts["server-glance-busy"] == "false")
+            // hover: the details in the hint
+            at(w, "server-glance")?.let { move(it) }
+            val hint = UiProbe.texts["server-glance-hint"].orEmpty()
+            ck("[$lang] glance: hovering shows the hint (${UiProbe.texts["chrome-hint"]})", hint.isNotEmpty() && waitUntil(3_000) { UiProbe.texts["chrome-hint"] == hint })
+            ck("[$lang] glance: the hint gives cores, GB and free space ($hint)",
+                hint.contains("4") && hint.contains("3.1") && hint.contains("7.6") && hint.contains("15.3"))
+            shot(w, File(out, "90-glance-$lang.png"), 200)
+            // the disk fills up: warn colour on the next answer
+            glanceAnswer = full
+            ck("[$lang] glance: a 96% full disk shows in the warn colour (${UiProbe.texts["server-glance"]})",
+                waitUntil(10_000) { UiProbe.texts["server-glance"]?.contains("96") == true && UiProbe.texts["server-glance-busy"] == "true" })
+            shot(w, File(out, "91-glance-full-$lang.png"), 200)
+            // Settings → Terminal → Off (a real click): gone from the tab; On: back
+            val mid = content(w).let { java.awt.Point(it.x + it.width * 2 / 3, it.y + it.height / 2) }
+            UiProbe.rects.remove("set-server-glance")
+            sw { app.nav = Nav.SETTINGS; app.settingsJump = SettingsSection.TERMINAL }
+            ck("[$lang] glance: the switch shows in Settings → Terminal", waitUntil(5_000) { UiProbe.rects["set-server-glance"] != null })
+            reveal(w, "set-server-glance", mid)
+            ck("[$lang] glance: … inside the window", steadyRect("set-server-glance") != null && inside(w, "set-server-glance"))
+            val label = tr("set.server_glance")
+            ck("[$lang] glance: its label reads right ($label)", if (lang == "en") label == "Show the server's load, memory and disk above the terminal" else label == "在終端機上方顯示伺服器的負載、記憶體與磁碟用量")
+            if (lang == "zh_TW") shot(w, File(out, "93-glance-setting-zh.png"), 200)
+            var off = false
+            for (i in 1..3) {
+                atFrac(w, "set-server-glance", 0.75)?.let { p -> move(java.awt.Point(p.x + 30, p.y + 30)); move(p); press(InputEvent.BUTTON1_DOWN_MASK) }
+                if (waitUntil(2_000) { !tp.values.serverGlance }) { off = true; break }
+            }
+            ck("[$lang] glance: Off turns it off", off)
+            sw { app.nav = Nav.SESSIONS }
+            ck("[$lang] glance: … and it's gone from the tab", waitUntil(5_000) { "server-glance" !in UiProbe.shown })
+            sw { app.nav = Nav.SETTINGS; app.settingsJump = SettingsSection.TERMINAL }
+            waitUntil(5_000) { UiProbe.rects["set-server-glance"] != null }
+            reveal(w, "set-server-glance", mid)
+            var on = false
+            for (i in 1..3) {
+                atFrac(w, "set-server-glance", 0.25)?.let { p -> move(java.awt.Point(p.x + 30, p.y + 30)); move(p); press(InputEvent.BUTTON1_DOWN_MASK) }
+                if (waitUntil(2_000) { tp.values.serverGlance }) { on = true; break }
+            }
+            ck("[$lang] glance: On turns it back on", on)
+            sw { app.nav = Nav.SESSIONS }
+            ck("[$lang] glance: … and it's back on the tab", waitUntil(10_000) { "server-glance" in UiProbe.shown })
+            closeAll()
+        }
+        // negative control: a server without /proc (macOS, BSD: only df answers) shows nothing, and stops being asked
+        glanceAnswer = "@L\ncat: /proc/loadavg: No such file or directory\n@M\n@C\n@D\nFilesystem 1024-blocks Used Available Capacity Mounted on\n/dev/disk3s1s1 971350180 10184004 612346180 2% /\n"
+        sw { app.setLanguage("en"); app.toast(""); app.connect(lab); app.nav = Nav.SESSIONS }
+        val t2 = engine.tabObjects.firstOrNull { it.host.id == lab.id }
+        ck("glance: tab connects (server without /proc, df only)", waitUntil(40_000) { live(t2) })
+        Thread.sleep(6_000)
+        ck("glance: nothing shows for a server without /proc", "server-glance" !in UiProbe.shown)
+        ck("glance: … and it stops asking after three tries", t2?.sessionId?.let { com.lulabs.consolu.desktop.session.ServerGlance.gaveUp(it) } == true)
+        glanceAnswer = null   // from here on the server refuses the command outright, as before 1.20
+
+        // ---- S6: a shell without the output mark (bash < 4.4): a running command's output is coloured while it runs
+        val hl = t2?.terminal?.highlights
+        fun wordsOf(line: String) = hl?.marked().orEmpty().filter { it.first == line }.map { it.second }
+        val bad = "error: cannot open config"
+        sw { t2?.terminal?.type("slowecho $bad\r") }
+        ck("running: the output's error is coloured before the command ends (${hl?.marked()})",
+            waitUntil(2_500) { wordsOf(bad) == listOf(listOf("error")) } && lines(t2, "finished") == 0)
+        shot(w, File(out, "92-running-coloured.png"), 0)
+        waitUntil(6_000) { lines(t2, "finished") >= 1 }
+        val typing = "git commit -m fix error"
+        sw { t2?.terminal?.type(typing) }
+        ck("running: text typed at the next prompt still isn't (${hl?.marked()})",
+            waitUntil(5_000) { screenOf(t2).lines().any { it.trimEnd() == "$ $typing" } } && settled(t2, 400, 5_000) && wordsOf("$ $typing").isEmpty())
+        sw { t2?.terminal?.type("\u007f".repeat(typing.length)) }
+    } finally {
+        glanceAnswer = null
+        com.lulabs.consolu.desktop.session.ServerGlance.everyMs = com.lulabs.consolu.desktop.session.ServerGlance.EVERY_MS
+        sw { tp.update { before }; app.setLanguage("en"); app.toast(""); app.nav = Nav.SESSIONS }
         closeAll()
     }
 }

@@ -33,7 +33,8 @@ class PromptCenter internal constructor(private val engine: SessionEngine) {
         }
         if (auto?.invoke(p) == true) return
         if (pending.none { it === p }) pending.add(p)
-        // 1.19.0: the same key may have been trusted while this one was on its way in: no second question then
+        // offer() and acceptHostKey() both run on the UI thread, so this can't catch a race today (1.19 review N1); it
+        // only keeps the rule in one place should either ever move off that thread
         if (book.trustedNow(p, System.currentTimeMillis())) { (p as Prompt.HostKey).accept(); prune() }
     }
 
@@ -42,7 +43,7 @@ class PromptCenter internal constructor(private val engine: SessionEngine) {
     /** 1.18.0: Trust on a new host key: every other open question about the same key is answered with it. */
     fun acceptHostKey(p: Prompt.HostKey) {
         if (p.isDone) return
-        // 1.19.0: trust is recorded before the snapshot, so a question arriving in between isn't asked again
+        // trust is recorded first, then every open question about the same key is answered
         book.markTrusted(p, System.currentTimeMillis())
         p.accept()
         for (o in book.sameKey(p, pending.toList())) o.accept()

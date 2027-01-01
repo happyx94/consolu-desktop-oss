@@ -512,7 +512,15 @@ class SessionEngine(
             webStarting[key]?.let { waiting -> waiting.add(url); return@Runnable }
             val now = forwards.list(sid)
             val have = now.firstOrNull { it.spec.kind == ForwardKind.LOCAL && it.state == ForwardState.LISTENING && it.spec.destPort == port && W.isServerItself(it.spec.destHost) }
-            if (have != null) { go(W.onThisPc(url, have.spec.bindPort)); return@Runnable }
+            // 1.20.0 (1.19 review N3): a saved forward of this host that another pane of it holds listens here too
+            val held = have ?: now.firstOrNull { it.spec.kind == ForwardKind.LOCAL && it.state != ForwardState.LISTENING && it.spec.destPort == port &&
+                W.isServerItself(it.spec.destHost) && forwards.holder(sid, it.spec.id) != null }
+            if (held != null) {
+                go(W.onThisPc(url, held.spec.bindPort))
+                // review N2: a forward listening on another port here opens at that port: say so
+                if (held.spec.bindPort != port) shell.notify(tr("weblink.reused", port, held.spec.bindPort))
+                return@Runnable
+            }
             val taken = now.filter { it.state == ForwardState.LISTENING || it.state == ForwardState.STARTING }.map { it.spec.bindPort }.toSet()
             webStarting[key] = ArrayList()
             worker.execute {

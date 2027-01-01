@@ -225,6 +225,51 @@ class PromptMarksTest {
         f.close()
     }
 
+    /**
+     * 1.20.0 (1.19 review S6): a shell that reports its folder but never marks where output starts (bash before 4.4 has
+     * no PS0): a running command's output is coloured as it arrives, not only once the command ends.
+     */
+    @Test fun runningOutputIsColouredWithoutOutputMarks() {
+        val f = Feed(); val t = Term(60, 10, f)
+        val hl = OutputHighlighter(t.buf, { true }, null, command = { t.marks.isCommand(it) },
+            typing = { t.marks.typingLines(t.term.cursorY - 1) { r -> t.buf.getLine(r) } }) { }
+        f.q.put(osc7("/home/ci") + "\$ make\r\nerror: missing header\r\nstill building"); t.settle()
+        hl.scan()
+        assertEquals(listOf("error: missing header" to listOf("error")), hl.marked())
+        // the line being typed at (the cursor's row) still isn't
+        f.q.put("\r\n" + osc7("/home/ci") + "\$ git commit -m 'fix error'"); t.settle()
+        hl.scan()
+        assertEquals(listOf("error: missing header" to listOf("error")), hl.marked())
+        f.close()
+    }
+
+    /** 1.20.0 review M3: without output marks, a long line being typed that wraps isn't coloured on any of its rows. */
+    @Test fun aWrappedLineBeingTypedIsNotColouredWithoutOutputMarks() {
+        val f = Feed(); val t = Term(30, 10, f)
+        val hl = OutputHighlighter(t.buf, { true }, null, command = { t.marks.isCommand(it) },
+            typing = { t.marks.typingLines(t.term.cursorY - 1) { r -> t.buf.getLine(r) } }) { }
+        f.q.put(osc7("/home/ci") + "\$ git commit -m 'fix the error in the parser and more words'"); t.settle()
+        hl.scan()
+        assertEquals(emptyList<Pair<String, List<String>>>(), hl.marked())
+        f.close()
+    }
+
+    /** 1.20.0 (review N8): a typed command that wraps onto more rows when the pane gets narrower stays a command. */
+    @Test fun aCommandWrappedByAResizeStaysACommand() {
+        val f = Feed(); val t = Term(60, 10, f)
+        val hl = OutputHighlighter(t.buf, { true }, null, command = { t.marks.isCommand(it) },
+            typing = { t.marks.typingLines(t.term.cursorY - 1) { r -> t.buf.getLine(r) } }) { }
+        val c = "$esc]133;C\u0007"; val d = "$esc]133;D;0\u0007"
+        f.q.put(osc7("/home/ci") + "$esc]133;A\u0007\$ "); t.settle()
+        f.q.put("git commit -m 'a long message that ends with error'\r\n" + c + "done\r\n" + d + osc7("/home/ci") + "$esc]133;A\u0007\$ "); t.settle()
+        hl.scan()
+        assertEquals(emptyList<Pair<String, List<String>>>(), hl.marked())
+        PromptMarks.resizing(t.marks, t.buf, { t.term.cursorY - 1 }) { t.term.resize(TermSize(20, 10), com.jediterm.terminal.RequestOrigin.User) }
+        hl.reset(); hl.scan()
+        assertEquals(emptyList<Pair<String, List<String>>>(), hl.marked())
+        f.close()
+    }
+
     @Test fun aFailedCdLeavesEverything() {
         val f = Feed(); val t = Term(80, 12, f)
         f.q.put("keep-me\r\n" + osc7("/home/ci") + "\$ "); t.settle()

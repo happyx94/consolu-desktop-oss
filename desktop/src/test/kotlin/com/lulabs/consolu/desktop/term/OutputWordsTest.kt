@@ -57,6 +57,13 @@ class OutputWordsTest {
         assertEquals(listOf("錯誤" to Level.ERROR), words("共 10 個錯誤"))
         assertEquals(listOf("錯誤" to Level.ERROR), words("錯誤：0x80070005"))
         assertEquals(listOf("錯誤" to Level.ERROR), words("錯誤：20 個檔案無法讀取"))
+        // 1.20.0 (review N9): a value with a decimal point isn't a count of none
+        assertEquals(listOf("錯誤" to Level.ERROR), words("v1.0 錯誤"))
+        assertEquals(listOf("錯誤" to Level.ERROR), words("Python 3.0 錯誤"))
+        assertEquals(listOf("失敗" to Level.ERROR), words("連線失敗 0.5 秒後重試"))
+        // review S5: a full stop before or after the 0 is still a count of none
+        assertEquals(emptyList<Any>(), words("Build succeeded. 0 個錯誤"))
+        assertEquals(emptyList<Any>(), words("錯誤：0."))
     }
 
     @Test fun chineseOutput() {

@@ -253,6 +253,10 @@ private fun TerminalCard(modifier: Modifier = Modifier, toast: (String) -> Unit 
         Line(tr("set.highlight_words")) {
             Segmented(listOf(true to tr("common.on"), false to tr("common.off")), v.highlightWords, { on -> tp.update { it.copy(highlightWords = on) } }, Modifier.probe("set-highlight-words"))
         }
+        // 1.20.0
+        Line(tr("set.server_glance")) {
+            Segmented(listOf(true to tr("common.on"), false to tr("common.off")), v.serverGlance, { on -> tp.update { it.copy(serverGlance = on) } }, Modifier.probe("set-server-glance"))
+        }
         Line(tr("set.copy_select")) {
             Segmented(listOf(true to tr("common.on"), false to tr("common.off")), v.copyOnSelect, { on -> tp.update { it.copy(copyOnSelect = on) } })
         }

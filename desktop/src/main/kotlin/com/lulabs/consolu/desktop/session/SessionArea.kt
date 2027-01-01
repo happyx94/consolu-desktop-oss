@@ -270,6 +270,7 @@ private fun EmptyState() {
 private fun ChromeRow(engine: SessionEngine, active: Tab?) {
     val t = LocalTokens.current
     var hint by remember { mutableStateOf<String?>(null) }
+    if (UiProbe.enabled) SideEffect { UiProbe.texts["chrome-hint"] = hint ?: "" }
     Row(Modifier.fillMaxWidth().height(40.dp).probe("chrome-row").background(t.surface).focusTerminalOnBareClick(engine).padding(start = 4.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -494,6 +495,8 @@ private fun TabActions(engine: SessionEngine, tab: Tab, onHint: (String?) -> Uni
     when (tab.state) {
         TabState.CONNECTED -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             val shown = engine.panelOwner(tab.group)?.takeIf { it === tab || it.state == TabState.CONNECTED }?.panel ?: SidePanel.NONE
+            // 1.20.0: the server at a glance (load, memory, disk), details in the hint
+            rememberServerGlance(engine, tab)?.let { g -> ServerGlanceText(g, onHint) }
             ChromeIcon(Icons.Outlined.Folder, tr("session.panel.files"), keyLabel(com.lulabs.consolu.desktop.term.AppShortcut.FILES), shown == SidePanel.FILES, onHint, toggle = true) { engine.activate(tab.id); engine.toggleFiles() }
             // 1.12.0: forwards at a glance: a badge on the button (how many listen, "!" when one failed), the ports in its hint
             val glance = rememberForwardGlance(engine, tab.group)
@@ -517,6 +520,59 @@ private fun TabActions(engine: SessionEngine, tab: Tab, onHint: (String?) -> Uni
         }
         else -> {}
     }
+}
+
+/**
+ * 1.20.0: what [ServerGlance] last read from [tab]'s server, asking again every [ServerGlance.EVERY_MS] while the tab is
+ * in front and connected, the setting is on and Consolu is the window in use; null = nothing to show.
+ */
+@Composable
+private fun rememberServerGlance(engine: SessionEngine, tab: Tab): ServerGlance.Glance? {
+    val on = com.lulabs.consolu.desktop.term.TerminalPrefs.get().values.serverGlance
+    val sid = tab.sessionId
+    val connected = tab.state == TabState.CONNECTED
+    var g by remember(sid) { mutableStateOf(sid?.let { ServerGlance.lastOf(it) }) }
+    LaunchedEffect(sid, on, connected) {
+        if (!on || sid == null || !connected) { g = null; return@LaunchedEffect }
+        while (true) {
+            if (ServerGlance.gaveUp(sid)) { g = null; return@LaunchedEffect }
+            val active = try { java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().activeWindow != null } catch (_: Throwable) { true }
+            if (active) {
+                // one question at a time per session, even when tabs are switched quickly (review S2)
+                val read = kotlinx.coroutines.CompletableDeferred<Pair<ServerGlance.Glance?, Boolean>>()
+                if (ServerGlance.begin(sid)) {
+                    engine.registry.exec(sid, ServerGlance.COMMAND, ServerGlance.TIMEOUT_MS, ServerGlance.MAX_OUTPUT) { out, _ ->
+                        ServerGlance.end(sid)
+                        read.complete((out?.takeIf { !it.timedOut }?.let { o -> ServerGlance.parse(String(o.stdout, Charsets.UTF_8)) }) to (out?.timedOut == true))
+                    }
+                    val (got, timedOut) = read.await()
+                    g = ServerGlance.record(sid, got, timedOut)
+                } else g = ServerGlance.lastOf(sid)
+                if (ServerGlance.gaveUp(sid)) { g = null; return@LaunchedEffect }
+            }
+            delay(ServerGlance.everyMs)
+        }
+    }
+    return if (on && connected) g else null
+}
+
+@Composable
+private fun ServerGlanceText(g: ServerGlance.Glance, onHint: (String?) -> Unit) {
+    val t = LocalTokens.current
+    val hover = remember { MutableInteractionSource() }
+    val hovered by hover.collectIsHoveredAsState()
+    val text = ServerGlance.text(g)
+    val hint = ServerGlance.hint(g)
+    // only its own hint: leaving clears it once, a new figure while hovered updates it, another hint isn't touched (review S3)
+    var showing by remember { mutableStateOf(false) }
+    LaunchedEffect(hovered, hint) {
+        if (hovered) { onHint(hint); showing = true } else if (showing) { onHint(null); showing = false }
+    }
+    com.lulabs.consolu.desktop.ui.common.ProbeShown("server-glance")
+    if (UiProbe.enabled) androidx.compose.runtime.SideEffect { UiProbe.texts["server-glance"] = text; UiProbe.texts["server-glance-hint"] = hint; UiProbe.texts["server-glance-busy"] = g.busy.toString() }
+    Text(text, color = if (g.busy) SessionColors.connecting else t.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.widthIn(max = 240.dp).padding(horizontal = 6.dp).probe("server-glance").hoverable(hover)
+            .semantics { contentDescription = hint })
 }
 
 /** 1.12.0: the forwards of every pane of [group], summed up, kept current by the forward manager's change calls. */

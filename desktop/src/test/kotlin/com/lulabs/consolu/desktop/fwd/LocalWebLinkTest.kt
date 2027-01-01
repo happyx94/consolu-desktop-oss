@@ -45,6 +45,18 @@ class LocalWebLinkTest {
         assertEquals("https://127.0.0.1:8443", LocalWebLink.onThisPc("https://localhost", 8443))
     }
 
+    /** 1.20.0 (review N5, N6): 127.x only with real parts; a query with characters java.net.URI turns down still works. */
+    @Test fun looserAddressesAndStricterLoopback() {
+        assertFalse(LocalWebLink.isServerItself("127.999.0.1"))
+        assertTrue(LocalWebLink.isServerItself("127.255.0.1"))
+        assertEquals(8080, LocalWebLink.serverPort("http://localhost:8080/search?q=a|b&x={1}^2"))
+        assertEquals("http://127.0.0.1:8081/search?q=a|b&x={1}^2", LocalWebLink.onThisPc("http://localhost:8080/search?q=a|b&x={1}^2", 8081))
+        assertEquals(3000, LocalWebLink.serverPort("http://user@localhost:3000/"))
+        assertEquals("http://127.0.0.1:3000/", LocalWebLink.onThisPc("http://user@localhost:3000/", 3000))
+        assertNull(LocalWebLink.serverPort("http://localhost:99999/"))
+        assertNull(LocalWebLink.serverPort("http://localhost:80a/"))
+    }
+
     @Test fun portHereIsTheServersWhenFree() {
         assertEquals(5173, LocalWebLink.pickBind(5173, emptySet()) { true })
         assertEquals(5174, LocalWebLink.pickBind(5173, setOf(5173)) { true })
