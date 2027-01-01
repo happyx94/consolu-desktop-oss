@@ -1499,6 +1499,7 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     batch119Check(app, engine, lab, w, out, echoPort)
     batch120Check(app, engine, lab, w, out)
     batch121Check(app, engine, lab, w, out, echoPort)
+    batch122Check(app, engine, lab, w, out)
     setClip("")
 }
 
@@ -3276,7 +3277,8 @@ Filesystem     1024-blocks     Used Available Capacity Mounted on
             val named = tr("glance.of", host, tr("glance.load", "0.42") + " · " + tr("glance.mem", 41) + " · " + tr("glance.disk", 96))
             ck("[$lang] 1.21 nested glance: the text names $host (${UiProbe.texts["server-glance"]})",
                 waitUntil(6_000) { UiProbe.texts["server-glance"] == named })
-            ck("[$lang] 1.21 nested glance: … muted, not amber, though the disk is full", UiProbe.texts["server-glance-busy"] == "false")
+            // 1.22.0 (1.21 review N4): a full disk on the tab's own server stays amber in another ssh (the name says whose)
+            ck("[$lang] 1.21 nested glance: … amber for the full disk (1.22)", UiProbe.texts["server-glance-busy"] == "true")
             ck("[$lang] 1.21 nested glance: … still inside the window", inside(w, "server-glance"))
             ck("[$lang] 1.21 nested glance: the hint says they're $host's, not box2's (${UiProbe.texts["server-glance-hint"]})",
                 UiProbe.texts["server-glance-hint"].orEmpty().startsWith(tr("glance.hint.away", host, "box2")))
@@ -3344,6 +3346,197 @@ Filesystem     1024-blocks     Used Available Capacity Mounted on
         G.everyMs = G.EVERY_MS; G.retryMs = retry0
         com.lulabs.consolu.desktop.platform.Platform.openBrowserHook = null
         sw { tp.update { before }; app.setLanguage("en"); app.toast(""); app.nav = Nav.SESSIONS }
+        closeAll()
+    }
+}
+
+/**
+ * 1.22.0: the 1.21 review's glance and link leftovers (a full disk stays amber in another ssh, an ssh back into the
+ * tab's own server isn't "another", a long name is cut short, chroot disks and tmpfs memory, closing a tab forgets its
+ * glance, Copy link copies what's printed) and "Tell me when text shows" (EN + 繁中).
+ */
+private fun batch122Check(app: AppState, engine: SessionEngine, lab: Host, w: java.awt.Window, out: File) {
+    val G = com.lulabs.consolu.desktop.session.ServerGlance
+    fun tr(k: String, vararg a: Any) = com.lulabs.consolu.desktop.i18n.tr(k, *a)
+    fun closeAll() { sw { engine.closeTabs(engine.tabObjects.map { it.id }) }; waitUntil(5_000) { engine.tabObjects.isEmpty() } }
+    val tp = com.lulabs.consolu.desktop.term.TerminalPrefs.get()
+    val before = tp.values
+    closeAll()
+    // an OpenVZ / chroot box: no df line for "/", and tmpfs (Shmem) inside Cached, which isn't free memory
+    val ovz = """@L
+0.42 0.30 0.25 1/123 4567
+@M
+MemTotal:        8000000 kB
+MemFree:         1000000 kB
+Buffers:          280000 kB
+Cached:          3440000 kB
+Shmem:           2000000 kB
+@C
+4
+@D
+Filesystem         1024-blocks     Used Available Capacity Mounted on
+/dev/ploop12345p1     41152736 25102168  16050568      61% /vz/root/101
+"""
+    val full = ovz.replace("61% /vz", "96% /vz").replace("16050568", "1646000")
+    val now = System.currentTimeMillis()
+    val longHost = app.stores.hosts.save(lab.copy(id = newId(), name = "Production API gateway eu-west", createdAt = now, updatedAt = now, forwards = emptyList()))
+    G.everyMs = 1_500
+    try {
+        for (lang in listOf("en", "zh_TW")) {
+            glanceAnswer = ovz
+            sw { tp.update { it.copy(serverGlance = true) }; app.setLanguage(lang); app.toast(""); app.connect(lab); app.nav = Nav.SESSIONS }
+            val t = engine.tabObjects.firstOrNull { it.host.id == lab.id }
+            ck("[$lang] 1.22 glance: tab connects", waitUntil(40_000) { live(t) })
+            val host = t?.host?.displayName.orEmpty()
+            // 66% used: free + buffers + (cache − tmpfs) = 2.72 of 8 GB free (41% if tmpfs were counted as free)
+            val plain = tr("glance.load", "0.42") + " · " + tr("glance.mem", 66) + " · " + tr("glance.disk", 61)
+            ck("[$lang] 1.22 glance: a chroot's disk shows, and tmpfs isn't free memory (${UiProbe.texts["server-glance"]})",
+                waitUntil(10_000) { "server-glance" in UiProbe.shown && UiProbe.texts["server-glance"] == plain })
+            // an ssh back into the tab's own server: the plain text, no "figures for …" in the hint
+            sw { t?.terminal?.type("ssh $host\r") }
+            ck("[$lang] 1.22 same host: the shell is on $host again", waitUntil(5_000) { lines(t, "Welcome to $host") >= 1 })
+            Thread.sleep(2_500)
+            ck("[$lang] 1.22 same host: the text isn't named (${UiProbe.texts["server-glance"]})", UiProbe.texts["server-glance"] == plain)
+            ck("[$lang] 1.22 same host: … and the hint doesn't say \"not $host\" (${UiProbe.texts["server-glance-hint"]})",
+                UiProbe.texts["server-glance-hint"].orEmpty().let { h -> h.isNotEmpty() && !h.contains(tr("glance.hint.away", host, host)) && h.contains(tr("glance.hint.loadCores", "0.42", 4)) })
+            // negative control: the address (127.0.0.1) is the same server too
+            sw { t?.terminal?.type("exit\r") }; waitUntil(5_000) { screenOf(t).contains("Connection to $host closed") }
+            sw { t?.terminal?.type("ssh ${t.host.hostname}\r") }
+            waitUntil(5_000) { lines(t, "Welcome to ${t?.host?.hostname}") >= 1 }
+            Thread.sleep(2_500)
+            ck("[$lang] 1.22 same host: … by its address too (${UiProbe.texts["server-glance"]})", UiProbe.texts["server-glance"] == plain)
+            sw { t?.terminal?.type("exit\r") }
+            // another server with the disk full: named and amber
+            glanceAnswer = full
+            sw { t?.terminal?.type("ssh box2\r") }
+            ck("[$lang] 1.22 nested: the shell is on box2", waitUntil(5_000) { lines(t, "Welcome to box2") >= 1 })
+            val named = tr("glance.of", host, tr("glance.load", "0.42") + " · " + tr("glance.mem", 66) + " · " + tr("glance.disk", 96))
+            ck("[$lang] 1.22 nested: a full disk is amber in another ssh, named $host (${UiProbe.texts["server-glance"]})",
+                waitUntil(8_000) { UiProbe.texts["server-glance"] == named && UiProbe.texts["server-glance-busy"] == "true" })
+            shot(w, File(out, "98-glance-nested-full-$lang.png"), 200)
+            glanceAnswer = ovz
+            ck("[$lang] 1.22 nested: negative control: a disk with room is muted there (${UiProbe.texts["server-glance-busy"]})",
+                waitUntil(8_000) { UiProbe.texts["server-glance"]?.contains(tr("glance.disk", 61)) == true && UiProbe.texts["server-glance-busy"] == "false" })
+            sw { t?.terminal?.type("exit\r") }
+            // closing the tab forgets its glance
+            val sid = t?.sessionId
+            ck("[$lang] 1.22 glance: the open tab has a glance", sid != null && G.lastOf(sid) != null)
+            closeAll()
+            ck("[$lang] 1.22 glance: closing the tab forgets it (${sid?.let { G.lastOf(it) }})", sid != null && waitUntil(5_000) { G.lastOf(sid) == null && !G.gaveUp(sid) })
+            ck("[$lang] 1.22 glance: … and it's off the screen (${UiProbe.shown.filter { it.startsWith("server") }})", waitUntil(5_000) { "server-glance" !in UiProbe.shown })
+
+            // a long saved name is cut short inside another ssh, so the figures still show
+            sw { app.toast(""); app.connect(longHost); app.nav = Nav.SESSIONS }
+            val lt = engine.tabObjects.firstOrNull { it.host.id == longHost.id }
+            ck("[$lang] 1.22 long name: tab connects", waitUntil(40_000) { live(lt) })
+            waitUntil(10_000) { UiProbe.texts["server-glance"] == plain }
+            sw { lt?.terminal?.type("ssh box2\r") }
+            waitUntil(5_000) { lines(lt, "Welcome to box2") >= 1 }
+            val cut = tr("glance.of", "Production API…", tr("glance.load", "0.42") + " · " + tr("glance.mem", 66) + " · " + tr("glance.disk", 61))
+            ck("[$lang] 1.22 long name: cut to \"Production API…\" (${UiProbe.texts["server-glance"]})", waitUntil(8_000) { UiProbe.texts["server-glance"] == cut })
+            ck("[$lang] 1.22 long name: … inside the window", inside(w, "server-glance"))
+            ck("[$lang] 1.22 long name: … the hint still has the full name", UiProbe.texts["server-glance-hint"].orEmpty().contains("Production API gateway eu-west"))
+            if (lang == "zh_TW") shot(w, File(out, "99-glance-longname-zh.png"), 200)
+            sw { lt?.terminal?.type("exit\r") }
+
+            // Copy link (right-click, Paste mode) copies the address as printed, not its encoded form
+            glanceAnswer = null
+            sw { tp.update { it.copy(rightClick = com.lulabs.consolu.desktop.term.TerminalPrefs.RIGHT_PASTE) } }
+            val ext = "Docs: https://example.com/items?ids[]=1&x={y}"
+            sw { lt?.terminal?.type("echo $ext\r") }
+            waitUntil(5_000) { lines(lt, ext) >= 1 }; settled(lt, 400, 5_000)
+            var at: Pair<java.awt.Point, Boolean>? = null
+            waitUntil(5_000) { at = sw2 { lt?.terminal?.rowPointForTest(ext, 20) }; at?.second == true }
+            ck("[$lang] 1.22 copy link: the address is a link", at?.second == true)
+            setClip("")
+            at?.let { move(it.first); press(InputEvent.BUTTON3_DOWN_MASK) }
+            val copy = swingMenuItem(tr("termx.menu.copyLink"))
+            ck("[$lang] 1.22 copy link: the menu shows Copy link", copy != null)
+            if (copy != null) { move(copy); press(InputEvent.BUTTON1_DOWN_MASK) }
+            ck("[$lang] 1.22 copy link: it copies the address as printed (${clip()})", waitUntil(4_000) { clip() == "https://example.com/items?ids[]=1&x={y}" })
+            ck("[$lang] 1.22 copy link: negative control: not the encoded form", clip() != "https://example.com/items?ids%5B%5D=1&x=%7By%7D")
+            sw { tp.update { it.copy(rightClick = before.rightClick) } }
+            closeAll()
+        }
+    } finally {
+        glanceAnswer = null
+        G.everyMs = G.EVERY_MS
+        sw { tp.update { before }; app.setLanguage("en"); app.toast(""); app.nav = Nav.SESSIONS }
+        closeAll()
+        sw { app.stores.hosts.remove(longHost.id) }
+    }
+    watchCheck(app, engine, lab, w, out)
+}
+
+/** 1.22.0: Tell me when text shows: tab menu → the box → the chip; once, the echo of a typed line doesn't count, × stops it. */
+private fun watchCheck(app: AppState, engine: SessionEngine, lab: Host, w: java.awt.Window, out: File) {
+    fun tr(k: String, vararg a: Any) = com.lulabs.consolu.desktop.i18n.tr(k, *a)
+    fun closeAll() { sw { engine.closeTabs(engine.tabObjects.map { it.id }) }; waitUntil(5_000) { engine.tabObjects.isEmpty() } }
+    fun found(n0: Int, text: String) = waitUntil(8_000) { engine.noticeLog.size > n0 && engine.noticeLog.drop(n0).any { it.second.endsWith(tr("watch.found", text)) } }
+    closeAll()
+    try {
+        for (lang in listOf("en", "zh_TW")) {
+            sw { app.setLanguage(lang); app.toast(""); app.connect(lab); app.nav = Nav.SESSIONS }
+            val t = engine.tabObjects.firstOrNull { it.host.id == lab.id }
+            ck("[$lang] watch: tab connects", waitUntil(40_000) { live(t) })
+            // tab menu → the box (a real right-click and click)
+            val item = tabMenuItem(w, t!!, tr("watch.menu"))
+            ck("[$lang] watch: the tab menu offers ${tr("watch.menu")}", item != null)
+            item?.let { move(it); press(InputEvent.BUTTON1_DOWN_MASK) }
+            ck("[$lang] watch: the box opens", waitUntil(5_000) { engine.watchAsk == t.id && UiProbe.rects.containsKey("watch-field") })
+            Thread.sleep(400)
+            typeKeys("build ok")
+            if (lang == "zh_TW") shot(w, File(out, "9a-watch-box-zh.png"), 200)
+            typeKeys("\n")
+            ck("[$lang] watch: Enter starts watching (${t.watching})", waitUntil(5_000) { t.watching == "build ok" && engine.watchAsk == null })
+            ck("[$lang] watch: the chip says what (${UiProbe.texts["watch-chip"]})", waitUntil(5_000) { "watch-chip" in UiProbe.shown && UiProbe.texts["watch-chip"] == tr("watch.chip", "build ok") })
+            ck("[$lang] watch: … inside the window", inside(w, "watch-chip"))
+            ck("[$lang] watch: the menu now offers Stop watching", sw2 { com.lulabs.consolu.desktop.session.TabMenu.entries(engine, t).any { it.first == "watch.menu.stop" } })
+            shot(w, File(out, "9b-watch-chip-$lang.png"), 200)
+            // the echo of what's typed isn't output
+            val n0 = engine.noticeLog.size
+            // a real click in the terminal gives it the keys back after the box (as a user would)
+            sw2 { t.terminal?.rowPointForTest("ready", 20) }?.let { move(it.first); press(InputEvent.BUTTON1_DOWN_MASK) }
+            focusPane(engine, t)
+            typeKeys("echo build ok")
+            ck("[$lang] watch: the typed line is on screen", waitUntil(4_000) { screenOf(t).contains("echo build ok") })
+            Thread.sleep(800)
+            ck("[$lang] watch: negative control: typing it doesn't count (${engine.noticeLog.drop(n0)})", engine.noticeLog.size == n0 && t.watching == "build ok")
+            sw { t.terminal?.type("\u007f".repeat("echo build ok".length)) }
+            Thread.sleep(500)
+            // output that arrives later, coloured and in pieces: once
+            typeKeys("slowecho BUILD OK\n")
+            ck("[$lang] watch: the output says so (${engine.noticeLog.drop(n0)})", found(n0, "build ok"))
+            ck("[$lang] watch: … in this language (${app.snack})", lang == "en" || app.snack.orEmpty().any { it.code > 0x2E80 })
+            ck("[$lang] watch: … and watching stops (chip gone)", t.watching == null && waitUntil(4_000) { "watch-chip" !in UiProbe.shown })
+            if (lang == "zh_TW") shot(w, File(out, "9c-watch-found-zh.png"), 200)
+            waitUntil(6_000) { lines(t, "finished") >= 1 }
+            val n1 = engine.noticeLog.size
+            typeKeys("echo build ok\n")
+            Thread.sleep(1_500)
+            ck("[$lang] watch: once only: the next one says nothing", engine.noticeLog.size == n1)
+            // × on the chip stops it
+            sw { engine.watchFor(t.id, "slept") }
+            ck("[$lang] watch: watching again", waitUntil(4_000) { "watch-chip" in UiProbe.shown })
+            ck("[$lang] watch: × stops watching (${UiProbe.rects["watch-stop"]})", clickUntil(w, "watch-stop", 3_000) { t.watching == null } && waitUntil(4_000) { "watch-chip" !in UiProbe.shown })
+            val n2 = engine.noticeLog.size
+            typeKeys("sleep 300\n")
+            waitUntil(4_000) { lines(t, "slept") >= 1 }
+            Thread.sleep(800)
+            ck("[$lang] watch: … and the text no longer says anything", engine.noticeLog.size == n2)
+            // a tab not on screen: the notice and its dot
+            val t2 = sw2 { engine.duplicate(t.id) }
+            ck("[$lang] watch: a second tab opens in front", waitUntil(40_000) { live(t2) && engine.activeId == t2?.id })
+            sw { engine.watchFor(t.id, "slept"); t.bellBadge = false; t.terminal?.type("sleep 1500\r") }
+            val n3 = engine.noticeLog.size
+            ck("[$lang] watch: a tab in the back says so too", found(n3, "slept"))
+            ck("[$lang] watch: … and gets its dot", t.bellBadge)
+            ck("[$lang] watch: strings are in this language (${tr("watch.menu")})",
+                lang == "en" || listOf("watch.menu", "watch.menu.stop", "watch.title", "watch.found", "watch.chip", "wn.watch", "wn.glancemore").all { k -> tr(k).any { it.code > 0x2E80 } })
+            closeAll()
+        }
+    } finally {
+        sw { app.setLanguage("en"); app.toast(""); app.nav = Nav.SESSIONS }
         closeAll()
     }
 }

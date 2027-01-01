@@ -92,6 +92,8 @@ class Tab internal constructor(override val id: String, host: Host, routeId: Str
     @Volatile var connector: SshTtyConnector? = null; internal set
     /** 0.1.15: a bell / notify sequence arrived while you weren't looking at this tab (dot on the tab until viewed). */
     var bellBadge by mutableStateOf(false)
+    /** 1.22.0: the text this pane's output is watched for (Tell me when text shows), or null. */
+    var watching by mutableStateOf<String?>(null); internal set
     /** 0.1.15: files dropped on the terminal, waiting for the Files panel to upload them into its folder. */
     var pendingUpload by mutableStateOf<List<java.io.File>?>(null)
     /** 0.1.18: the folder the shell last reported (OSC 7 / title; may start with ~), for "Follow terminal folder". */
@@ -354,6 +356,8 @@ class SessionEngine(
                 v.onPasteText = { text -> Broadcast.onPaste(this, tab, text) }
                 v.pasteAlsoElsewhere = { Broadcast.pasteAlsoElsewhere(this, tab) }
                 v.onShellEvent = { ev -> notifier.post(Runnable { shellEvent(tab, ev) }) }
+                // 1.22.0: the text this pane was told to watch for showed up
+                v.onWatchHit = { text -> notifier.post(Runnable { watchHit(tab, text) }) }
                 v.onDropFiles = { files -> dropUpload(tab, files) }
                 v.confirmFileUpload = { files, go -> shell.present { close -> UploadAskCard(files, { go(); close() }, close) { v.focus() } } }
                 v.onLogFailed = { f -> shell.notify(tr("log.write_failed", f.name)) }
@@ -1356,6 +1360,60 @@ class SessionEngine(
      * most once per tab per 10 s), an in-app banner when the window is focused, else the Windows notification plus a
      * taskbar flash. Clicking either brings the window and the tab forward. UI thread. See [BellNotices].
      */
+    // ------------------------------------------------------------------------------ 1.22.0: Tell me when text shows
+    /** The pane whose "Tell me when text shows" box is open (tab menu), or null. */
+    var watchAsk by mutableStateOf<String?>(null)
+
+    /** Opens the box for [id] (a pane with a terminal). */
+    fun askWatch(id: String) { if (tabById(id)?.terminal != null) watchAsk = id }
+
+    /** Starts watching [id]'s output for [text] (one at a time per pane; a new one replaces the old). */
+    fun watchFor(id: String, text: String): Boolean {
+        val tab = tabById(id) ?: return false
+        val v = tab.terminal ?: return false
+        val t = v.textWatch.watch(text) ?: return false
+        tab.watching = t
+        return true
+    }
+
+    fun stopWatch(id: String) {
+        val tab = tabById(id) ?: return
+        tab.terminal?.textWatch?.stop()
+        tab.watching = null
+    }
+
+    /**
+     * The text [tab] watched for has shown. The user asked for this one, so it's said even when bell notices are off
+     * (Settings → Terminal) and the tab is in front: a banner while Consolu is in use, else a Windows notice + the
+     * taskbar button flashing, and the tab's dot when it isn't the one on screen.
+     */
+    internal fun watchHit(tab: Tab, text: String) {
+        if (tabList.none { it === tab }) return
+        tab.watching = null
+        val focused = windowFocused()
+        val onScreen = shell.sessionsOnScreen() && (tab.id == activeId || (isSplit(tab) && zoomed[tab.group] == null && tabById(activeId)?.group == tab.group))
+        if (!(focused && onScreen)) tab.bellBadge = true
+        val body = tr("watch.found", text)
+        fun goToTab() {
+            if (tabList.none { it === tab }) return
+            shell.showSessions()
+            activate(tab.id)
+        }
+        if (focused) {
+            noticeLog.add(BellNotices.Channel.BANNER to "${tab.title}: $body")
+            shell.notice("${tab.title}: $body") { goToTab() }
+        } else {
+            noticeLog.add(BellNotices.Channel.TOAST to "${tab.title}: $body")
+            notifyTab = tab.id
+            DesktopNotify.show(tab.title, body) {
+                if (tabList.none { it === tab }) return@show
+                mainWindow(tab)?.let { com.lulabs.consolu.desktop.platform.Foreground.bring(it) }
+                goToTab()
+            }
+            mainWindow(tab)?.let { com.lulabs.consolu.desktop.platform.Attention.flashTaskbar(it) }
+        }
+    }
+
     internal fun attention(tab: Tab, message: String?, title: String? = null) {
         if (tabList.none { it === tab }) return
         val focused = windowFocused()

@@ -389,11 +389,14 @@ object TermLinks {
         Thread({ try { opener(w) } catch (_: Throwable) { } }, "open-link").apply { isDaemon = true }.start()
         return true
     }
-    /** Ranges + URLs in [line] (each URL in its [webForm]; the range is the text as printed). */
+    /**
+     * Ranges + URLs in [line], each URL as printed (1.22.0: so Copy link copies what's on screen; [isSafe] and [open]
+     * take it to its [webForm] themselves).
+     */
     fun find(line: String): List<Pair<IntRange, String>> = re.findAll(line).mapNotNull { m ->
         val u = trimEnd(cutPipe(m.value))
         // "https://" alone (or with only punctuation after it) is no link
-        if (u.length <= u.indexOf("://") + 3) null else (m.range.first until m.range.first + u.length) to webForm(u)
+        if (u.length <= u.indexOf("://") + 3) null else (m.range.first until m.range.first + u.length) to u
     }.toList()
 
     /**
@@ -590,6 +593,12 @@ class TerminalView(private val openUrlRaw: (String) -> Unit) {
         val away = nested.away()
         return { u -> TermLinks.open(u, TermLinks.testOpener ?: openPrinted?.let { f -> { x: String -> f(x, away) } } ?: openUrlRaw) }
     }
+    /**
+     * 1.22.0: "Tell me when text shows": what this pane watches its output for ([TextWatch]; kept across reconnects),
+     * and who hears when it shows ([onWatchHit], on the reader thread).
+     */
+    val textWatch = TextWatch()
+    @Volatile var onWatchHit: ((String) -> Unit)? = null
     /** Set by the session: a bell (BEL) rang in this terminal. Called on the UI thread. */
     @Volatile var onBell: (() -> Unit)? = null
     /** Set by the session: the shell asked to notify (OSC 9 / 777) or a command finished (OSC 133). Any thread. */
@@ -1661,7 +1670,10 @@ class TerminalView(private val openUrlRaw: (String) -> Unit) {
                 // 1.16.0: a new shell starts at home; the lines it prints tell when a nested ssh it ran has ended
                 nested.reset()
                 val scan = OscScanner { ev -> try { onShellEvent?.invoke(ev) } catch (_: Throwable) { } }.also { sc -> sc.onLine = { l -> nested.output(l, defer = true) } }
-                val watched0 = CursorWatch(LogTap(OscWatch(c, scan) { nested.settle() }) { logSink }, cursorRequests)
+                textWatch.reset()
+                val watched0 = CursorWatch(LogTap(OscWatch(c, scan, alsoRead = { b, o, n ->
+                    textWatch.feed(b, o, n)?.let { hit -> try { onWatchHit?.invoke(hit) } catch (_: Throwable) { } }
+                }) { nested.settle() }) { logSink }, cursorRequests)
                 // 1.6.0: prompts and command output, measured as the emulator draws them (jump, copy output, quiet cd)
                 val sid = marks.newSession()
                 val tb = widget.terminalTextBuffer
@@ -1794,6 +1806,7 @@ class TerminalView(private val openUrlRaw: (String) -> Unit) {
             val full = try { b.lock(); b.isUsingAlternateBuffer } finally { b.unlock() }
             nested.typed(text, full) { cursorRowText() }
         } catch (_: Throwable) { }
+        try { textWatch.typed(text) } catch (_: Throwable) { }
     }
 
     /** The cursor's row, with the rows it wraps on from (a long command line). */

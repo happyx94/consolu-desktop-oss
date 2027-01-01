@@ -145,7 +145,61 @@ internal fun SessionArea(engine: SessionEngine, modifier: Modifier) {
         }
     }
     engine.prompts.current()?.let { p -> key(p) { PromptDialog(engine, p) } }
+    // 1.22.0: Tell me when text shows (tab menu)
+    engine.watchAsk?.let { id -> key(id) { WatchDialog(engine, id) } }
     // editor windows are composed by the Shell (0.1.14), so they outlive a switch to Hosts / Settings
+}
+
+/**
+ * 1.22.0: "Tell me when text shows": the text to watch the pane's output for. Its own small window (the terminal is
+ * heavyweight, so a field drawn over it wouldn't get the keys). Enter starts watching, Esc cancels.
+ */
+@Composable
+private fun WatchDialog(engine: SessionEngine, id: String) {
+    val tab = engine.tabById(id)
+    fun done() { if (engine.watchAsk == id) engine.watchAsk = null; engine.tabById(id)?.terminal?.focus() }
+    if (tab == null || tab.terminal == null) { SideEffect { done() }; return }
+    var v by remember { mutableStateOf(tab.watching ?: "") }
+    val ok = com.lulabs.consolu.desktop.term.TextWatch.clean(v) != null
+    val fr = remember { androidx.compose.ui.focus.FocusRequester() }
+    LaunchedEffect(id) { delay(80); try { fr.requestFocus() } catch (_: Exception) { } }
+    fun go() { if (ok && engine.watchFor(id, v)) done() }
+    AppDialog(tr("watch.title"), onDismiss = { done() }, width = 480, height = 270, buttons = {
+        TextButton(onClick = { done() }, modifier = Modifier.probe("watch-cancel")) { Text(tr("common.cancel")) }
+        Button(onClick = { go() }, enabled = ok, modifier = Modifier.probe("watch-ok")) { Text(tr("watch.ok")) }
+    }) {
+        Text(tr("watch.body", tab.title), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        androidx.compose.material3.OutlinedTextField(v, { v = it.take(com.lulabs.consolu.desktop.term.TextWatch.MAX) }, singleLine = true,
+            placeholder = { Text(tr("watch.placeholder")) },
+            modifier = Modifier.fillMaxWidth().focusRequester(fr).probe("watch-field").onPreviewKeyEvent { e ->
+                if (e.type == androidx.compose.ui.input.key.KeyEventType.KeyDown &&
+                    (e.key == androidx.compose.ui.input.key.Key.Enter || e.key == androidx.compose.ui.input.key.Key.NumPadEnter)) { go(); true } else false
+            })
+    }
+}
+
+/**
+ * 1.22.0: the pane is watching its output for [text]: a small chip above the terminal says what, and its × stops it.
+ */
+@Composable
+private fun WatchChip(engine: SessionEngine, tab: Tab, text: String, onHint: (String?) -> Unit) {
+    val t = LocalTokens.current
+    val hover = remember { MutableInteractionSource() }
+    val hovered by hover.collectIsHoveredAsState()
+    val hint = tr("watch.chip.hint", text)
+    LaunchedEffect(hovered, hint) { if (hovered) onHint(hint) else onHint(null) }
+    val hintTo = androidx.compose.runtime.rememberUpdatedState(onHint)
+    DisposableEffect(Unit) { onDispose { if (hovered) hintTo.value(null) } }
+    com.lulabs.consolu.desktop.ui.common.ProbeShown("watch-chip")
+    if (UiProbe.enabled) androidx.compose.runtime.SideEffect { UiProbe.texts["watch-chip"] = tr("watch.chip", text) }
+    Row(Modifier.padding(horizontal = 4.dp).height(24.dp).clip(RoundedCornerShape(12.dp)).background(t.accentSoft).hoverable(hover)
+        .probe("watch-chip").semantics { contentDescription = hint }.padding(start = 10.dp, end = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(tr("watch.chip", text), color = t.accentText, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = 200.dp))
+        Box(Modifier.size(20.dp).clip(CircleShape).clickable { engine.stopWatch(tab.id); onHint(null) }.probe("watch-stop"), contentAlignment = Alignment.Center) {
+            Icon(Icons.Outlined.Close, tr("watch.menu.stop"), Modifier.size(12.dp), tint = t.accentText)
+        }
+    }
 }
 
 /**
@@ -495,8 +549,9 @@ private fun TabActions(engine: SessionEngine, tab: Tab, onHint: (String?) -> Uni
     when (tab.state) {
         TabState.CONNECTED -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             val shown = engine.panelOwner(tab.group)?.takeIf { it === tab || it.state == TabState.CONNECTED }?.panel ?: SidePanel.NONE
+            tab.watching?.let { w -> WatchChip(engine, tab, w, onHint) }
             // 1.20.0: the server at a glance (load, memory, disk), details in the hint
-            rememberServerGlance(engine, tab)?.let { g -> ServerGlanceText(g, rememberAway(tab), tab.host.displayName, onHint) }
+            rememberServerGlance(engine, tab)?.let { g -> ServerGlanceText(g, rememberAway(tab), tab.host.displayName, tab.host.hostname, onHint) }
             ChromeIcon(Icons.Outlined.Folder, tr("session.panel.files"), keyLabel(com.lulabs.consolu.desktop.term.AppShortcut.FILES), shown == SidePanel.FILES, onHint, toggle = true) { engine.activate(tab.id); engine.toggleFiles() }
             // 1.12.0: forwards at a glance: a badge on the button (how many listen, "!" when one failed), the ports in its hint
             val glance = rememberForwardGlance(engine, tab.group)
@@ -542,12 +597,15 @@ private fun rememberServerGlance(engine: SessionEngine, tab: Tab): ServerGlance.
                 // one question at a time per session, even when tabs are switched quickly (review S2)
                 val read = kotlinx.coroutines.CompletableDeferred<Pair<ServerGlance.Glance?, Boolean>>()
                 if (ServerGlance.begin(sid)) {
+                    // 1.22.0 (1.21 review N6): an answer that lands after the link dropped and came back belongs to the
+                    // old connection; [ServerGlance.record] drops it instead of counting it against the new one
+                    val epoch = ServerGlance.epochOf(sid)
                     engine.registry.exec(sid, ServerGlance.COMMAND, ServerGlance.TIMEOUT_MS, ServerGlance.MAX_OUTPUT) { out, _ ->
                         ServerGlance.end(sid)
                         read.complete((out?.takeIf { !it.timedOut }?.let { o -> ServerGlance.parse(String(o.stdout, Charsets.UTF_8)) }) to (out?.timedOut == true))
                     }
                     val (got, timedOut) = read.await()
-                    g = ServerGlance.record(sid, got, timedOut)
+                    g = ServerGlance.record(sid, got, timedOut, epoch = epoch)
                 } else g = ServerGlance.lastOf(sid)
                 if (ServerGlance.gaveUp(sid)) g = null
             }
@@ -573,18 +631,20 @@ private fun rememberAway(tab: Tab): String? {
 
 /**
  * [away] set = the shell is inside another ssh: the figures are still [host]'s (the tab's own server), so the text
- * names it, stays muted even when busy, and the hint says whose figures they are. Hiding it would also hide a full
- * disk on the tab's own server, which is still worth knowing.
+ * names it (cut short, 1.22.0, so a long saved name doesn't push the figures out) and the hint says whose figures they
+ * are. It stays muted then, except for a full disk (1.22.0): that is still worth a look, and the name says whose disk.
+ * An ssh back into the tab's own server ([host] or [address]) isn't "another" one: the figures are that shell's.
  */
 @Composable
-private fun ServerGlanceText(g: ServerGlance.Glance, away: String?, host: String, onHint: (String?) -> Unit) {
+private fun ServerGlanceText(g: ServerGlance.Glance, away0: String?, host: String, address: String, onHint: (String?) -> Unit) {
+    val away = away0?.takeUnless { ServerGlance.sameHost(it, host) || ServerGlance.sameHost(it, address) }
     val t = LocalTokens.current
     val hover = remember { MutableInteractionSource() }
     val hovered by hover.collectIsHoveredAsState()
     val nested = away != null
-    val text = ServerGlance.text(g, if (nested) host else null)
+    val text = ServerGlance.text(g, if (nested) ServerGlance.prefix(host) else null)
     val hint = ServerGlance.hint(g, host, away)
-    val amber = g.busy && !nested
+    val amber = if (nested) g.diskFull else g.busy
     // only its own hint: leaving clears it once, a new figure while hovered updates it, another hint isn't touched (review S3)
     var showing by remember { mutableStateOf(false) }
     LaunchedEffect(hovered, hint) {

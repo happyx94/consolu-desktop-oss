@@ -36,6 +36,8 @@ object TabMenu {
         "out.save" to (tab.terminal != null),
         // 1.6.0: the last command's output (needs a shell that marks commands: the Settings → Terminal lines)
         if (tab.terminal?.marks?.hasOutput() == true) "out.copy_last" to true else null,
+        // 1.22.0: say so when a piece of text shows in this pane's output (or stop watching for it)
+        (if (tab.watching != null) "watch.menu.stop" else "watch.menu") to (tab.terminal != null),
         // 0.1.20: Type into all tabs: start (every connected session), or add / take out this tab, or stop
         when {
             !Broadcast.isOn(engine) -> "bcast.menu.start" to (Broadcast.isLive(tab) && engine.tabObjects.count { Broadcast.isLive(it) } > 1)
@@ -96,6 +98,8 @@ object TabMenu {
             "log.stop" -> engine.stopLog(tab.id)
             "out.save" -> engine.saveOutput(tab.id)
             "out.copy_last" -> engine.copyLastOutput(tab.id)
+            "watch.menu" -> engine.askWatch(tab.id)
+            "watch.menu.stop" -> engine.stopWatch(tab.id)
             "reco.all" -> engine.reconnectAll()
             "uic.tab.close_others" -> engine.requestClose(engine.tabObjects.filter { it.group != tab.group }.map { it.id })
             "session.tab.close" -> engine.requestCloseTab(tab.id)

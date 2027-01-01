@@ -17,9 +17,9 @@ object ServerGlance {
      * One command every common shell takes (sh, bash, zsh, fish, csh): no redirections, no variables. Each part starts
      * with its own marker line, so a login message or a missing file can't shift what is read. 1.21.0: the cores also
      * from /proc/cpuinfo (@P) for boxes without `nproc` (BusyBox, CentOS 6), and MemFree/Buffers/Cached for kernels
-     * before 3.14 that have no MemAvailable.
+     * before 3.14 that have no MemAvailable. 1.22.0: Shmem too, so tmpfs (/dev/shm) in the page cache isn't read as free.
      */
-    const val COMMAND = "echo @L; cat /proc/loadavg; echo @M; grep -E '^(MemTotal|MemAvailable|MemFree|Buffers|Cached):' /proc/meminfo; " +
+    const val COMMAND = "echo @L; cat /proc/loadavg; echo @M; grep -E '^(MemTotal|MemAvailable|MemFree|Buffers|Cached|Shmem):' /proc/meminfo; " +
         "echo @C; nproc; echo @P; grep -c '^processor' /proc/cpuinfo; echo @D; df -Pk /"
     const val EVERY_MS = 15_000L
     /** How often the tab in front asks ([EVERY_MS]; checks make it shorter). */
@@ -63,8 +63,11 @@ object ServerGlance {
             if (v >= 0) mem[f[0].removeSuffix(":")] = v
         }
         val total = mem["MemTotal"]
-        // kernels before 3.14 have no MemAvailable: free + buffers + page cache is the old way to read it
-        val avail = mem["MemAvailable"] ?: mem["MemFree"]?.let { free -> free + (mem["Buffers"] ?: 0) + (mem["Cached"] ?: 0) }
+        // kernels before 3.14 have no MemAvailable: free + buffers + page cache is the old way to read it. 1.22.0: the
+        // page cache counts tmpfs (Shmem) too, which can't be dropped, so it's taken back out when the kernel says it
+        val avail = mem["MemAvailable"] ?: mem["MemFree"]?.let { free ->
+            free + (mem["Buffers"] ?: 0) + maxOf(0L, (mem["Cached"] ?: 0) - (mem["Shmem"] ?: 0))
+        }
             ?.let { a -> if (total != null) minOf(a, total) else a }
         val used = if (total != null && avail != null && total > 0 && avail in 0..total) total - avail else null
         fun cores(key: String) = parts[key]?.firstOrNull()?.toIntOrNull()?.takeIf { it in 1..100_000 }
@@ -72,12 +75,13 @@ object ServerGlance {
         var diskPct: Int? = null; var diskFree: Long? = null
         // df -P: one line per file system (a long device name never wraps); the last one is "/". Read from the right
         // (1.21.0), so a device name with a space in it (some FUSE mounts) still reads
-        for (l in parts["@D"].orEmpty().asReversed()) {
-            val f = l.split(Regex("\\s+"))
-            if (f.size < 6 || f.last() != "/" || !f[f.size - 2].endsWith("%")) continue
-            val pct = f[f.size - 2].dropLast(1).toIntOrNull() ?: continue
-            diskPct = pct.coerceIn(0, 100); diskFree = f[f.size - 3].toLongOrNull()
-            break
+        // 1.22.0: in a chroot or some OpenVZ/LXC containers df names the mount as the host sees it (/srv/chroot/x), so
+        // no line ends in "/"; then the last line in shape is still df /'s own line
+        val dfLines = parts["@D"].orEmpty().map { it.split(Regex("\\s+")) }.filter { f ->
+            f.size >= 6 && f[f.size - 2].endsWith("%") && f[f.size - 2].dropLast(1).toIntOrNull() != null
+        }
+        (dfLines.lastOrNull { it.last() == "/" } ?: dfLines.lastOrNull())?.let { f ->
+            diskPct = f[f.size - 2].dropLast(1).toInt().coerceIn(0, 100); diskFree = f[f.size - 3].toLongOrNull()
         }
         // 1.20.0 review M1: a Linux answer has /proc (load or memory); df alone (macOS, BSD) isn't one, and on macOS
         // its "/" is the small sealed system volume anyway
@@ -106,9 +110,17 @@ object ServerGlance {
             g.diskPct?.let { p -> if (g.diskFreeKb != null) tr("glance.hint.diskFree", p, gb(g.diskFreeKb)) else tr("glance.hint.disk", p) },
         ).joinToString(" · ").let { tr("glance.hint", it) }
         val why = reasons(g).joinToString(" · ")
-        val lead = if (host != null && away != null) tr("glance.hint.away", host, away) else null
+        // 1.22.0: `ssh web1` from a web1 tab: "figures for web1, not web1" says nothing, so the lead is left out
+        val lead = if (host != null && away != null && !sameHost(host, away)) tr("glance.hint.away", host, away) else null
         return listOfNotNull(lead, why.ifEmpty { null }, figures).joinToString(" · ")
     }
+
+    /** [a] and [b] name the same server (case and a trailing dot don't count). */
+    fun sameHost(a: String, b: String): Boolean = a.trim().trimEnd('.').equals(b.trim().trimEnd('.'), ignoreCase = true)
+
+    /** 1.22.0: the tab's name as the nested-ssh prefix, cut to [PREFIX_MAX] so the figures after it still fit. */
+    fun prefix(host: String): String = host.trim().let { if (it.length > PREFIX_MAX) it.take(PREFIX_MAX - 1).trimEnd() + "…" else it }
+    const val PREFIX_MAX = 16
 
     /** What makes [g] amber, most pressing first: a full disk stops builds, full memory swaps, load slows. */
     fun reasons(g: Glance): List<String> = listOfNotNull(
@@ -141,23 +153,37 @@ object ServerGlance {
         gaveUp(sid) && now - (missedAt[sid] ?: Long.MIN_VALUE / 2) < retryMs
     fun lastOf(sid: String): Glance? = last[sid]
 
+    /** 1.22.0: which connection of [sid] a question went out on (bumped on every reconnect). */
+    private val epochs = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    fun epochOf(sid: String): Int = epochs[sid] ?: 0
+
     /** 1.21.0: the session dropped and is reconnecting: start counting again (the server behind it may be another one). */
-    fun reconnecting(sid: String) { misses.remove(sid); missedAt.remove(sid) }
+    fun reconnecting(sid: String) { misses.remove(sid); missedAt.remove(sid); epochs.merge(sid, 1, Int::plus) }
     /** The session is gone: drop what was kept for it. */
-    fun forget(sid: String) { misses.remove(sid); missedAt.remove(sid); last.remove(sid) }
+    fun forget(sid: String) {
+        misses.remove(sid); missedAt.remove(sid); last.remove(sid); epochs.remove(sid)
+        // 1.22.0: a question still out when the tab closed mustn't put its answer back
+        if (gone.size > 2_000) gone.clear()
+        gone.add(sid)
+    }
+    private val gone: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
     /**
      * Records one answer (null = refused or not in shape) and returns what to show. A timeout isn't recorded as a
      * miss (review S1): a busy server is when the glance matters most; pass [timedOut] = true and the last answer stays.
+     * 1.22.0: [epoch] = [epochOf] when the question went out; an answer from before a reconnect isn't recorded.
      */
-    fun record(sid: String, g: Glance?, timedOut: Boolean = false, now: Long = System.nanoTime() / 1_000_000): Glance? {
+    fun record(sid: String, g: Glance?, timedOut: Boolean = false, now: Long = System.nanoTime() / 1_000_000, epoch: Int? = null): Glance? {
+        if (sid in gone) return null
+        if (epoch != null && epoch != epochOf(sid)) return last[sid]
         if (g == null && timedOut) return last[sid]
         if (misses.size > 2_000) { misses.clear(); missedAt.clear() }
+        if (epochs.size > 2_000) epochs.clear()
         if (last.size > 2_000) last.clear()
         return if (g != null) { misses.remove(sid); missedAt.remove(sid); last[sid] = g; g }
         else { misses.merge(sid, 1, Int::plus); missedAt[sid] = now; if (gaveUp(sid)) last.remove(sid); last[sid] }
     }
 
     /** Forgets everything (tests). */
-    internal fun clear() { misses.clear(); missedAt.clear(); last.clear(); asking.clear() }
+    internal fun clear() { misses.clear(); missedAt.clear(); last.clear(); asking.clear(); epochs.clear(); gone.clear() }
 }

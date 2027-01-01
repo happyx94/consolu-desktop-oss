@@ -301,11 +301,17 @@ class OscScanner(private val clock: () -> Long = System::currentTimeMillis, priv
  * runs at the start of each read, i.e. once the emulator has drawn everything read before (1.16.0 review: a nested
  * session's end takes effect after the lines printed before it in the same chunk are linked).
  */
-class OscWatch(val c: TtyConnector, private val scanner: OscScanner, private val beforeRead: (() -> Unit)? = null) : TtyConnector by c {
+class OscWatch(
+    val c: TtyConnector, private val scanner: OscScanner,
+    /** 1.22.0: the same output, for [TextWatch]. */
+    private val alsoRead: ((CharArray, Int, Int) -> Unit)? = null,
+    private val beforeRead: (() -> Unit)? = null,
+) : TtyConnector by c {
     override fun read(buf: CharArray, offset: Int, length: Int): Int {
         beforeRead?.let { try { it() } catch (_: Throwable) { } }
         val n = c.read(buf, offset, length)
         if (n > 0) try { scanner.feed(buf, offset, n) } catch (_: Throwable) { }
+        if (n > 0) alsoRead?.let { try { it(buf, offset, n) } catch (_: Throwable) { } }
         return n
     }
     // a Java default method: `by c` would not forward it (see ReconnectBreak.Prefixed)

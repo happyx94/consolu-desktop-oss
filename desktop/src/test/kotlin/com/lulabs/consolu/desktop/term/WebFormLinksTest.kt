@@ -7,7 +7,8 @@ import org.junit.Test
 
 /** 1.21.0: links with characters java.net.URI turns down but browsers take ([TermLinks.webForm]). */
 class WebFormLinksTest {
-    private fun urls(line: String) = TermLinks.find(line).map { it.second }
+    /** What would open (the web form); [TermLinks.find] itself keeps the text as printed. */
+    private fun urls(line: String) = TermLinks.find(line).map { TermLinks.webForm(it.second) }
 
     @Test fun bracketsPipesAndBracesBecomeLinks() {
         assertEquals(listOf("https://shop.example/items?filter%5Bstatus%5D=open&ids%5B%5D=1"), urls("see https://shop.example/items?filter[status]=open&ids[]=1 now"))
@@ -57,6 +58,17 @@ class WebFormLinksTest {
         assertEquals(1, items.size)
         assertEquals(5, items[0].startOffset)
         assertEquals(5 + "https://x.example/q?a[b]=c|d".length, items[0].endOffset)
+    }
+
+    /** 1.22.0 (1.21 review N1): the link keeps the text as printed, so Copy link copies what's on screen. */
+    @Test fun copyLinkCopiesTheTextAsPrinted() {
+        val line = "see https://shop.example/items?filter[status]=open|x now"
+        assertEquals("https://shop.example/items?filter[status]=open|x", TermLinks.find(line).single().second)
+        val info = UrlFilter { }.apply(line)!!.items.single().linkInfo
+        assertEquals("https://shop.example/items?filter[status]=open|x", TermLinks.urlOf(info))
+        val opened = java.util.concurrent.LinkedBlockingQueue<String>()
+        assertTrue(TermLinks.open(TermLinks.urlOf(info)!!) { opened.add(it) })
+        assertEquals("https://shop.example/items?filter%5Bstatus%5D=open%7Cx", opened.poll(5, java.util.concurrent.TimeUnit.SECONDS))
     }
 
     /** A shell pipe right after an address isn't part of it; a `|` in the query still is. */

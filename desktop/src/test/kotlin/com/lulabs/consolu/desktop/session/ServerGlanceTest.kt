@@ -108,7 +108,26 @@ Filesystem     1024-blocks     Used Available Capacity Mounted on
         val g = ServerGlance.parse("@L\n0.1 0 0 1/1 1\n@D\nFilesystem 1024-blocks Used Available Capacity Mounted on\nmy fuse disk 100 40 60 40% /\n")!!
         assertEquals(40, g.diskPct)
         assertEquals(60L, g.diskFreeKb)
-        assertNull(ServerGlance.parse("@L\n0.1 0 0 1/1 1\n@D\n/dev/sdb1 100 95 5 95% /data\n")!!.diskPct)
+        // "/" wins over another line in shape
+        assertEquals(40, ServerGlance.parse("@L\n0.1 0 0 1/1 1\n@D\n/dev/sdb1 100 95 5 95% /data\n/dev/sda1 100 40 60 40% /\n")!!.diskPct)
+    }
+
+    /** 1.22.0 (1.21 review N7): in a chroot or an OpenVZ/LXC box, df / names the mount as the host sees it. */
+    @Test fun aChrootStillShowsItsDisk() {
+        val g = ServerGlance.parse("@L\n0.1 0 0 1/1 1\n@D\nFilesystem 1024-blocks Used Available Capacity Mounted on\n/dev/ploop1p1 200 50 150 25% /srv/chroot/x\n")!!
+        assertEquals(25, g.diskPct)
+        assertEquals(150L, g.diskFreeKb)
+        assertNull("the header alone isn't a disk", ServerGlance.parse("@L\n0.1 0 0 1/1 1\n@D\nFilesystem 1024-blocks Used Available Capacity Mounted on\n")!!.diskPct)
+    }
+
+    /** 1.22.0 (1.21 review N8): on old kernels tmpfs (Shmem) in the page cache isn't counted as free. */
+    @Test fun tmpfsIsNotFreeMemory() {
+        val base = "@L\n0.1 0 0 1/1 1\n@M\nMemTotal: 1000 kB\nMemFree: 100 kB\nBuffers: 50 kB\nCached: 250 kB\n"
+        assertEquals(60, ServerGlance.parse(base)!!.memPct)
+        assertEquals(80, ServerGlance.parse(base + "Shmem: 200 kB\n")!!.memPct)   // 1000 - (100 + 50 + 50)
+        assertEquals(85, ServerGlance.parse(base + "Shmem: 900 kB\n")!!.memPct)   // never below free + buffers
+        assertEquals(41, ServerGlance.parse(linux.replace("MemAvailable:", "Shmem: 3000000 kB\nMemAvailable:"))!!.memPct)
+        assertTrue(ServerGlance.COMMAND.contains("|Shmem):"))
     }
 
     /** 1.21.0 (review N4): the hint says why it's amber, in both languages. */
@@ -136,10 +155,41 @@ Filesystem     1024-blocks     Used Available Capacity Mounted on
             assertEquals("web1: load 0.42 · mem 41% · disk 61%", ServerGlance.text(g, "web1"))
             assertTrue(ServerGlance.hint(g, "web1", "db2").startsWith("Figures for web1 (this tab's server), not db2 where the shell is now · Server now:"))
             assertTrue("no lead when home", ServerGlance.hint(g, "web1", null).startsWith("Server now:"))
+            // 1.22.0 (1.21 review N5): ssh back into the tab's own server says nothing odd
+            assertTrue(ServerGlance.hint(g, "web1", "WEB1.").startsWith("Server now:"))
             I18n.lang = I18n.Lang.ZH_TW
             assertEquals("web1：負載 0.42 · 記憶體 41% · 磁碟 61%", ServerGlance.text(g, "web1"))
             assertTrue(ServerGlance.hint(g, "web1", "db2").startsWith("這是 web1（這個分頁的伺服器）的數字，不是 shell 目前所在的 db2"))
         } finally { I18n.lang = prev }
+    }
+
+    /** 1.22.0 (1.21 review N3): a long saved name is cut so the figures still fit. */
+    @Test fun aLongNameIsCutShort() {
+        assertEquals("web1", ServerGlance.prefix("web1"))
+        assertEquals("Production API…", ServerGlance.prefix("Production API (eu-west)"))
+        assertTrue(ServerGlance.prefix("a-very-long-host-name.example").length <= ServerGlance.PREFIX_MAX)
+        assertEquals("exactly16chars!!", ServerGlance.prefix("exactly16chars!!"))
+        assertTrue(ServerGlance.sameHost("db2", "DB2."))
+        assertFalse(ServerGlance.sameHost("db2", "db20"))
+    }
+
+    /** 1.22.0 (1.21 review N6): an answer from before a reconnect isn't counted against the new connection. */
+    @Test fun anAnswerFromTheOldConnectionIsDropped() {
+        ServerGlance.clear()
+        try {
+            repeat(2) { ServerGlance.record("e1", null, now = 1) }
+            val ep = ServerGlance.epochOf("e1")
+            ServerGlance.reconnecting("e1")
+            assertNull(ServerGlance.record("e1", null, now = 2, epoch = ep))    // late refusal from the dropped link
+            repeat(2) { ServerGlance.record("e1", null, now = 3, epoch = ServerGlance.epochOf("e1")) }
+            assertFalse("only 2 misses on the new link", ServerGlance.gaveUp("e1"))
+            ServerGlance.record("e1", null, now = 4, epoch = ServerGlance.epochOf("e1"))
+            assertTrue(ServerGlance.gaveUp("e1"))
+            val g = ServerGlance.parse(linux)
+            ServerGlance.reconnecting("e1")
+            assertEquals(g, ServerGlance.record("e1", g, epoch = ServerGlance.epochOf("e1")))
+            assertEquals("a stale answer leaves the last one", g, ServerGlance.record("e1", null, epoch = ep))
+        } finally { ServerGlance.clear() }
     }
 
     /** 1.21.0: after giving up, one try every few minutes; a reconnect starts counting again. */
@@ -164,5 +214,16 @@ Filesystem     1024-blocks     Used Available Capacity Mounted on
             ServerGlance.forget("r1")
             assertNull(ServerGlance.lastOf("r1"))
         } finally { ServerGlance.retryMs = every; ServerGlance.clear() }
+    }
+
+    @Test fun anAnswerAfterTheTabClosedIsDropped() {
+        ServerGlance.clear()
+        val g = ServerGlance.parse("@L\n0.1 0.1 0.1 1/1 1\n@M\nMemTotal: 1000 kB\nMemAvailable: 500 kB\n@C\n2\n@D\nFilesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda 100 50 50 50% /\n")
+        org.junit.Assert.assertNotNull(g)
+        ServerGlance.record("closed-1", g)
+        ServerGlance.forget("closed-1")
+        org.junit.Assert.assertNull(ServerGlance.record("closed-1", g))
+        org.junit.Assert.assertNull(ServerGlance.lastOf("closed-1"))
+        ServerGlance.clear()
     }
 }

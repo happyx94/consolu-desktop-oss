@@ -1,33 +1,38 @@
-# Consolu for Windows 1.21.0
+# Consolu for Windows 1.22.0
 
-More web addresses open with Ctrl+click, and the server glance tells you why it turned amber.
+Consolu can now tell you when a piece of text shows up in a tab, plus a round of server glance fixes.
 
 ## New
 
-- **More links open with Ctrl+click.** Addresses with `[ ]`, `|`, `{ }`, `^` or a lone `%` in the path or query (`?filter[status]=open`, `/users/{id}`, `?q=a|b`) used to stay plain text. They're now links. Consolu sends those characters percent-encoded (`[` as `%5B` and so on) so Windows can open the address, and servers read it the same. A localhost one still opens through a port forward to the server.
+- **Tell me when text shows.** Right-click a tab and choose **Tell me when text shows…**, then type something like `Server started`, `BUILD SUCCESSFUL` or `Connection refused`. The first time it appears in that tab's output, Consolu tells you: a notice in the window, or a Windows notification and a flashing taskbar button if you're in another app. A tab in the back gets its dot. Colours and other formatting are ignored, so coloured output still matches, and case doesn't matter. What you type yourself (the shell echoing `grep started`) doesn't count. While it's waiting, a **Watching: …** chip sits above the terminal; its × stops it, and so does **Stop watching for text** in the tab menu. It says so once, then stops. It also works when bell notices are off, since you asked for this one.
 
 ## Improved
 
-- **The server glance says why it's amber:** "Disk almost full", "Memory almost full" or "Load above core count" comes first in the hint.
-- Inside another `ssh` in the tab, the glance now names the tab's own server (`web1: load …`) and stays muted, so its figures aren't read as the other machine's. The hint says whose they are.
-- Older Linux servers show their cores and memory too: without `nproc` the cores come from /proc/cpuinfo, and kernels without MemAvailable (before 3.14) use free + buffers + cache.
-- A server that gave three answers without /proc is asked again every 5 minutes, instead of never until you reconnect. A reconnect starts counting again.
-- The disk figure is read from the right end of `df`'s line, so a device name with a space in it no longer hides it.
-- `http://localhost:0/` is no longer forwarded as port 80.
+- **Copy link copies the address as it's printed.** 1.21 copied the percent-encoded form (`%5B` for `[`); opening a link still sends the encoded form.
+- Inside another `ssh` in the tab, a full disk on the tab's own server turns the glance amber again (it's still named, so you know whose disk it is). Load and memory stay muted there.
+- `ssh` back into the tab's own server (by its saved name or its address) no longer shows "figures for web1, not web1"; the glance reads as usual.
+- A long saved server name is cut short in the glance inside another `ssh` (`Production API…: load …`), so the figures stay visible. The hint has the full name.
+- A chroot or OpenVZ container with no `/` line in `df` shows its disk now (the last one `df` lists).
+- On kernels without MemAvailable, tmpfs (shared memory) is no longer counted as free memory.
+- An answer from before a reconnect is no longer counted as a miss against the new connection.
 
 ## Tested on every build
 
-On top of the 1.20.0 checks, each build now also goes through, in the real window in English and 繁體中文:
+On top of the 1.21.0 checks, each build now also goes through, in the real window in English and 繁體中文:
 
-- an old server without `nproc` or MemAvailable: memory and cores still show
-- a 96% full disk: the hint starts with why it's amber
-- `ssh` to another machine inside the tab: the glance names the tab's server, stays muted and the hint says whose figures they are; after `exit`, back to normal
-- a server that refuses three times and then answers again: the glance comes back without a reconnect
-- Ctrl+click on a localhost address with `[ ]` and `|`: it opens encoded through a port forward; an address elsewhere with `[ ]` and `{ }` opens encoded without a forward; a `|` in a host name is still no link; in `curl …/x|jq` the link ends before the `|`
+- tab menu → Tell me when text shows → type the text → Enter: the chip shows; typing the text at the prompt doesn't count; the output saying it does, once; the chip goes away; the same text again says nothing
+- the chip's ×: watching stops and the text no longer says anything
+- a tab in the back: the notice still comes and the tab gets its dot
+- a chroot-style `df` and tmpfs memory: the disk shows and memory reads right
+- `ssh` to the tab's own server by name and by address: the glance isn't named; to another server with a full disk: named and amber, with room: muted
+- a long server name inside another `ssh`: cut short and still inside the window
+- closing a tab: its glance is forgotten
+- right-click a link with `[ ]` and `{ }` → Copy link: the address as printed
 
 ## Known issues
 
-- The server glance reads Linux's /proc and `df`, so it shows on Linux servers (and WSL), not on Windows, macOS or BSD servers. After three answers without /proc it stops for that tab and tries again once every 5 minutes (a slow answer doesn't count). It shows the root disk (`/`) only, and load is the 1-minute average. Inside a container, load and memory are usually the host machine's, not the container's. Inside a nested `ssh` it still shows the tab's own server, now named in the text and never amber there. It runs one short command on the tab's connection every 15 seconds, only for the tab in front while Consolu is the active window; a server set to close idle connections counts that as activity, so the tab may not look idle to it.
+- The server glance reads Linux's /proc and `df`, so it shows on Linux servers (and WSL), not on Windows, macOS or BSD servers. After three answers without /proc it stops for that tab and tries again once every 5 minutes (a slow answer doesn't count). It shows the root disk (`/`) only (in a chroot or OpenVZ container without a `/` line, the last disk `df` lists), and load is the 1-minute average. Inside a container, load and memory are usually the host machine's, not the container's. Inside a nested `ssh` it still shows the tab's own server, named in the text (a long name is cut short; the hint has it in full) and amber there only for a full disk. An `ssh` back into the tab's own server by its saved name or address counts as the same server. It runs one short command on the tab's connection every 15 seconds, only for the tab in front while Consolu is the active window; a server set to close idle connections counts that as activity, so the tab may not look idle to it.
+- **Tell me when text shows** watches one tab's own output for one piece of text and tells you once, then stops. It matches within a line (text split over two lines doesn't count), ignores case, and while the line you're typing at the prompt contains the text (from your first key until Enter and the command's first line break), a match doesn't count, so a background job printing it right then is missed. Commands sent without typing them (a snippet, Type into all tabs, ↑ history or Tab completion) aren't known as typed, so their echo can count. It isn't kept when Consolu closes, and text a full-screen program (top, vim) puts on screen piece by piece may not match.
 - Telling a command you typed from its output works best with the lines in Settings → Terminal. Without them (and on bash older than 4.4, which can't mark where output starts), output is coloured as it arrives, but a typed command line can still be coloured once it has run; text at the prompt before Enter never is.
 - A localhost address opened with Ctrl+click keeps its port forward until you stop it in Port forwards or the tab closes. A link printed while the shell was inside another ssh opens as it is, since that localhost isn't this tab's server. Only addresses printed as text are forwarded; a link whose target is hidden behind other text (OSC 8) opens as before. An address with a backslash, or with `|` or `{` in the host name, still isn't a link.
 - Only a fixed set of words is coloured (error, failed, fatal, denied, refused, warning, deprecated and a few more, plus 錯誤, 失敗 and 警告). The list can't be edited yet; the colouring can be turned off in Settings → Terminal. A word the program printed in its own colour keeps that colour.
@@ -40,36 +45,41 @@ On top of the 1.20.0 checks, each build now also goes through, in the real windo
 - Scrollbar marks, command times, Jump and Copy last output only know about commands run since the tab opened, and need the shell to mark them (see Settings → Terminal).
 - Copying a wrapped line where a wide character (Chinese, Japanese, Korean) didn't fit in the last column adds a space before it. The terminal stores that empty cell as an ordinary space, so it can't be told apart from one you typed.
 
-# Consolu for Windows 1.21.0（繁體中文）
+# Consolu for Windows 1.22.0（繁體中文）
 
-更多網址可以 Ctrl+點選開啟，伺服器狀況變成琥珀色時也會告訴你原因。
+Consolu 現在可以在分頁出現指定文字時通知你，伺服器狀況也修了一輪。
 
 ## 新功能
 
-- **更多連結可以 Ctrl+點選。** 路徑或查詢字串裡有 `[ ]`、`|`、`{ }`、`^` 或單獨的 `%` 的網址（`?filter[status]=open`、`/users/{id}`、`?q=a|b`），以前只是文字，現在會變成連結；Consolu 會把這些字元以百分比編碼送出（`[` 變成 `%5B`，其他依此類推），讓 Windows 能開啟網址，伺服器讀起來是一樣的。localhost 的網址一樣會透過連接埠轉送到伺服器開啟。
+- **出現指定文字時通知我。** 在分頁上按右鍵，選 **出現指定文字時通知我…**，輸入像 `Server started`、`BUILD SUCCESSFUL` 或 `Connection refused` 這樣的文字。它第一次出現在那個分頁的輸出時，Consolu 會通知你：在視窗裡顯示通知；你在用別的程式時，改用 Windows 通知並讓工作列按鈕閃爍。在背景的分頁會加上圓點。顏色和其他格式都會忽略，所以有顏色的輸出一樣算，也不分大小寫。你自己輸入的內容（shell 回顯的 `grep started`）不算。等待時終端機上方會有 **等待中：…** 標籤，按 × 停止；分頁選單的 **停止等待這段文字** 也可以。它只通知一次就停止。你在設定裡關掉響鈴通知時也一樣會通知，因為這是你要求的。
 
 ## 改進
 
-- **伺服器狀況會說明為什麼是琥珀色：** 提示一開頭會寫「磁碟快滿了」、「記憶體快用完了」或「負載超過核心數」。
-- 在分頁裡再 `ssh` 到別台時，伺服器狀況會標出分頁本身的伺服器（`web1：負載 …`），並維持淡色，不會被當成另一台的數字；提示也會說明是哪一台的數字。
-- 較舊的 Linux 伺服器也看得到核心數和記憶體：沒有 `nproc` 時從 /proc/cpuinfo 讀核心數，3.14 以前的 Linux 核心（kernel）沒有 MemAvailable，改用 free + buffers + cache 計算。
-- 連續三次回應裡沒有 /proc 的伺服器，之後每 5 分鐘會再問一次，不再要等重新連線；重新連線後重新計算。
-- 磁碟數字改從 `df` 那一行的最右邊往回讀，裝置名稱裡有空格時也不會看不到。
-- `http://localhost:0/` 不再被當成 80 連接埠來轉送。
+- **「複製連結」會複製畫面上顯示的網址。** 1.21 複製的是百分比編碼後的樣子（`[` 變成 `%5B`）；開啟連結時仍然送出編碼後的網址。
+- 在分頁裡再 `ssh` 到別台時，分頁本身的伺服器磁碟快滿了，伺服器狀況會再變成琥珀色（仍然標出名稱，知道是哪一台的磁碟）；負載和記憶體在那裡維持淡色。
+- 用儲存的名稱或位址 `ssh` 回分頁本身的伺服器時，不會再顯示「這是 web1 的數字，不是 web1」，伺服器狀況照常顯示。
+- 在另一個 `ssh` 裡時，很長的伺服器名稱會截短（`Production API…：負載 …`），數字不會被擠掉；提示裡有完整名稱。
+- `df` 沒有 `/` 那一行的 chroot 或 OpenVZ 容器，現在也看得到磁碟（`df` 列出的最後一個）。
+- 在沒有 MemAvailable 的核心上，tmpfs（共享記憶體）不再被算成可用記憶體。
+- 重新連線之前的回應，不再被算成新連線的一次失敗。
 
 ## 每個版本都會測試
 
-除了 1.20.0 的檢查，每個版本現在還會在真實視窗裡（英文和繁體中文）測試：
+除了 1.21.0 的檢查，每個版本現在還會在真實視窗裡（英文和繁體中文）測試：
 
-- 沒有 `nproc` 和 MemAvailable 的舊伺服器：仍然顯示記憶體和核心數
-- 磁碟用到 96%：提示一開頭就說明為什麼是琥珀色
-- 在分頁裡 `ssh` 到另一台：伺服器狀況標出分頁的伺服器、維持淡色，提示說明是哪一台的數字；`exit` 之後恢復原狀
-- 連續拒絕三次、之後又回應的伺服器：不用重新連線，伺服器狀況就會再出現
-- Ctrl+點選含有 `[ ]` 和 `|` 的 localhost 網址：編碼後透過連接埠轉送開啟；其他網站含有 `[ ]` 和 `{ }` 的網址編碼後直接開啟、不開轉送；主機名稱裡有 `|` 的仍然不是連結；`curl …/x|jq` 的連結在 `|` 之前結束
+- 分頁選單 → 出現指定文字時通知我 → 輸入文字 → Enter：出現標籤；在提示字元輸入那段文字不算；輸出出現時通知一次；標籤消失；同樣的文字再出現不會再通知
+- 標籤的 ×：停止等待，文字再出現也不通知
+- 在背景的分頁：一樣會通知，分頁加上圓點
+- chroot 形式的 `df` 和 tmpfs 記憶體：磁碟會顯示、記憶體讀得正確
+- 用名稱和位址 `ssh` 回分頁本身的伺服器：不標名稱；到磁碟快滿的另一台：標出名稱並變成琥珀色；磁碟還有空間：維持淡色
+- 在另一個 `ssh` 裡的長伺服器名稱：截短，仍在視窗內
+- 關閉分頁：它的伺服器狀況會被清掉
+- 在含有 `[ ]` 和 `{ }` 的連結上按右鍵 → 複製連結：複製畫面上顯示的網址
 
 ## 已知問題
 
-- 伺服器狀況是讀取 Linux 的 /proc 和 `df`，所以只在 Linux 伺服器（和 WSL）上顯示，Windows、macOS、BSD 伺服器不會。連續三次回應裡沒有 /proc 就暫停那個分頁，之後每 5 分鐘再試一次（回應太慢不算）。磁碟只顯示根目錄（`/`），負載是 1 分鐘平均值。在容器裡，負載和記憶體通常是主機的，不是容器本身的。在分頁裡再 `ssh` 到別台時，顯示的仍是分頁本身的伺服器，現在文字會標出它的名稱，而且不會變成琥珀色。它每 15 秒在分頁的連線上執行一個簡短指令，只針對目前顯示的分頁，而且只在 Consolu 是目前使用中的視窗時；設定成關閉閒置連線的伺服器會把它算成有活動，所以這個分頁可能不會被當成閒置。
+- 伺服器狀況是讀取 Linux 的 /proc 和 `df`，所以只在 Linux 伺服器（和 WSL）上顯示，Windows、macOS、BSD 伺服器不會。連續三次回應裡沒有 /proc 就暫停那個分頁，之後每 5 分鐘再試一次（回應太慢不算）。磁碟只顯示根目錄（`/`；在沒有 `/` 那一行的 chroot 或 OpenVZ 容器裡，顯示 `df` 列出的最後一個磁碟），負載是 1 分鐘平均值。在容器裡，負載和記憶體通常是主機的，不是容器本身的。在分頁裡再 `ssh` 到別台時，顯示的仍是分頁本身的伺服器，文字會標出它的名稱（名稱太長會截短，提示裡有完整名稱），只有磁碟快滿時才會變成琥珀色。用儲存的名稱或位址 `ssh` 回分頁本身的伺服器，算是同一台。它每 15 秒在分頁的連線上執行一個簡短指令，只針對目前顯示的分頁，而且只在 Consolu 是目前使用中的視窗時；設定成關閉閒置連線的伺服器會把它算成有活動，所以這個分頁可能不會被當成閒置。
+- **出現指定文字時通知我** 只看一個分頁自己的輸出、只等一段文字，通知一次後就停止。文字要在同一行裡（分在兩行不算），不分大小寫；你在提示字元輸入的那一行含有這段文字時（從第一個按鍵到按下 Enter、指令印出第一個換行為止），比對到的不算，所以背景工作剛好在這時印出它會被漏掉。不是打字送出的指令（程式碼片段、輸入到所有分頁、↑ 歷史紀錄或 Tab 補全）不會被當成你輸入的，它們的回顯可能會算。關閉 Consolu 後不會保留，全螢幕程式（top、vim）一段一段畫在畫面上的文字也可能比對不到。
 - 要分辨你輸入的指令和它的輸出，最好加上「設定 → 終端機」裡的那幾行。沒有這幾行時（以及 4.4 以前的 bash，它無法標出輸出從哪裡開始），輸出一印出就會上色，但指令執行後那一行仍可能上色；按 Enter 之前在提示字元輸入的文字則一律不會上色。
 - 用 Ctrl+點選開啟的 localhost 網址，它的連接埠轉送會一直開著，直到你在「連接埠轉送」停止它或關閉分頁。shell 在另一個 ssh 裡時印出的網址會照原樣開啟，因為那裡的 localhost 不是這個分頁的伺服器。只有以文字印出的網址會轉送；目標藏在其他文字後面的連結（OSC 8）照舊開啟。含有反斜線，或主機名稱裡有 `|`、`{` 的網址仍然不是連結。
 - 只有固定的一組字會上色（error、failed、fatal、denied、refused、warning、deprecated 等，以及錯誤、失敗、警告），目前還不能自訂；可以在「設定 → 終端機」關閉。程式自己上色的字維持原本的顏色。
