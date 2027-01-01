@@ -39,6 +39,14 @@ class FilesPrefs internal constructor(internal val file: File?) {
         return FolderPins.dropped(before, next)
     }
 
+    /** 1.17.0: a deleted host's pins go with it. True when it had some. */
+    fun forgetHost(host: String): Boolean {
+        if (host !in pins) return false
+        pins = pins - host
+        save()
+        return true
+    }
+
     private fun loadPins(): Map<String, List<String>> {
         val p = props() ?: return emptyMap()
         return p.stringPropertyNames().filter { it.startsWith(PIN_KEY) }

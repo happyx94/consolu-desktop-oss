@@ -23,9 +23,11 @@ class WhatsNewTest {
         assertEquals(Decision.SHOW, WhatsNew.decide("0.1.20", "0.1.21", hadData = true, card = "1.0.0"))       // testers on this build
         assertEquals(Decision.SHOW, WhatsNew.decide("1.0.0", "1.1.0", hadData = true, card = "1.1.0")) // a new card
         assertEquals(Decision.SHOW, WhatsNew.decide("1.8.0", "1.9.0", hadData = true, card = "1.9.0"))
-        assertEquals("1.16.0", WhatsNew.WHATS_NEW_VERSION)
-        assertEquals(Decision.SHOW, WhatsNew.decide("1.15.0", "1.16.0", hadData = true))       // 1.15.0 → 1.16.0: the new card, once
-        assertEquals(Decision.RECORD_ONLY, WhatsNew.decide("1.16.0", "1.16.1", hadData = true))
+        assertEquals("1.17.0", WhatsNew.WHATS_NEW_VERSION)
+        assertEquals(Decision.SHOW, WhatsNew.decide("1.16.0", "1.17.0", hadData = true))       // 1.16.0 → 1.17.0: the new card, once
+        assertEquals(Decision.RECORD_ONLY, WhatsNew.decide("1.17.0", "1.17.1", hadData = true))
+        assertEquals(Decision.SHOW, WhatsNew.decide("1.15.0", "1.16.0", hadData = true, card = "1.16.0"))       // 1.15.0 → 1.16.0: the new card, once
+        assertEquals(Decision.RECORD_ONLY, WhatsNew.decide("1.16.0", "1.16.1", hadData = true, card = "1.16.0"))
         assertEquals(Decision.SHOW, WhatsNew.decide("1.14.0", "1.15.0", hadData = true, card = "1.15.0"))       // 1.14.0 → 1.15.0: the new card, once
         assertEquals(Decision.RECORD_ONLY, WhatsNew.decide("1.15.0", "1.15.1", hadData = true, card = "1.15.0"))
         assertEquals(Decision.SHOW, WhatsNew.decide("1.13.0", "1.14.0", hadData = true, card = "1.14.0"))       // 1.13.0 → 1.14.0: the new card, once
@@ -92,8 +94,8 @@ class WhatsNewTest {
                 val keys = WhatsNew.HIGHLIGHTS.flatMap { listOf("wn.$it", "wn.$it.d") } + listOf("wn.title", "wn.sub", "wn.ok", "wn.about", "wn.about_desc", "wn.about_show")
                 assertEquals("missing in $l", emptyList<String>(), keys.filterNot { I18n.has(it, l) })
             }
-            assertEquals(2, WhatsNew.HIGHLIGHTS.size)
-            assertEquals("1.15.0", WhatsNew.SINCE)
+            assertEquals(1, WhatsNew.HIGHLIGHTS.size)
+            assertEquals("1.16.0", WhatsNew.SINCE)
             I18n.lang = I18n.Lang.ZH_TW
             assertEquals("Consolu 1.0.0 新功能", com.lulabs.consolu.desktop.i18n.tr("wn.title", "1.0.0"))
         } finally { I18n.lang = prev }

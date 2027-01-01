@@ -431,6 +431,32 @@ private fun focusedTerminal(engine: SessionEngine): Tab? {
     }
     return r
 }
+/**
+ * 1.17.0: gives [tab]'s terminal the keyboard and waits until it has it, asking again while it waits (on a busy machine a
+ * closing menu or card can hand the focus back after the first request).
+ */
+private fun focusPane(engine: SessionEngine, tab: Tab?, ms: Long = 8_000): Boolean {
+    if (tab == null) return false
+    val end = System.currentTimeMillis() + ms
+    while (System.currentTimeMillis() < end) {
+        sw { tab.terminal?.focus() }
+        if (waitUntil(800) { focusedTerminal(engine) === tab }) return true
+    }
+    return focusedTerminal(engine) === tab
+}
+
+/** 1.17.0: probe [name]'s place once it has stayed the same for [quietMs] (at most [ms]); null when it never showed. */
+private fun steadyRect(name: String, quietMs: Long = 600, ms: Long = 8_000): Rectangle? {
+    val end = System.currentTimeMillis() + ms
+    var last = UiProbe.rects[name]; var since = System.currentTimeMillis()
+    while (System.currentTimeMillis() < end) {
+        Thread.sleep(100)
+        val now = UiProbe.rects[name]
+        if (now != last) { last = now; since = System.currentTimeMillis() } else if (now != null && System.currentTimeMillis() - since >= quietMs) return now
+    }
+    return UiProbe.rects[name]
+}
+
 /** Wheel-scrolls under the mouse at [anchor] until [name] is fully inside the window. */
 private fun reveal(w: java.awt.Window, name: String, anchor: java.awt.Point) {
     for (i in 0 until 20) {
@@ -955,17 +981,22 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     Thread.sleep(300)
     sw { oc!!.terminal!!.focus() }; Thread.sleep(300)
     val barsBefore = com.lulabs.consolu.desktop.platform.TaskbarProgress.barsShown
+    val drawnBefore = com.lulabs.consolu.desktop.platform.TaskbarProgress.barsDrawn
     val holdsBefore = com.lulabs.consolu.desktop.platform.KeepAwake.holds
     chord(KeyEvent.VK_CONTROL, KeyEvent.VK_V)
     ck("paste files: the Files panel opens for the upload", waitUntil(5_000) { oc?.panel?.name == "FILES" })
     val landed = File(File(dir, "sftp-root"), "paste-up.txt")
     ck("paste files: the file is uploaded", waitUntil(20_000) { landed.isFile && landed.readText() == "pasted upload\n" })
     // 1.5.0: the transfer showed on the taskbar button, and the bar went away once it was done
-    ck("taskbar: the upload put a progress bar up (${com.lulabs.consolu.desktop.platform.TaskbarProgress.barsShown} vs $barsBefore)",
-        com.lulabs.consolu.desktop.platform.TaskbarProgress.barsShown > barsBefore)
-    if (System.getProperty("os.name").lowercase().contains("win"))
-        ck("taskbar: … and Windows was asked to draw it (${com.lulabs.consolu.desktop.platform.TaskbarProgress.barsDrawn})",
-            com.lulabs.consolu.desktop.platform.TaskbarProgress.barsDrawn > 0)
+    // (the bar is counted on the UI thread just before Windows is asked to draw it, and a busy runner can run that a
+    // moment after the small file has landed: wait for each count rather than reading it once)
+    val tbp = com.lulabs.consolu.desktop.platform.TaskbarProgress
+    val barUp = waitUntil(5_000) { tbp.barsShown > barsBefore }
+    ck("taskbar: the upload put a progress bar up (${tbp.barsShown} vs $barsBefore)", barUp)
+    if (System.getProperty("os.name").lowercase().contains("win")) {
+        val drawn = waitUntil(5_000) { tbp.barsDrawn > drawnBefore }
+        ck("taskbar: … and Windows was asked to draw it (${tbp.barsDrawn} vs $drawnBefore)", drawn)
+    }
     ck("taskbar: … and took it down when done (${com.lulabs.consolu.desktop.platform.TaskbarProgress.last})",
         waitUntil(4_000) { com.lulabs.consolu.desktop.platform.TaskbarProgress.last.mode == com.lulabs.consolu.desktop.platform.TaskbarProgress.Mode.OFF })
     // 1.10.0: while it moved the PC was kept awake, and let go after
@@ -1035,12 +1066,15 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
         val gk = com.lulabs.consolu.desktop.platform.GlobalHotkey
         sw { app.nav = Nav.SETTINGS; app.settingsJump = SettingsSection.KEYBOARD }
         ck("settings: the show/hide choices show", waitUntil(5_000) { UiProbe.rects["keys-summon"] != null })
-        Thread.sleep(600)
-        val r0 = UiProbe.rects["keys-summon"]
-        sw { app.updatePrefs { it.copy(summonKey = gk.CTRL_ALT) } }; Thread.sleep(900)
-        val r1 = UiProbe.rects["keys-summon"]
-        sw { app.updatePrefs { it.copy(summonKey = gk.OFF) } }; Thread.sleep(900)
-        val r2 = UiProbe.rects["keys-summon"]
+        // 1.17.0: each position is read once the row shows that choice and has stopped moving (the jump to Keyboard
+        // scrolls, and a busy machine draws the new choice late); fixed pauses read it mid-way now and then
+        val r0 = steadyRect("keys-summon")
+        sw { app.updatePrefs { it.copy(summonKey = gk.CTRL_ALT) } }
+        waitUntil(5_000) { UiProbe.texts["keys-summon-sel"] == gk.CTRL_ALT }
+        val r1 = steadyRect("keys-summon")
+        sw { app.updatePrefs { it.copy(summonKey = gk.OFF) } }
+        waitUntil(5_000) { UiProbe.texts["keys-summon-sel"] == gk.OFF }
+        val r2 = steadyRect("keys-summon")
         ck("settings: picking Ctrl+Alt keeps the choices in place ($r0 / $r1 / $r2)", r0 != null && r0 == r1 && r1 == r2)
     }
 
@@ -1078,16 +1112,18 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     ck("run on connect: the line ran in the new shell", waitUntil(10_000) { lines(b1, "started-by-host") == 1 })
     content(w).let { c -> move(java.awt.Point(c.x + c.width * 2 / 3, c.y + c.height / 2)) }
     press(InputEvent.BUTTON1_DOWN_MASK)
-    sw { b1!!.terminal!!.focus() }; Thread.sleep(400)
+    // 1.17.0: type only once the pane really has the keyboard (under load the click's focus could land after the keys)
+    ck("same folder: the pane has the keyboard", focusPane(engine, b1))
     typeKeys("cd /srv/app-1\n")
-    ck("same folder: the shell's folder is known (${b1?.shellCwd})", waitUntil(4_000) { b1?.shellCwd == "/srv/app-1" })
+    val cwdKnown = waitUntil(10_000) { b1?.shellCwd == "/srv/app-1" }
+    ck("same folder: the shell's folder is known (${b1?.shellCwd})", cwdKnown)
     // 1.5.0: the tab menu copies that folder
     setClip("")
     val dirItem = tabMenuItem(w, b1!!, com.lulabs.consolu.desktop.i18n.tr("dir.copy"))
     ck("copy folder path: the tab menu offers it", dirItem != null)
     if (dirItem != null) { move(dirItem); press(InputEvent.BUTTON1_DOWN_MASK) }
     ck("copy folder path: the folder is on the clipboard (${clip()})", waitUntil(3_000) { clip() == "/srv/app-1" })
-    sw { b1!!.terminal!!.focus() }; Thread.sleep(300)
+    focusPane(engine, b1)
     // 1.6.0: the cd is silent (as in a real shell) and the new pane shows one clean prompt: the shell's own lines, then
     // straight away the prompt that ran the host's line, in /srv/app-1
     fun cwdThenStart(t: Tab?): Boolean {
@@ -1098,15 +1134,18 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     var dup: Tab? = null
     sw { dup = engine.duplicate(b1!!.id) }
     ck("same folder: the duplicate connects", waitUntil(40_000) { live(dup) })
-    ck("same folder: the duplicate went to /srv/app-1, then ran the host's line", waitUntil(10_000) { cwdThenStart(dup) })
-    ck("same folder: one clean prompt, no empty one left from before the cd", screenOf(dup).lines().count { it.trimEnd().startsWith("$") } == 2)
+    ck("same folder: the duplicate went to /srv/app-1, then ran the host's line", waitUntil(20_000) { cwdThenStart(dup) })
+    // 1.17.0: count once the pane has stopped drawing (the prompt after the host's line can still be on its way)
+    settled(dup, 600, 10_000)
+    val prompts = screenOf(dup).lines().count { it.trimEnd().startsWith("$") }
+    ck("same folder: one clean prompt, no empty one left from before the cd ($prompts)", prompts == 2)
     ck("same folder: the typed cd line was taken off the screen again", !screenOf(dup).contains("cd '/srv/app-1'"))
     ck("negative control: … and the shell's own lines above it are still there", screenOf(dup).contains("ready"))
     shot(w, File(out, "20-same-folder-duplicate.png"), 300)
     var sp: Tab? = null
     sw { sp = engine.split(b1!!.id, com.lulabs.consolu.desktop.session.SplitDir.RIGHT) }
     ck("same folder: the split pane connects", waitUntil(40_000) { live(sp) })
-    ck("same folder: the split pane went to /srv/app-1 too", waitUntil(10_000) { cwdThenStart(sp) })
+    ck("same folder: the split pane went to /srv/app-1 too", waitUntil(20_000) { cwdThenStart(sp) })
     ck("same folder: … with no cd line left in the narrower pane", !screenOf(sp).contains("cd '/srv/app-1'"))
     ck("negative control: … and the split pane's lines above it are still there", screenOf(sp).contains("ready"))
     // a reopened tab: what Reopen tabs on start saves carries the folder
@@ -1120,7 +1159,7 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     ck("same folder: a reopened tab not connected yet still remembers its folder", st2?.tabs?.firstOrNull()?.dir == "/srv/app-1")
     val rt = engine.tabObjects.firstOrNull()
     ck("same folder: the reopened tab connects", reopened == 1 && waitUntil(40_000) { live(rt) })
-    ck("same folder: the reopened tab went back to /srv/app-1", waitUntil(10_000) { cwdThenStart(rt) })
+    ck("same folder: the reopened tab went back to /srv/app-1", waitUntil(20_000) { cwdThenStart(rt) })
     ck("same folder: … and no cd line shows there either", !screenOf(rt).contains("cd '/srv/app-1'"))
     ck("negative control: … with the reopened tab's lines above it kept", screenOf(rt).contains("ready"))
     // Settings off: Duplicate opens in the home folder (negative control); Run on connect still runs
@@ -1373,6 +1412,7 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     batch113Check(app, engine, lab, w, out, echoPort)
     batch114Check(app, engine, lab, w, out, echoPort, dir)
     batch116Check(app, engine, lab, w, out, dir)
+    batch117Check(app, engine, lab, w, out)
     setClip("")
 }
 
@@ -1833,7 +1873,7 @@ private fun enterReconnectCheck(app: AppState, engine: SessionEngine, lab: Host,
     sw { app.connect(lab); app.nav = Nav.SESSIONS }
     val e1 = engine.tabObjects.firstOrNull { it.host.id == lab.id }
     ck("enter reconnect: tab connects", waitUntil(40_000) { live(e1) })
-    sw { e1!!.terminal!!.focus() }; waitUntil(4_000) { focusedTerminal(engine) === e1 }
+    focusPane(engine, e1)
     Thread.sleep(1_200)
     var shells = shellsStarted.get()
     sw { engine.disconnect(e1!!.id) }
@@ -1853,12 +1893,12 @@ private fun enterReconnectCheck(app: AppState, engine: SessionEngine, lab: Host,
     val ended = e1!!.info
     sw { e1.info = ended?.copy(state = com.lulabs.consolu.service.SessionState.RECONNECTING, attempt = 2, nextRetryAtMs = System.currentTimeMillis() + 60_000) }
     ck("enter reconnect: a pane waiting to reconnect shows Reconnect now", waitUntil(3_000) { UiProbe.rects["reconnect-now:" + e1.id] != null })
-    sw { e1.terminal!!.focus() }; waitUntil(4_000) { focusedTerminal(engine) === e1 }
+    focusPane(engine, e1)
     chord(KeyEvent.VK_ENTER)
     ck("enter reconnect: Enter there reconnects right away", waitUntil(40_000) { live(e1) && shellsStarted.get() > shells })
     // `exit` in Chinese: the Enter that ran it and a quick second tap don't dial back; a later Enter does
     sw { app.setLanguage("zh_TW") }; Thread.sleep(600)
-    sw { e1!!.terminal!!.focus() }; waitUntil(4_000) { focusedTerminal(engine) === e1 }
+    focusPane(engine, e1)
     Thread.sleep(1_200)
     shells = shellsStarted.get()
     typeKeys("exit\n")
@@ -1867,7 +1907,7 @@ private fun enterReconnectCheck(app: AppState, engine: SessionEngine, lab: Host,
     Thread.sleep(1_500)
     ck("negative control: the Enter right after exit didn't reconnect", e1!!.state == TabState.DISCONNECTED && shellsStarted.get() == shells)
     // the grace itself, on the ended pane: an Enter within a second of one the shell got is dropped
-    sw { e1.terminal!!.focus() }; waitUntil(4_000) { focusedTerminal(engine) === e1 }
+    focusPane(engine, e1)
     sw { e1.lastEnterAt = System.nanoTime() / 1_000_000 }
     chord(KeyEvent.VK_ENTER)
     Thread.sleep(1_200)
@@ -1875,30 +1915,49 @@ private fun enterReconnectCheck(app: AppState, engine: SessionEngine, lab: Host,
     val title = sw2 { com.lulabs.consolu.desktop.session.cardFor(engine, e1)?.title.orEmpty() }
     ck("[zh_TW] enter reconnect: the strip says the shell ended, in Chinese ($title)", title.any { it.code > 0x2E80 })
     shot(w, File(out, "41-enter-reconnect-zh.png"), 300)
-    sw { e1.terminal!!.focus() }; waitUntil(4_000) { focusedTerminal(engine) === e1 }
+    focusPane(engine, e1)
     chord(KeyEvent.VK_ENTER)
     ck("[zh_TW] enter reconnect: a later Enter connects it again", waitUntil(40_000) { live(e1) && shellsStarted.get() > shells })
     sw { app.setLanguage("en") }
-    // 1.10.0: the grace also follows an exit sent without the plain Enter key: Shift+Enter, and a pasted line that runs
+    // 1.10.0: the grace also follows an exit sent without the plain Enter key: Shift+Enter, and a pasted line that runs.
+    // 1.17.0: the app measures the grace from the line end it wrote to the moment the next Enter reaches the pane. On a
+    // busy machine a Robot key can get there more than a second late, and then a redial is the right answer: that try is
+    // noted and made again (3 tries at most). An Enter that got there inside the grace and still redialed fails at once.
     fun endedWithoutRedial(label: String, prep: () -> Unit, send: () -> Unit) {
-        sw { e1.terminal!!.focus() }; waitUntil(4_000) { focusedTerminal(engine) === e1 }
-        Thread.sleep(1_200)
-        prep(); Thread.sleep(300)
-        val before = shellsStarted.get()
-        val t0 = System.nanoTime()
-        send()
-        val ended = waitUntil(5_000) { e1.state == TabState.DISCONNECTED }
-        val ms = (System.nanoTime() - t0) / 1_000_000
-        ck("enter reconnect: exit by $label ends the shell", ended)
-        if (ms < 850) {
-            chord(KeyEvent.VK_ENTER)   // a nervous Enter inside the second
-            Thread.sleep(1_500)
-            ck("negative control: the Enter right after exit by $label didn't reconnect (${ms} ms)", e1.state == TabState.DISCONNECTED && shellsStarted.get() == before)
-        } else note("enter reconnect: exit by $label took ${ms} ms to end, too slow to test the grace", false)
-        Thread.sleep(1_100)
-        sw { e1.terminal!!.focus() }; waitUntil(4_000) { focusedTerminal(engine) === e1 }
-        chord(KeyEvent.VK_ENTER)
-        ck("enter reconnect: after $label a later Enter connects it again", waitUntil(40_000) { live(e1) && shellsStarted.get() > before })
+        for (attempt in 1..3) {
+            ck("enter reconnect: the pane has the keyboard before exit by $label", focusPane(engine, e1))
+            Thread.sleep(1_200)
+            prep(); Thread.sleep(300)
+            val before = shellsStarted.get()
+            val conn0 = e1.connector
+            val t0 = System.nanoTime()
+            send()
+            val ended = waitUntil(10_000) { e1.state == TabState.DISCONNECTED }
+            val ms = (System.nanoTime() - t0) / 1_000_000
+            ck("enter reconnect: exit by $label ends the shell", ended)
+            if (!ended) return
+            var tested = false
+            if (ms < 850) {
+                chord(KeyEvent.VK_ENTER)   // a nervous Enter inside the second
+                waitUntil(1_500) { e1.state != TabState.DISCONNECTED || shellsStarted.get() != before }
+                val redialed = e1.state != TabState.DISCONNECTED || shellsStarted.get() != before
+                val late = sw2 { e1.lastEnterAt } - (conn0?.lastLineEndAt ?: (Long.MIN_VALUE / 2))
+                if (!redialed || late < com.lulabs.consolu.desktop.session.DeadEnter.GRACE_MS) {
+                    ck("negative control: the Enter right after exit by $label didn't reconnect ($ms ms" +
+                        (if (redialed) ", it reached the pane $late ms after the line end)" else ")"), !redialed)
+                    tested = true
+                } else note("enter reconnect: the Enter after exit by $label reached the pane $late ms after the line end, past the grace (try $attempt)", false)
+                if (redialed) {
+                    ck("enter reconnect: after $label the pane is back", waitUntil(40_000) { live(e1) })
+                    if (tested) return else continue
+                }
+            } else note("enter reconnect: exit by $label took $ms ms to end, too slow to test the grace (try $attempt)", false)
+            Thread.sleep(1_100)
+            focusPane(engine, e1)
+            chord(KeyEvent.VK_ENTER)
+            ck("enter reconnect: after $label a later Enter connects it again", waitUntil(40_000) { live(e1) && shellsStarted.get() > before })
+            if (tested) return
+        }
     }
     endedWithoutRedial("Shift+Enter", { typeKeys("exit") }) { chord(KeyEvent.VK_SHIFT, KeyEvent.VK_ENTER) }
     sw { com.lulabs.consolu.desktop.term.TerminalPrefs.get().update { it.copy(pasteRunsLine = true) } }
@@ -2486,4 +2545,84 @@ private fun batch116Check(app: AppState, engine: SessionEngine, lab: Host, w: ja
     sw { app.setLanguage("en"); app.toast("") }
     sw { engine.closeTabs(engine.tabObjects.map { it.id }) }
     waitUntil(5_000) { engine.tabObjects.isEmpty() }
+}
+
+/**
+ * 1.17.0: Connect all on a host group's header (one tab per host, a host with a tab keeps it, a big group asks first,
+ * Traditional Chinese), and a deleted host's pinned folders going with it.
+ */
+private fun batch117Check(app: AppState, engine: SessionEngine, lab: Host, w: java.awt.Window, out: File) {
+    val tr = { k: String -> com.lulabs.consolu.desktop.i18n.tr(k) }
+    val gc = com.lulabs.consolu.desktop.ui.hosts.GroupConnect
+    sw { engine.closeTabs(engine.tabObjects.map { it.id }) }
+    waitUntil(5_000) { engine.tabObjects.isEmpty() }
+    val ci = sw2 { app.stores.hosts.all().filter { it.group == "CI" } }
+    ck("group: the CI group has a few hosts (${ci.size})", ci.size in 2..gc.ASK_OVER)
+    // one of them open already: Connect all gives it back, it doesn't open a second tab
+    sw { app.connect(lab) }
+    val first = engine.tabObjects.firstOrNull { it.host.id == lab.id }
+    ck("group: lab connects first", waitUntil(40_000) { live(first) })
+    UiProbe.rects.remove("group-connect:CI")
+    sw { app.nav = Nav.HOSTS }
+    ck("group: the header has Connect all", waitUntil(6_000) { UiProbe.rects["group-connect:CI"] != null } && steadyRect("group-connect:CI") != null)
+    shot(w, File(out, "72-group-connect.png"), 200)
+    sw { app.toast("") }
+    ck("group: one click opens the rest", clickUntil(w, "group-connect:CI", 4_000) { engine.tabObjects.size >= ci.size })
+    val tabs = sw2 { engine.tabObjects.filter { it.originHostId == null } }
+    ck("group: one tab per host (${tabs.map { it.host.name }})", ci.all { h -> tabs.count { it.host.id == h.id } == 1 } && tabs.size == ci.size)
+    ck("group: lab kept its tab", tabs.firstOrNull { it.host.id == lab.id } === first)
+    ck("group: the window shows the sessions", sw2 { app.nav } == Nav.SESSIONS)
+    val want = gc.message("CI", ci.size, 1)
+    ck("group: the notice counts what opened ($want / ${app.snack})", waitUntil(4_000) { app.snack == want })
+    ck("group: every host connects (jump host included)", waitUntil(60_000) { engine.tabObjects.filter { it.originHostId == null }.all { live(it) } })
+    shot(w, File(out, "73-group-connected.png"), 400)
+    // again: nothing new, and it says so
+    UiProbe.rects.remove("group-connect:CI")
+    sw { app.toast(""); app.nav = Nav.HOSTS }
+    waitUntil(6_000) { UiProbe.rects["group-connect:CI"] != null }; steadyRect("group-connect:CI")
+    val all = gc.message("CI", ci.size, ci.size)
+    ck("group: a second click says they're all open ($all)", clickUntil(w, "group-connect:CI", 4_000) { app.snack == all })
+    ck("group: … and opens nothing new", sw2 { engine.tabObjects.count { it.originHostId == null } } == ci.size)
+    sw { engine.closeTabs(engine.tabObjects.map { it.id }) }
+    waitUntil(5_000) { engine.tabObjects.isEmpty() }
+
+    // a big group asks first; Cancel opens nothing (the hosts point nowhere: nothing should dial them)
+    val now = System.currentTimeMillis()
+    val big = (1..gc.ASK_OVER + 1).map { i ->
+        app.stores.hosts.save(lab.copy(id = newId(), name = "web-$i", hostname = "192.0.2.$i", group = "Web", createdAt = now, updatedAt = now, forwards = emptyList()))
+    }
+    for (lang in listOf("en", "zh_TW")) {
+        UiProbe.rects.remove("group-connect:Web")
+        sw { app.setLanguage(lang); app.toast(""); app.nav = Nav.HOSTS }
+        UiProbe.texts.remove("group-connect-ask"); UiProbe.rects.remove("confirm-cancel")
+        val shown = waitUntil(6_000) { UiProbe.rects["group-connect:Web"] != null }
+        if (shown) { at(w, "group:CI")?.let { reveal(w, "group-connect:Web", it) }; steadyRect("group-connect:Web") }
+        ck("[$lang] group: the big group has Connect all", shown && clickUntil(w, "group-connect:Web", 4_000) { UiProbe.texts["group-connect-ask"] != null })
+        val body = UiProbe.texts["group-connect-ask"].orEmpty()
+        ck("[$lang] group: it asks first, with the count ($body)", body == com.lulabs.consolu.desktop.i18n.tr("hosts.group.ask.body", big.size, "Web") &&
+            (lang == "en" || body.any { it.code > 0x2E80 }))
+        ck("[$lang] group: nothing opens while it asks", engine.tabObjects.isEmpty() && sw2 { app.modals.size } == 1)
+        waitUntil(4_000) { UiProbe.rects["confirm-cancel"] != null }; steadyRect("confirm-cancel")
+        if (lang == "zh_TW") shot(w, File(out, "74-group-ask-zh.png"), 300)
+        ck("[$lang] group: Cancel closes the question", clickUntil(w, "confirm-cancel", 3_000) { sw2 { app.modals.isEmpty() } })
+        Thread.sleep(300)
+        ck("[$lang] group: … and opens nothing", engine.tabObjects.isEmpty())
+    }
+    ck("[zh_TW] group: Connect all is in Chinese (${tr("hosts.group.connect_all")})", com.lulabs.consolu.desktop.i18n.tr("hosts.group.connect_all", 3).any { it.code > 0x2E80 })
+    sw { app.setLanguage("en"); app.toast("") }
+
+    // leftover from 1.16: deleting a host takes its pinned folders with it
+    val pins = com.lulabs.consolu.desktop.sftp.FilesPrefs.get()
+    val gone = big.first()
+    sw { pins.togglePin(gone.id, "/var/log"); pins.togglePin(big[1].id, "/srv") }
+    ck("pins: the host has a pin", pins.pinsFor(gone.id) == listOf("/var/log"))
+    UiProbe.rects.remove("confirm-ok")
+    sw { com.lulabs.consolu.desktop.ui.hosts.deleteHost(app, app.stores.hosts.get(gone.id)!!) }
+    ck("pins: delete asks", waitUntil(4_000) { UiProbe.rects["confirm-ok"] != null } && steadyRect("confirm-ok") != null)
+    ck("pins: Delete removes the host", clickUntil(w, "confirm-ok", 3_000) { app.stores.hosts.get(gone.id) == null })
+    ck("pins: … and its pinned folders", waitUntil(3_000) { pins.pinsFor(gone.id).isEmpty() })
+    ck("pins: other hosts keep theirs", pins.pinsFor(big[1].id) == listOf("/srv"))
+    sw { pins.togglePin(big[1].id, "/srv") }
+    for (h in big.drop(1)) app.stores.hosts.remove(h.id)
+    sw { app.toast(""); app.nav = Nav.SESSIONS }
 }

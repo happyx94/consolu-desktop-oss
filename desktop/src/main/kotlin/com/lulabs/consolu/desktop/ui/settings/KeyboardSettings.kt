@@ -102,6 +102,7 @@ internal fun KeyboardSettings(app: AppState) {
     if (com.lulabs.consolu.desktop.platform.Platform.isWindows || System.getProperty("consolu.uiprobe") == "1") {
         val gk = com.lulabs.consolu.desktop.platform.GlobalHotkey
         val cur = gk.normalize(app.desktopPrefs.summonKey)
+        if (com.lulabs.consolu.desktop.ui.common.UiProbe.enabled) com.lulabs.consolu.desktop.ui.common.UiProbe.texts["keys-summon-sel"] = cur
         Spacer(Modifier.height(2.dp))
         Text(tr("kbd.summon.sec"), color = t.muted, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)
         Row(Modifier.fillMaxWidth().probe("keys-summon-row"), verticalAlignment = Alignment.CenterVertically) {

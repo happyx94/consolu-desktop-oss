@@ -283,6 +283,10 @@ class SessionLeaseTest {
     @Test
     fun aDropWhileLeasedReconnectsAndTellsTheLeaseholder() {
         val (id, c) = connected()
+        // CONNECTED is published a moment before the first connection's lease notice goes out (a lease taken while
+        // connecting hears that one too). The shell-ready callback follows that notice on the same thread, so once it
+        // came, a lease taken now hears only what happens after it.
+        waitFor("first connection's notices") { ready.any { it.first == id } }
         val lease = reg.acquireLease(id, "files")!!
         val ev = Events()
         lease.setListener(ev)
@@ -293,9 +297,7 @@ class SessionLeaseTest {
         sched.runNext()
         waitState(id, SessionState.CONNECTED)
         waitFor("reconnected event") { ev.reconnected.contains(2) }
-        // the lease can be taken between CONNECTED being published and the first connection's notice (a lease taken while
-        // connecting hears that one too), so an epoch-1 notice may arrive first under load: only the reconnect's counts here
-        assertEquals(listOf(2), ev.reconnected.filter { it >= 2 })
+        assertEquals(listOf(2), ev.reconnected.toList())
         assertEquals(2, lease.epoch)
         assertNotNull("the shell came back too", reg.transport(id))
         assertTrue(ev.ended.isEmpty())

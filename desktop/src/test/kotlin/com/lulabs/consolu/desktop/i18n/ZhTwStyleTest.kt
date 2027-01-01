@@ -66,4 +66,10 @@ class ZhTwStyleTest {
         val hits = keyPass.filter { zh[it]?.contains("密碼") == true }
         assertEquals("key passphrase strings must say 密語: $hits", emptyList<String>(), hits)
     }
+
+    /** 1.17.0: "shell" is written in lower case in Chinese text, as the release notes do (PowerShell, Shift stay). */
+    @Test fun shellIsLowerCase() {
+        val hits = zh.filter { (_, v) -> Regex("(?<![A-Za-z])Shell(?![A-Za-z])").containsMatchIn(v) }.keys.sorted()
+        assertEquals("zh-TW strings with \"Shell\" (write shell): $hits", emptyList<String>(), hits)
+    }
 }

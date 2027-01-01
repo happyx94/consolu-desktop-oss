@@ -554,7 +554,8 @@ class PromptMarksTest {
             assertTrue(t.marks.armTidy(target.path))
             f.write(" cd '${target.path}'\recho started-here\r")
             assertTrue("after cd: ${t.screen()}", waitFor(10_000) { t.screen().count { it.trimEnd() == "started-here" } == 1 && t.screen().last { it.isNotBlank() }.let { l -> !l.contains("started-here") } })
-            Thread.sleep(500)
+            // (1.17.0: the rest of that prompt drawn and quiet, instead of a fixed pause)
+            assertTrue("after cd, settles: ${t.screen()}", settled(t))
             val s = t.screen()
             assertTrue("$shell: lines above kept: $s", s.contains("keep-me"))
             assertTrue("$shell: no cd line: $s", s.none { "cd '" in it })
@@ -567,7 +568,9 @@ class PromptMarksTest {
             // the last output and the prompts, from the same real shell
             f.write("printf 'one\\ntwo\\n'\r")
             assertTrue("printf: ${t.screen()}", waitFor(10_000) { t.lastOutput() == "one\ntwo" })
-            assertTrue(t.promptRows().size >= 3)
+            // 1.17.0: the output's end mark comes just before the folder report that marks the next prompt, and the
+            // emulator thread can be a moment behind on a busy machine: wait for that prompt instead of reading at once
+            assertTrue("prompts: ${t.promptRows()} ${t.screen()}", waitFor(10_000) { t.promptRows().size >= 3 })
             f.write("exit\r")
             f.close()
         } finally { dir.deleteRecursively() }

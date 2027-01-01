@@ -530,7 +530,8 @@ class SftpClientTest {
         c.setOnClosed { got.set(it) }
         ch.proc.destroy()
         val end = System.currentTimeMillis() + 5000
-        while (c.isOpen && System.currentTimeMillis() < end) Thread.sleep(10)
+        // isOpen turns false a moment before the listener runs (see setOnClosed), so wait for both
+        while ((c.isOpen || got.get() == "unset") && System.currentTimeMillis() < end) Thread.sleep(10)
         assertFalse(c.isOpen)
         assertEquals(FsError.CONNECTION_LOST, got.get())
         expect(FsError.CONNECTION_LOST) { c.list(d) }

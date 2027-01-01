@@ -240,8 +240,10 @@ fun KeyValue(key: String, value: String, valueColor: Color? = null) {
 fun AppState.confirm(title: String, body: String, confirmLabel: String, destructive: Boolean = true, onConfirm: () -> Unit) {
     push { close ->
         DialogCard(title, width = 460.dp, buttons = {
-            QuietButton(tr("common.cancel"), color = LocalTokens.current.muted) { close() }
-            if (destructive) DangerButton(confirmLabel) { close(); onConfirm() } else PrimaryButton(confirmLabel) { close(); onConfirm() }
+            Box(Modifier.probe("confirm-cancel")) { QuietButton(tr("common.cancel"), color = LocalTokens.current.muted) { close() } }
+            Box(Modifier.probe("confirm-ok")) {
+                if (destructive) DangerButton(confirmLabel) { close(); onConfirm() } else PrimaryButton(confirmLabel) { close(); onConfirm() }
+            }
         }) { MutedText(body) }
     }
 }

@@ -82,6 +82,7 @@ import com.lulabs.consolu.core.route.RouteRules
 import com.lulabs.consolu.data.newId
 import com.lulabs.consolu.desktop.api.TabState
 import com.lulabs.consolu.desktop.app.AppState
+import com.lulabs.consolu.desktop.app.Nav
 import com.lulabs.consolu.desktop.i18n.tr
 import com.lulabs.consolu.desktop.ui.common.EmptyState
 import com.lulabs.consolu.desktop.ui.common.Pill
@@ -257,7 +258,8 @@ fun HostsScreen(app: AppState) {
                 for ((g, hs) in byGroup) {
                     val open = g !in collapsed || query.isNotBlank()
                     item(key = "g:$g") {
-                        GroupHeader(g.ifEmpty { tr("hosts.ungrouped") }, hs.size, open, enabled = query.isBlank()) {
+                        GroupHeader(g.ifEmpty { tr("hosts.ungrouped") }, hs.size, open, enabled = query.isBlank(),
+                            onConnectAll = { connectGroup(app, g.ifEmpty { tr("hosts.ungrouped") }, hs) }) {
                             app.updatePrefs { p -> p.copy(collapsedGroups = if (g in p.collapsedGroups) p.collapsedGroups - g else p.collapsedGroups + g) }
                         }
                     }
@@ -531,6 +533,7 @@ fun deleteHost(app: AppState, h: Host, after: () -> Unit = {}) {
         (h.auth as? HostAuth.Password)?.let { try { stores.vault.delete(it.secretRef) } catch (_: Exception) { } }
         try { stores.knownHosts.forgetHost(h.id) } catch (_: Exception) { }
         try { stores.snippets.dropHost(h.id) } catch (_: Exception) { }
+        try { com.lulabs.consolu.desktop.sftp.FilesPrefs.get().forgetHost(h.id) } catch (_: Exception) { }
         app.updatePrefs { it.copy(lastResults = it.lastResults - h.id) }
         app.toast(tr("hosts.deleted", h.displayName))
         after()
@@ -540,7 +543,7 @@ fun deleteHost(app: AppState, h: Host, after: () -> Unit = {}) {
 
 /** Host list order (pure; HostOrderTest). The store's order is pinned → last used → name. */
 object HostOrder {
-    fun sort(hosts: List<com.lulabs.consolu.core.model.Host>, mode: String): List<com.lulabs.consolu.core.model.Host> =
+    fun sort(hosts: List<Host>, mode: String): List<com.lulabs.consolu.core.model.Host> =
         if (mode == com.lulabs.consolu.desktop.platform.DesktopPrefs.SORT_NAME)
             hosts.sortedWith(compareByDescending<com.lulabs.consolu.core.model.Host> { it.pinned }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.displayName })
         else hosts
@@ -556,7 +559,7 @@ private fun SortToggle(app: AppState, mode: String) {
 
 /** A group's header: chevron + name + count; click (or Enter / Space) folds it. Remembered across restarts. */
 @Composable
-private fun GroupHeader(name: String, count: Int, open: Boolean, enabled: Boolean, onToggle: () -> Unit) {
+private fun GroupHeader(name: String, count: Int, open: Boolean, enabled: Boolean, onConnectAll: () -> Unit, onToggle: () -> Unit) {
     val t = LocalTokens.current
     val rot by androidx.compose.animation.core.animateFloatAsState(if (open) 90f else 0f, androidx.compose.animation.core.tween(com.lulabs.consolu.desktop.ui.common.Ui.ANIM_MS))
     val label = tr(if (open) "uic.hosts.group.collapse" else "uic.hosts.group.expand", name)
@@ -567,6 +570,51 @@ private fun GroupHeader(name: String, count: Int, open: Boolean, enabled: Boolea
         Icon(Icons.Outlined.ChevronRight, null, Modifier.size(16.dp).graphicsLayer { rotationZ = rot }, tint = t.faint)
         Spacer(Modifier.width(4.dp))
         SectionLabel(name, Modifier.weight(1f))
+        // 1.17.0: every host of the group (the ones shown, when a search narrows it) in its own tab, one click
+        if (count >= 2) {
+            IconAction(Icons.Outlined.PlayArrow, tr("hosts.group.connect_all", count), Modifier.probe("group-connect:" + name), size = 26.dp) { onConnectAll() }
+            Spacer(Modifier.width(6.dp))
+        }
         Text(count.toString(), color = t.faint, fontSize = 12.sp)
+    }
+}
+
+/**
+ * 1.17.0: Connect all: opens a tab for each host of [group] in list order (a host that already has a tab gets that tab
+ * back, reconnected when it dropped), then shows the first. More than [GroupConnect.ASK_OVER] hosts asks first.
+ */
+fun connectGroup(app: AppState, group: String, hosts: List<Host>) {
+    if (hosts.isEmpty()) return
+    val go = go@{
+        val s = app.sessions ?: run { app.toast(tr("engine.missing")); return@go }
+        val already = GroupConnect.alreadyOpen(hosts.map { it.id }, s.tabs.mapNotNull { it.hostId }.toSet())
+        for (h in hosts) s.open(h)
+        s.tabs.firstOrNull { it.hostId == hosts.first().id }?.let { s.activate(it.id) }
+        app.nav = Nav.SESSIONS
+        app.toast(GroupConnect.message(group, hosts.size, already))
+    }
+    if (hosts.size > GroupConnect.ASK_OVER) {
+        val body = tr("hosts.group.ask.body", hosts.size, group)
+        if (com.lulabs.consolu.desktop.ui.common.UiProbe.enabled) com.lulabs.consolu.desktop.ui.common.UiProbe.texts["group-connect-ask"] = body
+        app.confirm(tr("hosts.group.ask.title"), body, tr("hosts.group.ask.ok", hosts.size), destructive = false) { go() }
+    } else go()
+}
+
+/** 1.17.0: Connect all's rules (pure; GroupConnectTest). */
+object GroupConnect {
+    /** More hosts than this in one click asks first. */
+    const val ASK_OVER = 8
+
+    /** How many of [hostIds] already have a tab. */
+    fun alreadyOpen(hostIds: List<String>, tabHosts: Set<String>): Int = hostIds.count { it in tabHosts }
+
+    /** The notice after Connect all: how many tabs it opened, and how many were there already. */
+    fun message(group: String, hosts: Int, already: Int): String {
+        val opened = hosts - already
+        return when {
+            already == 0 -> trn("hosts.group.opened", opened, group)
+            opened == 0 -> tr("hosts.group.all_open", group)
+            else -> trn("hosts.group.opened_some", opened, group, already)
+        }
     }
 }

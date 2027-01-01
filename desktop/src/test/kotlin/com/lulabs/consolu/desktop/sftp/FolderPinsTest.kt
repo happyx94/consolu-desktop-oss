@@ -61,4 +61,22 @@ class FolderPinsTest {
             assertEquals(emptyList<String>(), FilesPrefs(f).pinsFor("host-2"))
         } finally { dir.deleteRecursively() }
     }
+
+    /** 1.17.0: deleting a host takes its pins with it, on disk too; other hosts keep theirs. */
+    @Test fun aDeletedHostsPinsGo() {
+        val dir = java.nio.file.Files.createTempDirectory("pins117").toFile()
+        try {
+            val f = java.io.File(dir, "files_prefs.properties")
+            val a = FilesPrefs(f)
+            a.togglePin("host-1", "/var/log")
+            a.togglePin("host-2", "/srv")
+            org.junit.Assert.assertTrue(a.forgetHost("host-1"))
+            assertEquals(emptyList<String>(), a.pinsFor("host-1"))
+            org.junit.Assert.assertFalse("nothing left to forget", a.forgetHost("host-1"))
+            val b = FilesPrefs(f)
+            assertEquals(emptyList<String>(), b.pinsFor("host-1"))
+            assertEquals(listOf("/srv"), b.pinsFor("host-2"))
+            org.junit.Assert.assertFalse(f.readText().contains("pins.host-1"))
+        } finally { dir.deleteRecursively() }
+    }
 }
