@@ -236,6 +236,8 @@ private fun server(dir: File, name: String): SshServer = SshServer.setUpDefaultS
     host = "127.0.0.1"; port = 0
     keyPairProvider = SimpleGeneratorHostKeyProvider(File(dir, "$name-hostkey").toPath())
     publickeyAuthenticator = org.apache.sshd.server.auth.pubkey.PublickeyAuthenticator { _, _, _ -> if (slowAuth) Thread.sleep(4000); true }
+    // 1.18.0: hosts that ask for a password (Connect all takes them in turns)
+    passwordAuthenticator = org.apache.sshd.server.auth.password.PasswordAuthenticator { _, pw, _ -> pw == CI_PASSWORD }
     forwardingFilter = AcceptAllForwardingFilter.INSTANCE
     shellFactory = ShellFactory { LineShell() }
     // 1.3.0: SFTP into a folder of the check's own (uploads from Ctrl+V of copied files land here)
@@ -314,6 +316,30 @@ fun main(args: Array<String>) {
             }.apply { isDaemon = true }.start()
         }
     }
+}
+
+private const val CI_PASSWORD = "ci-pass-1"
+
+/** The sign-in / host key question: a dialog window of its own, once it's on screen and has the keyboard. */
+private fun askDialog(ms: Long = 10_000): java.awt.Window? {
+    var d: java.awt.Window? = null
+    waitUntil(ms) { d = sw2 { java.awt.Window.getWindows().firstOrNull { it is java.awt.Dialog && it.isShowing && it.isActive } }; d != null }
+    return d
+}
+
+/** 1.18.0: mouse buttons released in the app's windows (the robot's clicks as the app got them, not as sent). */
+private val mouseUps = java.util.concurrent.atomic.AtomicInteger()
+@Volatile private var lastMouseUpAt = 0L
+private val mouseWatch: Unit = run {
+    java.awt.Toolkit.getDefaultToolkit().addAWTEventListener({ e ->
+        if (e.id == java.awt.event.MouseEvent.MOUSE_RELEASED) { lastMouseUpAt = System.currentTimeMillis(); mouseUps.incrementAndGet() }
+    }, java.awt.AWTEvent.MOUSE_EVENT_MASK)
+}
+
+/** Until a click now can't join the last one into a double-click (the desktop's double-click time after the last release). */
+private fun pastDoubleClick() {
+    val gap = (java.awt.Toolkit.getDefaultToolkit().getDesktopProperty("awt.multiClickInterval") as? Int ?: 500).toLong() + 150
+    waitUntil(gap + 5_000) { System.currentTimeMillis() - lastMouseUpAt > gap }
 }
 
 private fun sw(block: () -> Unit) = SwingUtilities.invokeAndWait(block)
@@ -866,7 +892,11 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     ck("reopen: both panes settled", waitUntil(15_000) { engine.tabObjects.all { it.typing == null } } && engine.tabObjects.all { settled(it, 600, 10_000) })
     sw { engine.requestCloseTab(o1!!.id) }
     // connected: the Close card asks first; click its Close tab button
-    if (waitUntil(3_000) { engine.closeAsk != null }) { Thread.sleep(600); clickUntil(w, "close-confirm", 4_000) { engine.closeAsk == null } }
+    // 1.18.0: the card can take a few seconds on a loaded machine; wait for it and for its button to stop moving
+    if (waitUntil(10_000) { engine.closeAsk != null }) {
+        waitUntil(5_000) { UiProbe.rects["close-confirm"] != null }; steadyRect("close-confirm")
+        clickUntil(w, "close-confirm", 4_000) { engine.closeAsk == null }
+    }
     ck("reopen: the tab closed", waitUntil(15_000) { engine.tabObjects.isEmpty() })
     ck("reopen: remembered (${engine.closedTabs.size})", engine.closedTabs.size == 1 && engine.closedTabs[0].tabs.size == 2)
     sw { com.lulabs.consolu.desktop.ui.openPalette(app) }
@@ -1070,10 +1100,10 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
         // scrolls, and a busy machine draws the new choice late); fixed pauses read it mid-way now and then
         val r0 = steadyRect("keys-summon")
         sw { app.updatePrefs { it.copy(summonKey = gk.CTRL_ALT) } }
-        waitUntil(5_000) { UiProbe.texts["keys-summon-sel"] == gk.CTRL_ALT }
+        ck("settings: the row shows Ctrl+Alt", waitUntil(5_000) { UiProbe.texts["keys-summon-sel"] == gk.CTRL_ALT })
         val r1 = steadyRect("keys-summon")
         sw { app.updatePrefs { it.copy(summonKey = gk.OFF) } }
-        waitUntil(5_000) { UiProbe.texts["keys-summon-sel"] == gk.OFF }
+        ck("settings: the row shows Off", waitUntil(5_000) { UiProbe.texts["keys-summon-sel"] == gk.OFF })
         val r2 = steadyRect("keys-summon")
         ck("settings: picking Ctrl+Alt keeps the choices in place ($r0 / $r1 / $r2)", r0 != null && r0 == r1 && r1 == r2)
     }
@@ -1242,6 +1272,16 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
         ck("quiet cd [$tag]: the shell's own lines above are kept", r >= 0)
         if (mode == PromptMode.TWO) {
             ck("quiet cd [two]: the first prompt follows right after, drawn once: $s", s.getOrNull(r + 1) == "" && s.getOrNull(r + 2) == "[/srv/app-1]" && s.getOrNull(r + 3) == "$ echo started-by-host" && s.count { it == "[/srv/app-1]" } == 2)
+            // 1.18.0: a width change afterwards keeps the blank line the prompt starts with (it used to drop it)
+            val cols0 = d?.terminal?.let { v -> sw2 { v.widget.terminalTextBuffer.width } } ?: 0
+            sw { w.setSize(w.width - 240, w.height) }
+            val narrowed = waitUntil(10_000) { (d?.terminal?.let { v -> sw2 { v.widget.terminalTextBuffer.width } } ?: cols0) < cols0 } && settled(d, 600, 8_000)
+            val s2 = screenOf(d).lines().map { it.trimEnd() }
+            val r2 = s2.indexOf("ready")
+            sw { w.setSize(w.width + 240, w.height) }
+            ck("quiet cd [two]: the pane got narrower ($cols0 columns before)", narrowed)
+            ck("quiet cd [two]: … and the blank line before the prompt is still there: $s2", r2 >= 0 && s2.getOrNull(r2 + 1) == "" && s2.getOrNull(r2 + 2) == "[/srv/app-1]")
+            waitUntil(10_000) { (d?.terminal?.let { v -> sw2 { v.widget.terminalTextBuffer.width } } ?: 0) >= cols0 }
         } else {
             ck("quiet cd [transient]: the prompt that ran the line is the short one, right after: $s", s.getOrNull(r + 1) == "> echo started-by-host" && s.getOrNull(r + 2) == "started-by-host")
         }
@@ -1381,20 +1421,25 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     // 1.8.0: Settings → Terminal → Run a pasted line right away brings back the old way
     sw { com.lulabs.consolu.desktop.term.TerminalPrefs.get().update { it.copy(pasteRunsLine = true) } }
     setClip("echo pasted-runs\n")
-    sw { m1!!.terminal!!.focus() }; Thread.sleep(300)
+    // 1.18.0: waits for the setting and the keyboard instead of a fixed pause (a busy machine outran the 300 ms)
+    waitUntil(5_000) { com.lulabs.consolu.desktop.term.TerminalPrefs.get().values.pasteRunsLine }
+    sw { m1!!.terminal!!.focus() }
+    ck("paste setting on: the terminal has the keyboard", waitUntil(8_000) { focusedTerminal(engine) === m1 })
     chord(KeyEvent.VK_CONTROL, KeyEvent.VK_V)
-    ck("paste setting on: the line runs at once, no Enter", waitUntil(3_000) { lines(m1, "pasted-runs") == 1 } && app.modals.isEmpty())
+    ck("paste setting on: the line runs at once, no Enter", waitUntil(10_000) { lines(m1, "pasted-runs") == 1 } && app.modals.isEmpty())
     sw { com.lulabs.consolu.desktop.term.TerminalPrefs.get().update { it.copy(pasteRunsLine = false) } }
     // Copy last output: a multi-line output, from the tab menu
-    sw { m1!!.terminal!!.focus() }; waitUntil(4_000) { focusedTerminal(engine) === m1 }; Thread.sleep(300)
+    sw { m1!!.terminal!!.focus() }
+    ck("copy last output: the terminal has the keyboard", waitUntil(8_000) { focusedTerminal(engine) === m1 })
     typeKeys("rows 3\n")
-    waitUntil(3_000) { lines(m1, "row 3") >= 1 }; Thread.sleep(500)
+    // the output is done once the next prompt is back and the screen has stopped changing
+    ck("copy last output: the command ran", waitUntil(10_000) { lines(m1, "row 3") >= 1 } && settled(m1, 600, 10_000))
     setClip(""); sw { app.toast("") }
     val cpy = tabMenuItem(w, m1!!, com.lulabs.consolu.desktop.i18n.tr("out.copy_last"))
     ck("copy last output: the tab menu offers it", cpy != null)
     if (cpy != null) { move(cpy); press(InputEvent.BUTTON1_DOWN_MASK) }
-    ck("copy last output: the output is on the clipboard (${clip()})", waitUntil(3_000) { clip() == "row 1\nrow 2\nrow 3" })
-    ck("copy last output: … and it says so (${app.snack})", waitUntil(3_000) { app.snack == com.lulabs.consolu.desktop.i18n.tr("out.copied") })
+    ck("copy last output: the output is on the clipboard (${clip()})", waitUntil(10_000) { clip() == "row 1\nrow 2\nrow 3" })
+    ck("copy last output: … and it says so (${app.snack})", waitUntil(5_000) { app.snack == com.lulabs.consolu.desktop.i18n.tr("out.copied") })
     sw { app.setLanguage("zh_TW") }; Thread.sleep(600)
     val zh = com.lulabs.consolu.desktop.i18n.tr("out.copy_last")
     ck("[zh_TW] copy last output: the tab menu item is in Chinese ($zh)", zh.any { it.code > 0x2E80 } && tabMenuItem(w, m1, zh) != null)
@@ -1413,6 +1458,7 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
     batch114Check(app, engine, lab, w, out, echoPort, dir)
     batch116Check(app, engine, lab, w, out, dir)
     batch117Check(app, engine, lab, w, out)
+    batch118Check(app, engine, lab, w, out)
     setClip("")
 }
 
@@ -1458,47 +1504,60 @@ private fun panesAndForwardsCheck(app: AppState, engine: SessionEngine, lab: Hos
     sw { engine.toggleZoom() }
     ck("zoom: restored, the tab's mark is the plain split mark again", waitUntil(3_000) { engine.zoomedPane(g) == null && UiProbe.rects["tab-unzoomed:$g"] != null })
     // a double-click on a divider evens out its split; a single click doesn't
+    // 1.18.0: every step waits for what it needs (the divider drawn where the ratio puts it, the window having received
+    // the clicks, the double-click time having passed) instead of fixed pauses, which a loaded machine outran now and then
+    fun rootRatio(): Float = sw2 { engine.layoutOf(g)?.let { com.lulabs.consolu.desktop.session.Panes.at(it, emptyList())?.ratio } ?: -1f }
     sw { engine.setPaneRatio(g, emptyList(), 0.3f) }
     val divName = "pane-div:$g:"
-    ck("divider: the root divider is on screen", waitUntil(3_000) { UiProbe.rects[divName] != null } && inside(w, divName))
-    Thread.sleep(500)
-    fun rootRatio(): Float = sw2 { engine.layoutOf(g)?.let { com.lulabs.consolu.desktop.session.Panes.at(it, emptyList())?.ratio } ?: -1f }
+    ck("divider: the split is at 0.3", waitUntil(5_000) { kotlin.math.abs(rootRatio() - 0.3f) < 0.01f })
+    ck("divider: the root divider is on screen", waitUntil(5_000) { UiProbe.rects[divName] != null } && steadyRect(divName) != null && inside(w, divName))
+    val r0 = mouseUps.get()
     val dp = at(w, divName)!!
-    move(dp); robot.mousePress(InputEvent.BUTTON1_DOWN_MASK); robot.mouseRelease(InputEvent.BUTTON1_DOWN_MASK); Thread.sleep(900)
+    move(dp); robot.mousePress(InputEvent.BUTTON1_DOWN_MASK); robot.mouseRelease(InputEvent.BUTTON1_DOWN_MASK)
+    ck("divider: the window got the click", waitUntil(5_000) { mouseUps.get() > r0 })
+    pastDoubleClick()
     ck("negative control: one click on the divider leaves the split at 0.3 (${rootRatio()})", kotlin.math.abs(rootRatio() - 0.3f) < 0.01f)
     val dp2 = at(w, divName)!!
     move(dp2)
+    val r1 = mouseUps.get()
     robot.mousePress(InputEvent.BUTTON1_DOWN_MASK); robot.mouseRelease(InputEvent.BUTTON1_DOWN_MASK); Thread.sleep(60)
     robot.mousePress(InputEvent.BUTTON1_DOWN_MASK); robot.mouseRelease(InputEvent.BUTTON1_DOWN_MASK)
-    ck("divider: a double-click evens it out (${rootRatio()})", waitUntil(2_000) { kotlin.math.abs(rootRatio() - 0.5f) < 0.01f })
-    ck("divider: … and a terminal has the keyboard again", waitUntil(3_000) { focusedTerminal(engine) != null })
+    ck("divider: a double-click evens it out (${rootRatio()})", waitUntil(6_000) { kotlin.math.abs(rootRatio() - 0.5f) < 0.01f })
+    ck("divider: … and a terminal has the keyboard again", waitUntil(6_000) { focusedTerminal(engine) != null })
     // a click, then straight away a drag (within the double-click time): the drag wins, no snap back to even
-    Thread.sleep(800)
+    waitUntil(5_000) { mouseUps.get() >= r1 + 2 }
+    pastDoubleClick()
+    ck("divider: drawn at the middle before the drag", steadyRect(divName) != null)
     val dp3 = at(w, divName)!!
+    val r2 = mouseUps.get()
     move(dp3); robot.mousePress(InputEvent.BUTTON1_DOWN_MASK); robot.mouseRelease(InputEvent.BUTTON1_DOWN_MASK); Thread.sleep(60)
     robot.mousePress(InputEvent.BUTTON1_DOWN_MASK)
     for (k in 1..12) { robot.mouseMove(dp3.x - k * 12, dp3.y); Thread.sleep(15) }
-    robot.mouseRelease(InputEvent.BUTTON1_DOWN_MASK); Thread.sleep(700)
-    ck("negative control: click-then-drag moves the divider and doesn't snap back to even (${rootRatio()})", rootRatio() < 0.47f)
+    robot.mouseRelease(InputEvent.BUTTON1_DOWN_MASK)
+    ck("divider: the window got the click and the drag", waitUntil(5_000) { mouseUps.get() >= r2 + 2 })
+    ck("negative control: click-then-drag moves the divider (${rootRatio()})", waitUntil(5_000) { rootRatio() < 0.47f })
+    pastDoubleClick()
+    ck("negative control: … and it doesn't snap back to even (${rootRatio()})", rootRatio() < 0.47f)
     // Move pane to new tab, from the tab menu: same session, its own tab right after
-    sw { engine.activate(p3!!.id) }; Thread.sleep(400)
+    sw { engine.activate(p3!!.id) }
+    ck("move pane: the lower pane is the active one", waitUntil(5_000) { engine.activeId == p3!!.id && UiProbe.rects["tab:" + p3!!.id] != null } && steadyRect("tab:" + p3!!.id) != null)
     val sid3 = p3!!.sessionId; val shells = shellsStarted.get()
     val item = tabMenuItem(w, p3!!, tr("pane.to_tab"))
     ck("move pane: the tab menu offers Move pane to new tab", item != null)
     if (item != null) { move(item); press(InputEvent.BUTTON1_DOWN_MASK) }
-    ck("move pane: the pane is a tab of its own", waitUntil(3_000) { engine.groupIds().size == 2 && p3!!.group != g })
+    ck("move pane: the pane is a tab of its own", waitUntil(8_000) { engine.groupIds().size == 2 && p3!!.group != g })
     ck("move pane: … right after the tab it came from", engine.groupIds() == listOf(g, p3!!.group))
     ck("move pane: the old tab keeps its two panes, still split", sw2 { engine.layoutOf(g)?.let { com.lulabs.consolu.desktop.session.Panes.leaves(it) } } == listOf(p1.id, p2!!.id))
     ck("move pane: same session, nothing reconnected", p3!!.sessionId == sid3 && live(p3) && shellsStarted.get() == shells)
-    ck("move pane: the moved pane is focused and has the keyboard", engine.activeId == p3!!.id && waitUntil(4_000) { focusedTerminal(engine) === p3 })
+    ck("move pane: the moved pane is focused and has the keyboard", waitUntil(5_000) { engine.activeId == p3!!.id } && waitUntil(8_000) { focusedTerminal(engine) === p3 })
     typeKeys("echo moved-ok\n")
-    ck("move pane: it still runs commands", waitUntil(4_000) { lines(p3, "moved-ok") == 1 })
+    ck("move pane: it still runs commands", waitUntil(10_000) { lines(p3, "moved-ok") == 1 })
     ck("move pane: the new tab has its own title (${p3!!.title})", p3!!.title != p1.title)
-    ck("move pane: its tab has no split mark", !sw2 { engine.isSplit(p3!!) } && waitUntil(2_000) { UiProbe.rects["tab-unzoomed:" + p3!!.group] == null && UiProbe.rects["tab-zoomed:" + p3!!.group] == null })
-    ck("negative control: … while the old tab still has its mark", UiProbe.rects["tab-unzoomed:$g"] != null)
+    ck("move pane: its tab has no split mark", !sw2 { engine.isSplit(p3!!) } && waitUntil(5_000) { UiProbe.rects["tab-unzoomed:" + p3!!.group] == null && UiProbe.rects["tab-zoomed:" + p3!!.group] == null })
+    ck("negative control: … while the old tab still has its mark", waitUntil(5_000) { UiProbe.rects["tab-unzoomed:$g"] != null })
     val st = com.lulabs.consolu.desktop.session.TabRestore.capture(engine, true)
     ck("move pane: Reopen tabs on start sees two tabs (${st.tabs.map { it.joinPrev }})", st.tabs.size == 3 && st.tabs.count { !it.joinPrev } == 2)
-    sw { engine.activate(p2!!.id) }; Thread.sleep(300)
+    sw { engine.activate(p2!!.id) }
     ck("negative control: a tab that isn't split has no Move pane entry", sw2 { com.lulabs.consolu.desktop.session.TabMenu.entries(engine, p3!!).none { it.first == "pane.to_tab" } } &&
         sw2 { com.lulabs.consolu.desktop.session.TabMenu.entries(engine, p2!!).any { it.first == "pane.to_tab" } })
     shot(w, File(out, "51-pane-moved.png"), 300)
@@ -1571,7 +1630,7 @@ private fun batch113Check(app: AppState, engine: SessionEngine, lab: Host, w: ja
         ck("fwd share: its start-on-connect forward listens", waitUntil(8_000) { engine.forwards.list(p1!!.sessionId!!).any { it.spec.id == auto.id && it.state == ForwardState.LISTENING } })
         var p2: Tab? = null
         sw { p2 = engine.split(p1!!.id, com.lulabs.consolu.desktop.session.SplitDir.RIGHT) }
-        ck("fwd share: split pane connects", waitUntil(40_000) { live(p2) })
+        ck("fwd share: split pane connects", waitUntil(60_000) { live(p2) })
         Thread.sleep(1_500) // give a wrong second bind time to fail
         val st2 = engine.forwards.list(p2!!.sessionId!!).firstOrNull { it.spec.id == auto.id }
         ck("fwd share: the split pane didn't try to bind it again (${st2?.state} ${st2?.errorCode})", st2 != null && st2.state == ForwardState.STOPPED)
@@ -1923,8 +1982,9 @@ private fun enterReconnectCheck(app: AppState, engine: SessionEngine, lab: Host,
     // 1.17.0: the app measures the grace from the line end it wrote to the moment the next Enter reaches the pane. On a
     // busy machine a Robot key can get there more than a second late, and then a redial is the right answer: that try is
     // noted and made again (3 tries at most). An Enter that got there inside the grace and still redialed fails at once.
+    // 1.18.0: up to 5 tries, and a run where no try could test the grace is a failure, not a quiet pass.
     fun endedWithoutRedial(label: String, prep: () -> Unit, send: () -> Unit) {
-        for (attempt in 1..3) {
+        for (attempt in 1..5) {
             ck("enter reconnect: the pane has the keyboard before exit by $label", focusPane(engine, e1))
             Thread.sleep(1_200)
             prep(); Thread.sleep(300)
@@ -1958,6 +2018,7 @@ private fun enterReconnectCheck(app: AppState, engine: SessionEngine, lab: Host,
             ck("enter reconnect: after $label a later Enter connects it again", waitUntil(40_000) { live(e1) && shellsStarted.get() > before })
             if (tested) return
         }
+        ck("enter reconnect: the grace after $label was tested at least once", false)
     }
     endedWithoutRedial("Shift+Enter", { typeKeys("exit") }) { chord(KeyEvent.VK_SHIFT, KeyEvent.VK_ENTER) }
     sw { com.lulabs.consolu.desktop.term.TerminalPrefs.get().update { it.copy(pasteRunsLine = true) } }
@@ -2127,13 +2188,18 @@ private fun pathLinksCheck(app: AppState, engine: SessionEngine, lab: Host, w: j
     }
     /** Closes the editor windows and gives the keyboard back to the main window's terminal (closing them leaves no window active). */
     fun closeEditors() {
-        Thread.sleep(800)
+        // 1.18.0: waits for the editors to be gone and asks for the keyboard again while the window manager is busy
+        // (a closing editor can take the activation back a moment later on a loaded machine)
         sw { engine.editors.closeAll() }
-        Thread.sleep(500)
-        sw { (w as? java.awt.Frame)?.toFront(); w.toFront(); w.requestFocus() }
-        waitUntil(5_000) { w.isActive }
-        sw { g!!.terminal!!.focus() }
-        ck("path links: the terminal has the keyboard again", waitUntil(5_000) { focusedTerminal(engine) === g })
+        waitUntil(10_000) { sw2 { engine.editors.open.isEmpty() } && java.awt.Window.getWindows().none { it !== w && it.isShowing && it is java.awt.Frame } }
+        var back = false
+        for (i in 1..3) {
+            sw { (w as? java.awt.Frame)?.toFront(); w.toFront(); w.requestFocus() }
+            waitUntil(5_000) { w.isActive }
+            sw { g!!.terminal!!.focus() }
+            if (waitUntil(5_000) { focusedTerminal(engine) === g }) { back = true; break }
+        }
+        ck("path links: the terminal has the keyboard again", back)
     }
     fun ctrlClick(p: java.awt.Point) {
         move(p); robot.keyPress(KeyEvent.VK_CONTROL); Thread.sleep(80)
@@ -2204,11 +2270,18 @@ private fun pathLinksCheck(app: AppState, engine: SessionEngine, lab: Host, w: j
 private fun closedTabsFreedCheck(app: AppState, engine: SessionEngine, lab: Host) {
     val refs = ArrayList<java.lang.ref.WeakReference<Any>>()
     // each tab lives only inside openFillClose, so no local of this frame still points at the last one
-    for (i in 0 until 8) refs += openFillClose(app, engine, lab, i == 0)
+    var filled = 0
+    val sids = ArrayList<String>()
+    val tabIds = ArrayList<String>()
+    for (i in 0 until 8) refs += openFillClose(app, engine, lab, i == 0) { ok, id, sid -> if (ok) filled++; tabIds += id; sid?.let { sids += it } }
+    ck("closed tabs: each of the 8 tabs connected and showed its 400 lines ($filled)", filled == 8)
     sw { java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().clearGlobalFocusOwner() }
-    Thread.sleep(1_500) // closing sessions and repaints settle
+    // 1.18.0: wait for the closing itself (no tabs, no sessions left, the UI thread idle) instead of a fixed pause, then
+    // give the collector longer: on a loaded machine the last sessions' threads take a while to end
+    ck("closed tabs: every tab and session is gone", waitUntil(15_000) { engine.tabObjects.none { it.id in tabIds } && engine.registry.sessions().none { it.id in sids } })
+    sw { }
     var left = refs.count { it.get() != null }
-    val freed = waitUntil(15_000) {
+    val freed = waitUntil(40_000) {
         System.gc(); Thread.sleep(300)
         left = refs.count { it.get() != null }; left == 0
     }
@@ -2218,19 +2291,22 @@ private fun closedTabsFreedCheck(app: AppState, engine: SessionEngine, lab: Host
     sw { engine.closedTabs.clear() }
 }
 
-private fun openFillClose(app: AppState, engine: SessionEngine, lab: Host, first: Boolean): List<java.lang.ref.WeakReference<Any>> {
+private fun openFillClose(app: AppState, engine: SessionEngine, lab: Host, first: Boolean, done: (filled: Boolean, tabId: String, sessionId: String?) -> Unit): List<java.lang.ref.WeakReference<Any>> {
     sw { app.connect(lab); app.nav = Nav.SESSIONS }
     val t = engine.tabObjects.lastOrNull { it.host.id == lab.id }
     val up = waitUntil(40_000) { live(t) }
     if (first) ck("closed tabs: a tab connects", up)
     if (t == null) return emptyList()
+    var filled = false
     if (up) {
-        sw { t.connector?.write("seq 1 400\r".toByteArray()) }
-        waitUntil(5_000) { screenOf(t).lines().any { it.trim() == "400" } }
+        // (the check's shell has no seq: `rows 400` prints "row 1" … "row 400"; before 1.18 this waited on nothing)
+        sw { t.connector?.write("rows 400\r".toByteArray()) }
+        filled = waitUntil(15_000) { screenOf(t).lines().any { it.trim() == "row 400" } }
     }
+    done(filled, t.id, t.sessionId)
     val out = listOfNotNull<Any>(t, t.terminal, t.connector).map { java.lang.ref.WeakReference(it) }
     sw { engine.close(t.id) }
-    waitUntil(5_000) { engine.tabObjects.none { it === t } }
+    if (!waitUntil(10_000) { engine.tabObjects.none { it === t } }) ck("closed tabs: tab closes", false)
     return out
 }
 
@@ -2463,7 +2539,9 @@ private fun batch116Check(app: AppState, engine: SessionEngine, lab: Host, w: ja
         ck("nested: … both buttons inside the window", waitUntil(3_000) { UiProbe.rects["snack-action"] != null && UiProbe.rects["snack-action2"] != null } &&
             inside(w, "snack-action") && inside(w, "snack-action2"))
         shot(w, File(out, "68b-nested-back.png"), 200)
-        click(w, "snack-action2")
+        // 1.18.0: the notice slides in; click once its button has stopped moving, again if the click landed mid-slide
+        steadyRect("snack-action2")
+        clickUntil(w, "snack-action2", 8_000) { g.terminal!!.nested.away() == null }
         ck("nested: I'm back clears it (${g.terminal!!.nested.away()})", waitUntil(4_000) { g.terminal!!.nested.away() == null })
         ck("nested: … and opens this server's file", waitUntil(10_000) { editorFor(nginxLog) })
         closeEditors()
@@ -2572,7 +2650,10 @@ private fun batch117Check(app: AppState, engine: SessionEngine, lab: Host, w: ja
     ck("group: one tab per host (${tabs.map { it.host.name }})", ci.all { h -> tabs.count { it.host.id == h.id } == 1 } && tabs.size == ci.size)
     ck("group: lab kept its tab", tabs.firstOrNull { it.host.id == lab.id } === first)
     ck("group: the window shows the sessions", sw2 { app.nav } == Nav.SESSIONS)
-    val want = gc.message("CI", ci.size, 1)
+    // 1.18.0: the first host's own tab shows, and the notice counts the tabs that really opened
+    val firstShown = UiProbe.texts["hosts-shown"].orEmpty().split('|').firstNotNullOfOrNull { n -> ci.firstOrNull { it.displayName == n } }
+    ck("group: the first host's own tab shows (${firstShown?.name})", firstShown != null && waitUntil(4_000) { sw2 { engine.activeId } == sw2 { engine.primaryTab(firstShown.id) } })
+    val want = gc.message("CI", ci.size, ci.size - 1)
     ck("group: the notice counts what opened ($want / ${app.snack})", waitUntil(4_000) { app.snack == want })
     ck("group: every host connects (jump host included)", waitUntil(60_000) { engine.tabObjects.filter { it.originHostId == null }.all { live(it) } })
     shot(w, File(out, "73-group-connected.png"), 400)
@@ -2580,7 +2661,7 @@ private fun batch117Check(app: AppState, engine: SessionEngine, lab: Host, w: ja
     UiProbe.rects.remove("group-connect:CI")
     sw { app.toast(""); app.nav = Nav.HOSTS }
     waitUntil(6_000) { UiProbe.rects["group-connect:CI"] != null }; steadyRect("group-connect:CI")
-    val all = gc.message("CI", ci.size, ci.size)
+    val all = gc.message("CI", ci.size, 0)
     ck("group: a second click says they're all open ($all)", clickUntil(w, "group-connect:CI", 4_000) { app.snack == all })
     ck("group: … and opens nothing new", sw2 { engine.tabObjects.count { it.originHostId == null } } == ci.size)
     sw { engine.closeTabs(engine.tabObjects.map { it.id }) }
@@ -2608,7 +2689,7 @@ private fun batch117Check(app: AppState, engine: SessionEngine, lab: Host, w: ja
         Thread.sleep(300)
         ck("[$lang] group: … and opens nothing", engine.tabObjects.isEmpty())
     }
-    ck("[zh_TW] group: Connect all is in Chinese (${tr("hosts.group.connect_all")})", com.lulabs.consolu.desktop.i18n.tr("hosts.group.connect_all", 3).any { it.code > 0x2E80 })
+    ck("[zh_TW] group: Connect all is in Chinese", com.lulabs.consolu.desktop.i18n.tr("hosts.group.connect_all", 3, "CI").any { it.code > 0x2E80 })
     sw { app.setLanguage("en"); app.toast("") }
 
     // leftover from 1.16: deleting a host takes its pinned folders with it
@@ -2625,4 +2706,182 @@ private fun batch117Check(app: AppState, engine: SessionEngine, lab: Host, w: ja
     sw { pins.togglePin(big[1].id, "/srv") }
     for (h in big.drop(1)) app.stores.hosts.remove(h.id)
     sw { app.toast(""); app.nav = Nav.SESSIONS }
+}
+
+/** The point at [fx] of probe [name]'s width (0.75 = the right-hand choice of a two-way switch), in screen pixels. */
+private fun atFrac(w0: java.awt.Window, name: String, fx: Double): java.awt.Point? {
+    val r = UiProbe.rects[name] ?: return null
+    val w = probeWin(w0)
+    val c = content(w); val s = scale(w)
+    return java.awt.Point(c.x + ((r.x + r.width * fx) / s).toInt(), c.y + ((r.y + r.height / 2.0) / s).toInt())
+}
+
+/**
+ * 1.18.0: Connect all on a group a search narrowed (the header counts the hosts shown, its button names the group, and
+ * it opens exactly those), hosts behind one new jump host asking for its key once, hosts that need a password taking
+ * turns, and error / warning words coloured in the output (on screen, in the scrollback, and off in Settings).
+ */
+private fun batch118Check(app: AppState, engine: SessionEngine, lab: Host, w: java.awt.Window, out: File) {
+    val trA = { k: String, a: List<Any> -> com.lulabs.consolu.desktop.i18n.tr(k, *a.toTypedArray()) }
+    val gc = com.lulabs.consolu.desktop.ui.hosts.GroupConnect
+    fun closeAll() { sw { engine.closeTabs(engine.tabObjects.map { it.id }) }; waitUntil(5_000) { engine.tabObjects.isEmpty() } }
+    closeAll()
+    val now = System.currentTimeMillis()
+    val base = app.stores.hosts.get(lab.id)!!.copy(forwards = emptyList(), startupCommand = "")
+    val made = ArrayList<Host>()
+    fun host(name: String, group: String, change: (Host) -> Host = { it }) =
+        app.stores.hosts.save(change(base.copy(id = newId(), name = name, group = group, createdAt = now, updatedAt = now))).also { made.add(it) }
+    try {
+        // ---- a search narrows a group: its header counts the hosts shown and Connect all opens just those
+        host("lab-a", "Stage"); host("lab-b", "Stage"); host("web-c", "Stage")
+        for (lang in listOf("en", "zh_TW")) {
+            closeAll()
+            UiProbe.rects.remove("hosts-search"); UiProbe.rects.remove("group-connect:Stage")
+            sw { app.setLanguage(lang); app.toast(""); app.nav = Nav.HOSTS }
+            ck("[$lang] narrowed group: the search box shows", waitUntil(5_000) { UiProbe.rects["hosts-search"] != null } && steadyRect("hosts-search") != null)
+            clickUntil(w, "hosts-search") { true }
+            chord(KeyEvent.VK_CONTROL, KeyEvent.VK_A); typeKeys("lab")
+            val shown = waitUntil(4_000) { UiProbe.texts["hosts-shown"].orEmpty().split('|').let { l -> "lab-a" in l && "lab-b" in l && "web-c" !in l } }
+            ck("[$lang] narrowed group: \"lab\" shows lab-a and lab-b, not web-c (${UiProbe.texts["hosts-shown"]})", shown)
+            ck("[$lang] narrowed group: the header counts 2 (${UiProbe.texts["group-count:Stage"]})", waitUntil(3_000) { UiProbe.texts["group-count:Stage"] == "2" })
+            val label = UiProbe.texts["group-connect:Stage".replace("connect:", "connect-label:")].orEmpty()
+            ck("[$lang] narrowed group: the button says what it opens ($label)", label == trA("hosts.group.connect_all", listOf(2, "Stage")) &&
+                label.contains("Stage") && label.contains("2") && (lang == "en" || label.any { it.code > 0x2E80 }))
+            ck("[$lang] narrowed group: Connect all shows", waitUntil(4_000) { UiProbe.rects["group-connect:Stage"] != null } && steadyRect("group-connect:Stage") != null)
+            if (lang == "zh_TW") shot(w, File(out, "75-group-narrowed-zh.png"), 200)
+            UiProbe.texts.remove("group-connect-ask")
+            ck("[$lang] narrowed group: one click opens the two", clickUntil(w, "group-connect:Stage", 4_000) { engine.tabObjects.size >= 2 })
+            waitUntil(1_000) { engine.tabObjects.size > 2 }
+            val names = sw2 { engine.tabObjects.map { it.host.name } }
+            ck("[$lang] narrowed group: exactly lab-a and lab-b ($names)", names.sorted() == listOf("lab-a", "lab-b"))
+            ck("[$lang] narrowed group: nothing asked first", UiProbe.texts["group-connect-ask"] == null && sw2 { app.modals.isEmpty() })
+            val want = gc.message("Stage", 2, 2)
+            ck("[$lang] narrowed group: the notice counts 2 ($want / ${app.snack})", waitUntil(4_000) { app.snack == want })
+            ck("[$lang] narrowed group: both connect", waitUntil(40_000) { engine.tabObjects.all { live(it) } })
+        }
+        sw { app.setLanguage("en"); app.toast("") }
+        closeAll()
+
+        // ---- two hosts behind a jump host whose key is new: one Trust answers both (in 繁體中文)
+        val gate = app.stores.hosts.all().first { it.name == "gate" && it.group == "CI" }
+        val inner = app.stores.hosts.all().first { it.name == "inner" && it.group == "CI" }
+        val gateId = com.lulabs.consolu.core.model.KnownHost.idFor(gate)
+        val autoWas = engine.prompts.auto
+        try {
+            engine.prompts.auto = null
+            ck("jump key once: gate's key is forgotten", app.stores.knownHosts.forget(gateId) || app.stores.knownHosts.all().none { it.id == gateId })
+            for (i in 1..2) host("behind-$i", "Behind") { inner.copy(id = it.id, name = it.name, group = it.group, createdAt = now, updatedAt = now, forwards = emptyList(), startupCommand = "") }
+            UiProbe.rects.remove("group-connect:Behind")
+            sw { app.setLanguage("zh_TW"); app.toast(""); app.nav = Nav.HOSTS }
+            val shown = waitUntil(6_000) { UiProbe.rects["group-connect:Behind"] != null }
+            if (shown) { at(w, "group:CI")?.let { reveal(w, "group-connect:Behind", it) }; steadyRect("group-connect:Behind") }
+            ck("[zh_TW] jump key once: Connect all opens both", shown && clickUntil(w, "group-connect:Behind", 4_000) { engine.tabObjects.size >= 2 })
+            fun keyAsks() = sw2 { engine.prompts.pending.count { it is Prompt.HostKey && !it.isDone } }
+            ck("[zh_TW] jump key once: both ask for gate's key (${keyAsks()})", waitUntil(40_000) { keyAsks() == 2 })
+            // the question is a dialog window of its own; its button's spot is reported inside that window
+            val dlg = askDialog()
+            // the button's spot is only reported when it's laid out: drop any earlier question's spot and lay this
+            // dialog out again (one pixel taller) so it reports its own
+            UiProbe.rects.remove("prompt-ok")
+            if (dlg != null) sw { dlg.setSize(dlg.width, dlg.height + 1); dlg.validate() }
+            ck("[zh_TW] jump key once: the key question shows", dlg != null && waitUntil(8_000) { UiProbe.rects["prompt-ok"] != null } && steadyRect("prompt-ok") != null)
+            shot(w, File(out, "76-jump-key-once-zh.png"), 200)
+            val trusted = dlg != null && clickUntil(dlg, "prompt-ok", 4_000) { keyAsks() == 0 }
+            ck("[zh_TW] jump key once: one Trust answers both (${keyAsks()} left; ${(dlg as? java.awt.Dialog)?.title}, ${UiProbe.rects["prompt-ok"]}, ${dlg?.let { at(it, "prompt-ok") }})", trusted)
+            ck("[zh_TW] jump key once: both connect", waitUntil(40_000) { engine.tabObjects.size == 2 && engine.tabObjects.all { live(it) } })
+            ck("[zh_TW] jump key once: … without asking again", sw2 { engine.prompts.pending.none { !it.isDone } })
+            ck("[zh_TW] jump key once: gate's key is saved", app.stores.knownHosts.all().any { it.id == gateId })
+        } finally { engine.prompts.auto = autoWas }
+        sw { app.setLanguage("en"); app.toast("") }
+        closeAll()
+
+        // ---- hosts that need a password take turns: the second dials once the first was answered
+        val pw1 = host("pw-1", "Pw") { it.copy(auth = HostAuth.Password("ci-none-" + newId())) }
+        val pw2 = host("pw-2", "Pw") { it.copy(auth = HostAuth.Password("ci-none-" + newId())) }
+        UiProbe.rects.remove("group-connect:Pw")
+        sw { app.toast(""); app.nav = Nav.HOSTS }
+        val shownPw = waitUntil(6_000) { UiProbe.rects["group-connect:Pw"] != null }
+        if (shownPw) { at(w, "group:CI")?.let { reveal(w, "group-connect:Pw", it) }; steadyRect("group-connect:Pw") }
+        ck("password turns: Connect all opens both tabs", shownPw && clickUntil(w, "group-connect:Pw", 4_000) { engine.tabObjects.size >= 2 })
+        val t1 = engine.tabObjects.firstOrNull { it.host.id == pw1.id }
+        val t2 = engine.tabObjects.firstOrNull { it.host.id == pw2.id }
+        fun asking(t: Tab?) = sw2 { engine.prompts.pending.any { p -> (p is Prompt.Password || p is Prompt.KeyboardInteractive) && !p.isDone && p.session.id == t?.sessionId } }
+        ck("password turns: pw-1 asks", waitUntil(40_000) { asking(t1) })
+        ck("password turns: pw-2 waits its turn, shown as connecting", t2 != null && sw2 { t2.sessionId == null && t2.pending && t2.state == TabState.CONNECTING })
+        ck("password turns: the password question shows", askDialog() != null)
+        shot(w, File(out, "77-password-turns.png"), 200)
+        typeKeys(CI_PASSWORD + "\n")
+        ck("password turns: pw-1 signs in", waitUntil(40_000) { live(t1) })
+        ck("password turns: then pw-2 dials and asks", waitUntil(10_000) { t2?.sessionId != null } && waitUntil(40_000) { asking(t2) })
+        ck("password turns: pw-2's question shows", askDialog() != null)
+        typeKeys(CI_PASSWORD + "\n")
+        ck("password turns: pw-2 signs in", waitUntil(40_000) { live(t2) })
+        ck("password turns: nothing else asks", sw2 { engine.prompts.pending.none { !it.isDone } })
+        closeAll()
+    } finally {
+        sw { app.setLanguage("en"); app.toast("") }
+        for (h in made) app.stores.hosts.remove(h.id)
+    }
+
+    // ---- error and warning words stand out in the output
+    sw { app.connect(lab); app.nav = Nav.SESSIONS }
+    val t = engine.tabObjects.firstOrNull { it.host.id == lab.id }
+    ck("highlight: tab connects", waitUntil(40_000) { live(t) })
+    val hl = t?.terminal?.highlights
+    fun marked() = hl?.marked().orEmpty()
+    fun wordsOf(line: String) = marked().filter { it.first == line }.map { it.second }
+    val bad = "build failed with 3 errors and 0 warnings"
+    val fine = "tail error.log"
+    sw { t?.terminal?.type("echo $bad\r") }
+    ck("highlight: failed is coloured, not the 0 warnings (${marked()})", waitUntil(5_000) { wordsOf(bad) == listOf(listOf("failed")) })
+    sw { t?.terminal?.type("echo $fine\r") }
+    waitUntil(5_000) { lines(t, fine) >= 1 }
+    ck("negative control: error.log is a file name, not an error", settled(t, 400, 5_000) && wordsOf(fine).all { it.isEmpty() })
+    // what is on screen, not just what was asked for: red on the output line's word, none on the error.log line
+    fun redOn(text: String): Int {
+        val at = sw2 { t?.terminal?.rowPointForTest(text) }?.first ?: return -1
+        val img = robot.createScreenCapture(Rectangle(at.x - 30, at.y - 4, (text.length * 14 * scale(w)).toInt() + 30, 8))
+        var n = 0
+        for (x in 0 until img.width) for (y in 0 until img.height) {
+            val c = java.awt.Color(img.getRGB(x, y)); if (c.red > 150 && c.green < 120 && c.blue < 120) n++
+        }
+        return n
+    }
+    var red = 0
+    ck("highlight: the word is drawn in red on screen (${red} px)", waitUntil(5_000) { red = redOn(bad); red >= 10 })
+    ck("negative control: nothing red on the error.log line (${redOn(fine)} px)", redOn(fine) == 0)
+    shot(w, File(out, "78-highlight.png"), 200)
+    // pushed into the scrollback: still coloured
+    sw { t?.terminal?.type("rows 80\r") }
+    ck("highlight: the output scrolls on", waitUntil(10_000) { lines(t, "row 80") == 1 })
+    ck("highlight: … and the line in the scrollback keeps its colour", waitUntil(5_000) { wordsOf(bad) == listOf(listOf("failed")) })
+    // the switch in Settings → Terminal, in both languages
+    val mid = content(w).let { java.awt.Point(it.x + it.width * 2 / 3, it.y + it.height / 2) }
+    for (lang in listOf("en", "zh_TW")) {
+        UiProbe.rects.remove("set-highlight-words")
+        sw { app.setLanguage(lang); app.toast(""); app.nav = Nav.SETTINGS; app.settingsJump = SettingsSection.TERMINAL }
+        ck("[$lang] highlight: the switch shows", waitUntil(5_000) { UiProbe.rects["set-highlight-words"] != null })
+        reveal(w, "set-highlight-words", mid)
+        ck("[$lang] highlight: … inside the window", steadyRect("set-highlight-words") != null && inside(w, "set-highlight-words"))
+        val label = com.lulabs.consolu.desktop.i18n.tr("set.highlight_words")
+        ck("[$lang] highlight: its label reads right ($label)", if (lang == "en") label == "Colour error and warning words in the output" else label == "為輸出中的錯誤和警告字詞上色")
+        if (lang == "zh_TW") shot(w, File(out, "79-highlight-setting-zh.png"), 200)
+        // Off (the right-hand choice)
+        var off = false
+        for (i in 1..3) {
+            atFrac(w, "set-highlight-words", 0.75)?.let { p -> move(java.awt.Point(p.x + 30, p.y + 30)); move(p); press(InputEvent.BUTTON1_DOWN_MASK) }
+            if (waitUntil(2_000) { !com.lulabs.consolu.desktop.term.TerminalPrefs.get().values.highlightWords }) { off = true; break }
+        }
+        ck("[$lang] highlight: Off turns it off", off)
+        ck("[$lang] highlight: … and the colours go", waitUntil(5_000) { marked().isEmpty() })
+        var on = false
+        for (i in 1..3) {
+            atFrac(w, "set-highlight-words", 0.25)?.let { p -> move(java.awt.Point(p.x + 30, p.y + 30)); move(p); press(InputEvent.BUTTON1_DOWN_MASK) }
+            if (waitUntil(2_000) { com.lulabs.consolu.desktop.term.TerminalPrefs.get().values.highlightWords }) { on = true; break }
+        }
+        ck("[$lang] highlight: On brings it back", on)
+        ck("[$lang] highlight: … with the line in the scrollback coloured again", waitUntil(5_000) { wordsOf(bad) == listOf(listOf("failed")) })
+    }
+    sw { app.setLanguage("en"); app.toast(""); app.nav = Nav.SESSIONS }
+    closeAll()
 }

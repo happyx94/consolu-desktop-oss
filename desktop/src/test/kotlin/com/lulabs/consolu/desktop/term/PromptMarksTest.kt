@@ -74,7 +74,7 @@ class PromptMarksTest {
         init {
             val watch = MarkWatch(src, marks, { MarkWatch.spot(buf, term.cursorX, term.cursorY) }, { r -> buf.getLine(r) },
                 atomically = { f -> buf.lock(); try { f() } finally { buf.unlock() } },
-                clearUp = { n -> term.cursorUp(n); term.carriageReturn(); term.eraseInDisplay(0) })
+                clearUp = { n -> PromptMarks.clearUp(term, buf, n) })
             val emu = JediEmulator(TtyBasedArrayDataStream(watch), term)
             Thread({ try { while (emu.hasNext()) { emu.next(); drained = System.nanoTime() } } catch (_: Throwable) { } }, "emu").apply { isDaemon = true }.start()
         }
@@ -141,6 +141,58 @@ class PromptMarksTest {
     @Test fun blankLineThenTwoLines() = scripted({ p -> "\r\n[$p] on main\r\n❯ " }, 3, transient = false)
     @Test fun transientPromptRedrawsShorter() = scripted({ p -> "\r\n[$p]\r\n❯ " }, 3, transient = true)
     @Test fun wrappedCdLineOnANarrowPane() = scripted({ p -> "[$p]\r\n\$ " }, 2, transient = false, cols = 12)
+
+    /**
+     * 1.18.0: a prompt that starts with a blank line keeps it after the quiet cd when the pane's width changes later
+     * (a new pane settling its size did this; the new prompt then sat right under the lines above).
+     */
+    @Test fun theBlankLineBeforeTheNewPromptSurvivesAWidthChange() {
+        for (w in listOf(60, 100)) {
+            val f = Feed(); val t = Term(80, 24, f)
+            fun prompt(p: String) = osc7(p) + "\r\n[$p]\r\n\$ "
+            f.q.put("ready\r\n" + prompt("/home/ci")); t.settle()
+            assertTrue(t.marks.armTidy("/srv/app-1"))
+            f.q.put(" cd '/srv/app-1'\r\n" + prompt("/srv/app-1")); t.settle()
+            assertEquals(t.screen().toString(), listOf("ready", "", "[/srv/app-1]", "\$"), t.screen().take(4))
+            t.resize(w, 24); t.settle()
+            assertEquals("width $w: ${t.screen()}", listOf("ready", "", "[/srv/app-1]", "\$"), t.screen().take(4))
+            f.close()
+        }
+    }
+
+    /** 1.18.0: error and warning words get coloured on screen and in the scrollback, through a resize, and not twice. */
+    @Test fun outputWordsAreMarkedOnAndOffScreen() {
+        val f = Feed(); val t = Term(60, 6, f)
+        var on = true
+        val hl = OutputHighlighter(t.buf, { on }, null) { }
+        f.q.put("ok line\r\nERROR disk full\r\n$esc[31mfailed$esc[0m by the program\r\nsee error.log\r\n"); t.settle()
+        hl.scan()
+        assertEquals(listOf("ERROR disk full" to listOf("ERROR")), hl.marked())
+        // scrolled into the scrollback (and lines that went by between two passes): still marked, newly there too
+        f.q.put("Warning: low memory\r\n" + (1..10).joinToString("") { "row $it\r\n" }); t.settle()
+        hl.scan()
+        assertEquals(setOf("ERROR disk full" to listOf("ERROR"), "Warning: low memory" to listOf("Warning")), hl.marked().toSet())
+        // a narrower pane rewraps every line: marked again on the new lines, each once
+        t.resize(40, 6); t.settle()
+        hl.scan()
+        assertEquals(setOf("ERROR disk full" to listOf("ERROR"), "Warning: low memory" to listOf("Warning")), hl.marked().toSet())
+        assertEquals(0, hl.scan())
+        // a burst between two passes: the word far up it, already in the scrollback, is found too
+        f.q.put("fatal: bad object\r\n" + (1..50).joinToString("") { "burst $it\r\n" }); t.settle()
+        hl.scan()
+        assertTrue(hl.marked().toString(), hl.marked().contains("fatal: bad object" to listOf("fatal")))
+        // off: nothing marked
+        // lines the terminal let go of are forgotten (a long session with many resizes doesn't pile them up)
+        repeat(8) { i -> t.resize(if (i % 2 == 0) 50 else 40, 6); t.settle(); hl.scan() }
+        f.q.put((1..300).joinToString("") { "more $it\r\n" }); t.settle(); hl.scan()
+        assertTrue("remembered ${hl.remembered()}", hl.remembered() <= 500 + 6 + 500)
+        assertEquals(setOf("ERROR disk full" to listOf("ERROR"), "Warning: low memory" to listOf("Warning"), "fatal: bad object" to listOf("fatal")), hl.marked().toSet())
+        on = false; hl.reset(); hl.scan()
+        assertEquals(emptyList<Any>(), hl.marked())
+        on = true; hl.reset(); hl.scan()
+        assertEquals(setOf("ERROR disk full" to listOf("ERROR"), "Warning: low memory" to listOf("Warning"), "fatal: bad object" to listOf("fatal")), hl.marked().toSet())
+        f.close()
+    }
 
     @Test fun aFailedCdLeavesEverything() {
         val f = Feed(); val t = Term(80, 12, f)

@@ -249,6 +249,10 @@ private fun TerminalCard(modifier: Modifier = Modifier, toast: (String) -> Unit 
             val cur = choices.indexOf(v.scrollback)
             Dropdown(if (cur >= 0) labels[cur] else tr("set.scrollback.lines", "%,d".format(v.scrollback)), labels, Modifier.width(240.dp)) { i -> tp.update { it.copy(scrollback = choices[i]) } }
         }
+        // 1.18.0
+        Line(tr("set.highlight_words")) {
+            Segmented(listOf(true to tr("common.on"), false to tr("common.off")), v.highlightWords, { on -> tp.update { it.copy(highlightWords = on) } }, Modifier.probe("set-highlight-words"))
+        }
         Line(tr("set.copy_select")) {
             Segmented(listOf(true to tr("common.on"), false to tr("common.off")), v.copyOnSelect, { on -> tp.update { it.copy(copyOnSelect = on) } })
         }

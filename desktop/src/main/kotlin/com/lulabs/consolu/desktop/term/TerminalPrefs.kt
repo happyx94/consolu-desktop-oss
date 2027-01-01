@@ -47,6 +47,8 @@ class TerminalPrefs private constructor(internal val file: File?) {
         val sameFolder: Boolean = true,
         /** 1.8.0: one pasted line with its line break runs at once, as before 1.7.0 (off = it waits for Enter). */
         val pasteRunsLine: Boolean = false,
+        /** 1.18.0: error and warning words in the output are coloured ([OutputHighlighter]). */
+        val highlightWords: Boolean = true,
     )
 
     var values by mutableStateOf(load())
@@ -94,6 +96,7 @@ class TerminalPrefs private constructor(internal val file: File?) {
                 remoteClipboard = p.getProperty("remoteClipboard")?.toBoolean() ?: d.remoteClipboard,
                 sameFolder = p.getProperty("sameFolder")?.toBoolean() ?: d.sameFolder,
                 pasteRunsLine = p.getProperty("pasteRunsLine")?.toBoolean() ?: d.pasteRunsLine,
+                highlightWords = p.getProperty("highlightWords")?.toBoolean() ?: d.highlightWords,
             )
         } catch (_: Exception) { Values() }
     }
@@ -111,6 +114,7 @@ class TerminalPrefs private constructor(internal val file: File?) {
             p["remoteClipboard"] = v.remoteClipboard.toString()
             p["sameFolder"] = v.sameFolder.toString()
             p["pasteRunsLine"] = v.pasteRunsLine.toString()
+            p["highlightWords"] = v.highlightWords.toString()
             f.parentFile?.mkdirs()
             // File.renameTo never replaces an existing file on Windows: write through AtomicFiles like the other stores
             val text = java.io.StringWriter().also { p.store(it, "Consolu terminal") }.toString()

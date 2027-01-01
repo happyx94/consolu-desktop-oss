@@ -571,8 +571,11 @@ private fun GroupHeader(name: String, count: Int, open: Boolean, enabled: Boolea
         Spacer(Modifier.width(4.dp))
         SectionLabel(name, Modifier.weight(1f))
         // 1.17.0: every host of the group (the ones shown, when a search narrows it) in its own tab, one click
+        if (com.lulabs.consolu.desktop.ui.common.UiProbe.enabled) com.lulabs.consolu.desktop.ui.common.UiProbe.texts["group-count:$name"] = count.toString()
         if (count >= 2) {
-            IconAction(Icons.Outlined.PlayArrow, tr("hosts.group.connect_all", count), Modifier.probe("group-connect:" + name), size = 26.dp) { onConnectAll() }
+            val connectLabel = tr("hosts.group.connect_all", count, name)
+            if (com.lulabs.consolu.desktop.ui.common.UiProbe.enabled) com.lulabs.consolu.desktop.ui.common.UiProbe.texts["group-connect-label:$name"] = connectLabel
+            IconAction(Icons.Outlined.PlayArrow, connectLabel, Modifier.probe("group-connect:" + name), size = 26.dp) { onConnectAll() }
             Spacer(Modifier.width(6.dp))
         }
         Text(count.toString(), color = t.faint, fontSize = 12.sp)
@@ -581,22 +584,30 @@ private fun GroupHeader(name: String, count: Int, open: Boolean, enabled: Boolea
 
 /**
  * 1.17.0: Connect all: opens a tab for each host of [group] in list order (a host that already has a tab gets that tab
- * back, reconnected when it dropped), then shows the first. More than [GroupConnect.ASK_OVER] hosts asks first.
+ * back, reconnected when it dropped), then shows the first. More than [GroupConnect.ASK_OVER] new tabs asks first.
+ * 1.18.0: counts what really opened, shows the first host's own tab, opens the hosts as saved when the question is
+ * answered, and hosts that ask for a password take turns ([SessionEngine.openAll]).
  */
 fun connectGroup(app: AppState, group: String, hosts: List<Host>) {
     if (hosts.isEmpty()) return
+    val s0 = app.sessions
+    val fresh = GroupConnect.newTabs(hosts.map { it.id }) { id -> s0?.primaryTab(id) != null }
     val go = go@{
         val s = app.sessions ?: run { app.toast(tr("engine.missing")); return@go }
-        val already = GroupConnect.alreadyOpen(hosts.map { it.id }, s.tabs.mapNotNull { it.hostId }.toSet())
-        for (h in hosts) s.open(h)
-        s.tabs.firstOrNull { it.hostId == hosts.first().id }?.let { s.activate(it.id) }
+        // a host edited or deleted while the question was open: as saved now
+        val now = hosts.mapNotNull { h -> try { app.stores.hosts.get(h.id) } catch (_: Exception) { null } }
+        if (now.isEmpty()) return@go
+        val before = s.tabs.map { it.id }.toSet()
+        (s as? com.lulabs.consolu.desktop.session.SessionEngine)?.openAll(now) ?: now.forEach { s.open(it) }
+        val opened = s.tabs.count { it.id !in before }
+        s.primaryTab(now.first().id)?.let { s.activate(it) }
         app.nav = Nav.SESSIONS
-        app.toast(GroupConnect.message(group, hosts.size, already))
+        app.toast(GroupConnect.message(group, now.size, opened))
     }
-    if (hosts.size > GroupConnect.ASK_OVER) {
-        val body = tr("hosts.group.ask.body", hosts.size, group)
+    if (fresh > GroupConnect.ASK_OVER) {
+        val body = tr("hosts.group.ask.body", fresh, group)
         if (com.lulabs.consolu.desktop.ui.common.UiProbe.enabled) com.lulabs.consolu.desktop.ui.common.UiProbe.texts["group-connect-ask"] = body
-        app.confirm(tr("hosts.group.ask.title"), body, tr("hosts.group.ask.ok", hosts.size), destructive = false) { go() }
+        app.confirm(tr("hosts.group.ask.title"), body, tr("hosts.group.ask.ok", fresh), destructive = false) { go() }
     } else go()
 }
 
@@ -605,12 +616,12 @@ object GroupConnect {
     /** More hosts than this in one click asks first. */
     const val ASK_OVER = 8
 
-    /** How many of [hostIds] already have a tab. */
-    fun alreadyOpen(hostIds: List<String>, tabHosts: Set<String>): Int = hostIds.count { it in tabHosts }
+    /** 1.18.0: how many new tabs Connect all opens: the hosts in [hostIds] without a tab of their own ([hasTab]). */
+    fun newTabs(hostIds: List<String>, hasTab: (String) -> Boolean): Int = hostIds.distinct().count { !hasTab(it) }
 
-    /** The notice after Connect all: how many tabs it opened, and how many were there already. */
-    fun message(group: String, hosts: Int, already: Int): String {
-        val opened = hosts - already
+    /** The notice after Connect all of [hosts] hosts: [opened] = the tabs that really opened, the rest had one already. */
+    fun message(group: String, hosts: Int, opened: Int): String {
+        val already = (hosts - opened).coerceAtLeast(0)
         return when {
             already == 0 -> trn("hosts.group.opened", opened, group)
             opened == 0 -> tr("hosts.group.all_open", group)

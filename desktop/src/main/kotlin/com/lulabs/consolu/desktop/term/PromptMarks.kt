@@ -334,6 +334,23 @@ class PromptMarks {
             return sb.toString().trimEnd('\n', ' ')
         }
 
+        /**
+         * The quiet cd's clearing on the terminal itself: cursor up [n] rows, to the left edge, clear to the end of the
+         * screen. 1.18.0: JediTerm's erase turns an empty line (the blank line many prompts start with) into one holding
+         * an empty piece of text, and a width change later drops such a line, so the blank line above the new prompt
+         * vanished when the pane was resized. The cursor's line is put back to a plain blank one.
+         */
+        fun clearUp(t: com.jediterm.terminal.Terminal, b: TerminalTextBuffer, n: Int) {
+            t.cursorUp(n); t.carriageReturn(); t.eraseInDisplay(0)
+            val row = t.cursorY - 1
+            if (row in 0 until b.height) keepBlank(b.getLine(row))
+        }
+
+        /** [l] with no characters but a piece of text in it becomes a plain blank line (kept when the width changes). */
+        fun keepBlank(l: TerminalLine) {
+            if (l.length() == 0 && !l.isNul) l.clear(TerminalLine.TextEntry(com.jediterm.terminal.TextStyle.EMPTY, com.jediterm.terminal.model.CharBuffer(com.jediterm.terminal.util.CharUtils.NUL_CHAR, 1)))
+        }
+
         /** n of a [tidyText] result (ESC [ n A …), 0 for "". */
         fun rowsUp(s: String): Int = Regex("^\u001b\\[(\\d+)A").find(s)?.groupValues?.get(1)?.toIntOrNull() ?: 0
 

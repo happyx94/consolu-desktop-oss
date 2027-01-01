@@ -33,6 +33,8 @@ interface Sessions {
     /** One-click Disconnect: ends the SSH session, keeps the tab with a Reconnect button. */
     fun disconnect(id: String)
     fun reconnect(id: String)
+    /** 1.18.0: the tab [hostId] itself opened in (not a duplicate of it), null when it has none. */
+    fun primaryTab(hostId: String): String? = tabs.firstOrNull { it.hostId == hostId }?.id
     /** Close tab (disconnects first). */
     fun close(id: String)
     fun next(); fun previous()

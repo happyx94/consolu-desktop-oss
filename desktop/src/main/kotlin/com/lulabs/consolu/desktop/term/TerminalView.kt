@@ -1532,9 +1532,15 @@ class TerminalView(openUrlRaw: (String) -> Unit) {
         w.border = javax.swing.BorderFactory.createEmptyBorder(ins[1], ins[0], ins[3], right)
         w.revalidate()
     }
-    private val prefsListener: (TerminalPrefs.Values) -> Unit = { SwingUtilities.invokeLater { applyPrefs() } }
+    /** 1.18.0: error and warning words in the output stand out. */
+    val highlights = OutputHighlighter(widget.terminalTextBuffer, { prefs.values.highlightWords }, defFg) { widget.terminalPanel.repaint() }
+    private var highlightOn = prefs.values.highlightWords
+    private val prefsListener: (TerminalPrefs.Values) -> Unit = { v ->
+        SwingUtilities.invokeLater { applyPrefs(); if (v.highlightWords != highlightOn) { highlightOn = v.highlightWords; highlights.refresh() } }
+    }
     init {
         prefs.addListener(prefsListener); TerminalShortcuts.install()
+        highlights.start()
         applyCursor()
         // 0.1.19: a click / Alt+Arrow into this terminal tells the session which pane of a split tab has the keyboard
         widget.terminalPanel.addFocusListener(object : java.awt.event.FocusAdapter() {
@@ -1602,7 +1608,7 @@ class TerminalView(openUrlRaw: (String) -> Unit) {
                     where = { try { MarkWatch.spot(tb, widget.terminal.cursorX, widget.terminal.cursorY) } catch (_: Throwable) { null } },
                     line = { r -> try { tb.getLine(r) } catch (_: Throwable) { null } },
                     atomically = { f -> tb.lock(); try { f() } finally { tb.unlock() } },
-                    clearUp = { n -> widget.terminal.let { t -> t.cursorUp(n); t.carriageReturn(); t.eraseInDisplay(0) } })
+                    clearUp = { n -> PromptMarks.clearUp(widget.terminal, tb, n) })
                 widget.setTtyConnector(if (lead.isEmpty()) watched else ReconnectBreak.Prefixed(watched, lead))
                 widget.start()
                 started = true
@@ -1842,6 +1848,7 @@ class TerminalView(openUrlRaw: (String) -> Unit) {
         disposed = true
         stopLog()
         prefs.removeListener(prefsListener)
+        highlights.stop()
         try { connector?.close() } catch (_: Exception) { }
         SwingUtilities.invokeLater { try { widget.close() } catch (_: Throwable) { } }
     }

@@ -37,6 +37,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import com.lulabs.consolu.desktop.ui.common.probe
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -102,7 +103,7 @@ private fun Actions(cancelLabel: String = tr("common.cancel"), onCancel: () -> U
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
         TextButton(onClick = onCancel) { Text(cancelLabel) }
         Spacer(Modifier.width(8.dp))
-        Button(onClick = onOk, enabled = okEnabled) { Text(okLabel) }
+        Button(onClick = onOk, enabled = okEnabled, modifier = Modifier.probe("prompt-ok")) { Text(okLabel) }
     }
 }
 
@@ -115,7 +116,7 @@ private fun HostKeyBody(engine: SessionEngine, p: Prompt.HostKey) {
         Text(p.fingerprint, fontFamily = com.lulabs.consolu.desktop.ui.theme.UiFonts.mono, style = MaterialTheme.typography.bodyMedium)
     }
     Text(tr("hostkey.new.hint"), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
-    Actions(onCancel = { cancel(engine, p) }, okLabel = tr("hostkey.new.trust")) { p.accept(); engine.prompts.prune() }
+    Actions(onCancel = { cancel(engine, p) }, okLabel = tr("hostkey.new.trust")) { engine.prompts.acceptHostKey(p) }
 }
 
 @Composable

@@ -114,6 +114,8 @@ class Tab internal constructor(override val id: String, host: Host, routeId: Str
     internal var dupNo = 0
     /** Reopened at start (TabRestore) and not dialled yet: connects when the tab is first shown. */
     var pending by mutableStateOf(false); internal set
+    /** 1.18.0: opened by Connect all and waiting for the sign-in before it ([SignInQueue]); shown as connecting. */
+    internal var waitingTurn by mutableStateOf(false)
     /** A quick-connect tab's address ("user@host:port") — its strip offers "Save host" once connected. */
     var quickSpec: String? = null; internal set
     /**
@@ -133,6 +135,7 @@ class Tab internal constructor(override val id: String, host: Host, routeId: Str
     override val title: String get() = customTitle ?: if (dupNo > 0) "${host.displayName} ($dupNo)" else host.displayName
     override val hostId: String? get() = originHostId ?: host.id.takeUnless { it.startsWith(HostGoneGuard.QUICK_PREFIX) }
     override val state: TabState get() {
+        if (pending && waitingTurn) return TabState.CONNECTING
         val i = info ?: return if (sessionId == null) TabState.DISCONNECTED else TabState.CONNECTING
         return when (i.state) {
             SessionState.CONNECTING, SessionState.RECONNECTING -> TabState.CONNECTING
@@ -406,7 +409,9 @@ class SessionEngine(
             if (existing.host.hostname != host.hostname) { existing.exactCwd = false; existing.cwdHost = null }
             existing.host = host
             existing.routeId = routeId
-            if (existing.sessionId == null || existing.state == TabState.FAILED || existing.state == TabState.DISCONNECTED) reconnect(existing.id)
+            // 1.18.0: one waiting out a long pause before its next try dials now too
+            val waiting = existing.info?.let { it.state == SessionState.RECONNECTING && it.nextRetryAtMs != null } == true
+            if (existing.sessionId == null || existing.state == TabState.FAILED || existing.state == TabState.DISCONNECTED || waiting) reconnect(existing.id)
             activate(existing.id)
             return
         }
@@ -414,6 +419,50 @@ class SessionEngine(
         tabList.add(tab)
         connect(tab)
         activate(tab.id)
+    }
+
+    override fun primaryTab(hostId: String): String? = tabList.firstOrNull { it.host.id == hostId && it.originHostId == null }?.id
+
+    // ------------------------------------------------------------------------------------ 1.18.0: Connect all
+    private val signIns = SignInQueue()
+
+    /**
+     * Opens [hosts] like [open], one after another, except that a host that will ask for a password (or other answers)
+     * while an earlier one is still asking gets its tab now but dials only once the one before it got its answers,
+     * connected or failed ([SignInQueue]). Servers end a login nobody answers (OpenSSH after 2 minutes by default), so
+     * hosts queued behind a question no longer time out while it is open. A waiting tab dials at once when shown.
+     */
+    fun openAll(hosts: List<Host>) {
+        for (h in hosts) {
+            val asks = SignInQueue.asks(h) { ref -> try { stores.vault.contains(ref) } catch (_: Exception) { false } }
+            val busy = signIns.busy { id -> pastSignIn(id) }
+            if (asks && busy && primaryTab(h.id) == null) {
+                val tab = Tab("tab-" + tabNo.incrementAndGet(), h, null)
+                tab.pending = true
+                tab.waitingTurn = true
+                tabList.add(tab)
+                signIns.hold(tab.id)
+                continue
+            }
+            open(h)
+            if (asks) primaryTab(h.id)?.let { signIns.start(it, System.currentTimeMillis()) }
+        }
+        if (!signIns.idle()) signInClock.start()
+    }
+
+    /** The tab [id] is done with its sign-in: connected, ended, gone, or its questions were answered. */
+    private fun pastSignIn(id: String): Boolean {
+        val t = tabById(id) ?: return true
+        if (t.pending) return false
+        if (t.state != TabState.CONNECTING) return true
+        val sid = t.sessionId ?: return false
+        return prompts.answered(sid)
+    }
+
+    private val signInClock: javax.swing.Timer = javax.swing.Timer(250) {
+        val next = signIns.next(System.currentTimeMillis(), { id -> pastSignIn(id) }, { id -> tabById(id)?.let { it.pending && it.waitingTurn } == true })
+        if (next != null) tabById(next)?.let { t -> t.pending = false; t.waitingTurn = false; connect(t) }
+        if (signIns.idle()) (it.source as javax.swing.Timer).stop()
     }
 
     /** Opens [host] and returns its tab (tests / panels). */
@@ -485,6 +534,7 @@ class SessionEngine(
         for (p in tabList.filter { it.group == tab.group }) {
             if (!p.pending) continue
             p.pending = false
+            p.waitingTurn = false
             connect(p)
         }
     }
@@ -694,6 +744,7 @@ class SessionEngine(
     override fun reconnect(id: String) {
         val tab = tabList.firstOrNull { it.id == id } ?: return
         tab.pending = false
+        tab.waitingTurn = false
         if (originGone(tab)) return // a duplicated tab whose saved host was deleted: nothing to dial (its card says so)
         val sid = tab.sessionId
         val info = sid?.let { registry.session(it) }

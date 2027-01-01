@@ -20,12 +20,16 @@ class PromptCenter internal constructor(private val engine: SessionEngine) {
     private val approvedKeys = ConcurrentHashMap<String, String>()
     /** Tests: answer a prompt without UI (return true when answered). */
     @Volatile var auto: ((Prompt) -> Boolean)? = null
+    private val book = PromptBook()
 
     internal fun offer(p: Prompt) {
         if (p.isDone) return
+        val trustedNow = book.offered(p, System.currentTimeMillis())
         if (p is Prompt.HostKey) {
             val approved = approvedKeys.remove(p.session.id)
             if (approved != null && approved == p.fingerprint) { p.accept(); return }
+            // 1.18.0: the same key was trusted a moment ago (another host behind the same new jump host)
+            if (trustedNow) { p.accept(); return }
         }
         if (auto?.invoke(p) == true) return
         if (pending.none { it === p }) pending.add(p)
@@ -33,10 +37,22 @@ class PromptCenter internal constructor(private val engine: SessionEngine) {
 
     fun current(): Prompt? = pending.firstOrNull { !it.isDone }
 
+    /** 1.18.0: Trust on a new host key: every other open question about the same key is answered with it. */
+    fun acceptHostKey(p: Prompt.HostKey) {
+        if (p.isDone) return
+        p.accept()
+        for (o in book.trust(p, pending.toList(), System.currentTimeMillis())) o.accept()
+        prune()
+    }
+
+    /** 1.18.0: session [sid] asked for a password or answers and has none open now ([SignInQueue]). */
+    fun answered(sid: String): Boolean = book.answered(sid, pending.toList())
+
     fun prune() { if (pending.any { it.isDone }) pending.removeAll { it.isDone } }
 
     fun cancelFor(sessionId: String) {
         for (p in pending.toList()) if (p.session.id == sessionId) { access.remove(p)?.let { a -> try { a.cancel() } catch (_: Exception) { } }; p.cancel() }
+        book.forget(sessionId)
         prune()
     }
 
