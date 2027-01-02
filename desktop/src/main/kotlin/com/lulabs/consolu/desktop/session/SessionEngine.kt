@@ -94,6 +94,8 @@ class Tab internal constructor(override val id: String, host: Host, routeId: Str
     var bellBadge by mutableStateOf(false)
     /** 1.22.0: the text this pane's output is watched for (Tell me when text shows), or null. */
     var watching by mutableStateOf<String?>(null); internal set
+    /** 1.23.0: which watch of the pane's [com.lulabs.consolu.desktop.term.TextWatch] [watching] is (review N1). */
+    internal var watchId = 0L
     /** 0.1.15: files dropped on the terminal, waiting for the Files panel to upload them into its folder. */
     var pendingUpload by mutableStateOf<List<java.io.File>?>(null)
     /** 0.1.18: the folder the shell last reported (OSC 7 / title; may start with ~), for "Follow terminal folder". */
@@ -357,7 +359,7 @@ class SessionEngine(
                 v.pasteAlsoElsewhere = { Broadcast.pasteAlsoElsewhere(this, tab) }
                 v.onShellEvent = { ev -> notifier.post(Runnable { shellEvent(tab, ev) }) }
                 // 1.22.0: the text this pane was told to watch for showed up
-                v.onWatchHit = { text -> notifier.post(Runnable { watchHit(tab, text) }) }
+                v.onWatchHit = { text, id -> notifier.post(Runnable { watchHit(tab, text, id) }) }
                 v.onDropFiles = { files -> dropUpload(tab, files) }
                 v.confirmFileUpload = { files, go -> shell.present { close -> UploadAskCard(files, { go(); close() }, close) { v.focus() } } }
                 v.onLogFailed = { f -> shell.notify(tr("log.write_failed", f.name)) }
@@ -397,7 +399,9 @@ class SessionEngine(
         if (step.type.isNotEmpty() && c != null && tab.connector === c) {
             // 1.6.0: once the shell reports that folder, its old prompt and the cd line leave the screen (PromptMarks)
             step.cdDir?.let { d -> StartIn.cdLine(d)?.let { line -> tab.terminal?.marks?.armTidy(d, line) } }
-            try { c.write(step.type) } catch (_: Exception) { }
+            // 1.23.0 (review N5): through the view when it's on this shell, so the text watch knows it was typed
+            val v = tab.terminal
+            if (v != null && v.connector === c) v.type(step.type) else try { c.write(step.type) } catch (_: Exception) { }
         }
     }
 
@@ -1373,6 +1377,7 @@ class SessionEngine(
         val v = tab.terminal ?: return false
         val t = v.textWatch.watch(text) ?: return false
         tab.watching = t
+        tab.watchId = v.textWatch.id
         return true
     }
 
@@ -1387,8 +1392,11 @@ class SessionEngine(
      * (Settings → Terminal) and the tab is in front: a banner while Consolu is in use, else a Windows notice + the
      * taskbar button flashing, and the tab's dot when it isn't the one on screen.
      */
-    internal fun watchHit(tab: Tab, text: String) {
+    internal fun watchHit(tab: Tab, text: String, id: Long = tab.watchId) {
         if (tabList.none { it === tab }) return
+        // 1.23.0 (review N1): × pressed (or another watch started) after the text showed but before this ran: the
+        // watch the user sees now isn't the one that fired, so say nothing and leave it as it is
+        if (tab.watching == null || id != tab.watchId) return
         tab.watching = null
         val focused = windowFocused()
         val onScreen = shell.sessionsOnScreen() && (tab.id == activeId || (isSplit(tab) && zoomed[tab.group] == null && tabById(activeId)?.group == tab.group))

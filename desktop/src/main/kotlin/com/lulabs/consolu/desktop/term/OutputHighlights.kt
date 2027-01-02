@@ -38,7 +38,96 @@ object OutputWords {
 
     private fun wordChar(c: Char) = c.isLetterOrDigit() || c == '_' || c == '/' || c == '\\' || c == '-' || c == '.'
 
-    fun find(line: String): List<Hit> {
+    /**
+     * 1.23.0: words of the user's own to colour too (Settings → Terminal): [red] and [yellow] as typed there, separated by
+     * commas. Case doesn't matter; a word that starts or ends with a letter or digit counts only as a whole word (so
+     * `oom` doesn't colour `room`), and Chinese, Japanese or Korean text counts anywhere. A phrase with spaces works
+     * (`out of memory`). Unlike the built-in words, a count of none isn't looked for: you chose these. Where a word of
+     * yours is also a built-in one, yours decides the colour.
+     *
+     * Each list is one pattern (the longer words first), and a line is only run through it when it holds the start of
+     * one of the words at all (a plain search on a lowercased copy), so a long list costs little on busy output.
+     */
+    class Extra private constructor(val red: List<String>, val yellow: List<String>) {
+        /** Per list: its pattern, and the start of each word (folded) that a line must hold for the pattern to be worth it. */
+        internal class Level1(val re: Regex, val keys: List<String>, val level: Level)
+        internal val levels: List<Level1> = listOfNotNull(level1(red, Level.ERROR), level1(yellow, Level.WARNING))
+        val isEmpty get() = levels.isEmpty()
+
+        companion object {
+            val NONE = Extra(emptyList(), emptyList())
+            /** Most words taken from each list, and the longest word. */
+            const val MAX_WORDS = 40
+            const val MAX_LEN = 60
+            @Volatile private var last: Triple<String, String, Extra>? = null
+
+            /** The words in a list as typed in Settings: split at commas (, ，、), trimmed, no repeats, in order. */
+            fun words(list: String): List<String> = list.split(',', '，', '、').map { it.trim().replace(Regex("\\s+"), " ") }
+                // 1.23.0 (review N3): a word needs a letter or digit (a lone "." or "-" would colour nearly every line)
+                .filter { it.isNotEmpty() && it.length <= MAX_LEN && it.any { c -> c.isLetterOrDigit() } }.distinctBy { it.lowercase() }.take(MAX_WORDS)
+
+            /** The words of [red] and [yellow] (the settings as typed); the last one asked for is kept, so this is cheap. */
+            fun of(red: String, yellow: String): Extra {
+                last?.let { (r, y, e) -> if (r == red && y == yellow) return e }
+                val r = words(red)
+                val y = words(yellow).filter { w -> r.none { it.equals(w, ignoreCase = true) } }
+                val e = if (r.isEmpty() && y.isEmpty()) NONE else Extra(r, y)
+                last = Triple(red, yellow, e)
+                return e
+            }
+
+            private fun edge(c: Int) = Character.isLetterOrDigit(c) && c < 0x2E80
+            /** A character drawn two cells wide (the same check the terminal makes; ambiguous ones are narrow there). */
+            private fun wide(c: Int) = com.jediterm.terminal.util.CharUtils.isDoubleWidthCharacter(c, false)
+            /** Case folded the way the pattern compares (so ς, σ and Σ are one). */
+            internal fun fold(c: Int): Int = Character.toLowerCase(Character.toUpperCase(c))
+            internal fun fold(s: CharSequence): String {
+                val b = StringBuilder(s.length)
+                var i = 0
+                while (i < s.length) { val c = Character.codePointAt(s, i); b.appendCodePoint(fold(c)); i += Character.charCount(c) }
+                return b.toString()
+            }
+
+            private fun level1(words: List<String>, level: Level): Level1? {
+                if (words.isEmpty()) return null
+                val alt = words.sortedByDescending { it.length }.joinToString("|") { partOf(it) }
+                return Level1(Regex("(?iu)(?:$alt)"), words.map { keyOf(it) }.distinct(), level)
+            }
+
+            /** The start of [word] that any match holds as is: up to its first space, or its first wide character. */
+            private fun keyOf(word: String): String {
+                val b = StringBuilder()
+                var i = 0
+                while (i < word.length) {
+                    val c = word.codePointAt(i)
+                    if (c == ' '.code) break
+                    b.appendCodePoint(fold(c))
+                    if (wide(c)) break
+                    i += Character.charCount(c)
+                }
+                return b.toString()
+            }
+
+            /** One word as a pattern, its look-arounds included (1.23.0, review N2: by code point, so an emoji works). */
+            private fun partOf(word: String): String {
+                val body = StringBuilder()
+                var i = 0
+                while (i < word.length) {
+                    val c = word.codePointAt(i)
+                    i += Character.charCount(c)
+                    if (c == ' '.code) { body.append("[ \\t]+"); continue }
+                    body.append(Regex.escape(String(Character.toChars(c))))
+                    // a wide character is followed by the terminal's filler cell
+                    if (wide(c)) body.append(DWC).append('?')
+                }
+                val before = if (edge(word.codePointAt(0))) "(?<![\\p{L}\\p{N}_/\\\\.-])" else ""
+                val after = if (edge(word.codePointBefore(word.length))) "(?![\\p{L}\\p{N}_/\\\\-]|\\.[\\p{L}\\p{N}])" else ""
+                return "(?:$before$body$after)"
+            }
+        }
+    }
+
+    fun find(line: String, extra: Extra = Extra.NONE): List<Hit> {
         if (line.isBlank()) return emptyList()
         val hits = ArrayList<Hit>()
         var i = 0
@@ -61,7 +150,20 @@ object OutputWords {
         for ((re, level) in CJK_RE) for (m in re.findAll(line)) {
             if (!cjkNoneOf(line, m.range.first, m.range.last + 1)) hits.add(Hit(m.range.first, m.range.last + 1, level))
         }
-        return hits.sortedBy { it.start }
+        if (extra.isEmpty) return hits.sortedBy { it.start }
+        // yours first, so on the very same place yours wins (the sort below keeps the order of equal ones)
+        val all = ArrayList<Hit>(hits.size + 4)
+        val folded = Extra.fold(line)
+        for (l in extra.levels) {
+            if (l.keys.none { folded.indexOf(it) >= 0 }) continue
+            for (m in l.re.findAll(line)) all.add(Hit(m.range.first, m.range.last + 1, l.level))
+        }
+        if (all.isEmpty()) return hits.sortedBy { it.start }
+        all.addAll(hits)
+        // one word per place: the longer one where two overlap (a phrase of yours over a built-in word in it)
+        val out = ArrayList<Hit>(all.size)
+        for (h in all.sortedWith(compareBy<Hit> { it.start }.thenByDescending { it.end })) if (out.isEmpty() || h.start >= out.last().end) out.add(h)
+        return out
     }
 
     /**
@@ -110,9 +212,11 @@ class OutputHighlighter(
     private val command: (TerminalLine) -> Boolean = { false },
     /** 1.19.0: the lines being typed at right now (the prompt down to the cursor; at least the cursor's line). */
     private val typing: () -> Collection<TerminalLine> = { emptyList() },
+    /** 1.23.0: the user's own words to colour too (Settings → Terminal). */
+    private val extra: () -> OutputWords.Extra = { OutputWords.Extra.NONE },
     private val repaint: () -> Unit,
 ) {
-    private class Marked(val text: String, val marks: List<TerminalLineIntervalHighlighting>, val words: List<String>)
+    private class Marked(val text: String, val marks: List<TerminalLineIntervalHighlighting>, val words: List<String>, val level: OutputWords.Level? = null)
     // every line looked at (identity); lines the terminal let go of (scrolled out of the scrollback, rewrapped, cleared)
     // are dropped by [sweep]. Not a weak map: a mark holds its line, so the line would never be let go of.
     private val seen = java.util.IdentityHashMap<TerminalLine, Marked>()
@@ -205,6 +309,17 @@ class OutputHighlighter(
         } finally { buf.unlock() }
     }
 
+    /** 1.23.0: each coloured line (as [marked]) and whether it's red or yellow. UI thread; tests. */
+    fun markedLevels(): List<Pair<String, OutputWords.Level>> {
+        buf.lock()
+        try {
+            return (-buf.historyLinesCount until buf.height).mapNotNull { r ->
+                val l = buf.getLine(r)
+                seen[l]?.takeIf { m -> m.level != null && m.marks.any { !it.isDisposed } }?.let { l.text.replace(OutputWords.DWC.toString(), "").trimEnd() to it.level!! }
+            }
+        } finally { buf.unlock() }
+    }
+
     private fun sweep() {
         val live = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<TerminalLine, Boolean>())
         for (r in -buf.historyLinesCount until buf.height) live.add(buf.getLine(r))
@@ -231,13 +346,15 @@ class OutputHighlighter(
         // or its first warning word when it has no error word
         val marks = ArrayList<TerminalLineIntervalHighlighting>(1)
         val words = ArrayList<String>(1)
-        val hits = OutputWords.find(text).filter { h -> h.end <= line.length() && plain(line, h.start, h.end) }
+        var level: OutputWords.Level? = null
+        val hits = OutputWords.find(text, extra()).filter { h -> h.end <= line.length() && plain(line, h.start, h.end) }
         val h = hits.firstOrNull { it.level == OutputWords.Level.ERROR } ?: hits.firstOrNull()
         if (h != null) {
             marks.add(line.addCustomHighlighting(h.start, h.end - h.start, if (h.level == OutputWords.Level.ERROR) RED else YELLOW))
             words.add(text.substring(h.start, h.end).replace(OutputWords.DWC.toString(), ""))
+            level = h.level
         }
-        seen[line] = Marked(text, marks, words)
+        seen[line] = Marked(text, marks, words, level)
         return if (marks.isNotEmpty() || had) DREW else LOOKED
     }
 

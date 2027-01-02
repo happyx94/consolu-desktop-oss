@@ -77,16 +77,29 @@ object ServerGlance {
         // (1.21.0), so a device name with a space in it (some FUSE mounts) still reads
         // 1.22.0: in a chroot or some OpenVZ/LXC containers df names the mount as the host sees it (/srv/chroot/x), so
         // no line ends in "/"; then the last line in shape is still df /'s own line
-        val dfLines = parts["@D"].orEmpty().map { it.split(Regex("\\s+")) }.filter { f ->
-            f.size >= 6 && f[f.size - 2].endsWith("%") && f[f.size - 2].dropLast(1).toIntOrNull() != null
-        }
-        (dfLines.lastOrNull { it.last() == "/" } ?: dfLines.lastOrNull())?.let { f ->
-            diskPct = f[f.size - 2].dropLast(1).toInt().coerceIn(0, 100); diskFree = f[f.size - 3].toLongOrNull()
-        }
+        // 1.23.0 (review N9): a mount point with a space in it (/srv/my chroot) is several fields too, so the capacity is
+        // found as the last "NN%" field with three numbers before it, and the mount point is everything after it
+        val dfLines = parts["@D"].orEmpty().mapNotNull { dfLine(it) }
+        (dfLines.lastOrNull { it.mount == "/" } ?: dfLines.lastOrNull())?.let { d -> diskPct = d.pct; diskFree = d.free }
         // 1.20.0 review M1: a Linux answer has /proc (load or memory); df alone (macOS, BSD) isn't one, and on macOS
         // its "/" is the small sealed system volume anyway
         if (load == null && used == null) return null
         return Glance(load, cpus, total?.takeIf { used != null }, used, diskPct, diskFree)
+    }
+
+    private class DfLine(val pct: Int, val free: Long?, val mount: String)
+
+    /** One line of `df -P`: its use %, free KB and mount point, or null when it isn't one (the header). */
+    private fun dfLine(l: String): DfLine? {
+        val f = l.trim().split(Regex("\\s+"))
+        for (i in f.size - 2 downTo 4) {
+            val p = f[i]
+            if (!p.endsWith("%")) continue
+            val pct = p.dropLast(1).toIntOrNull() ?: continue
+            if ((i - 3 until i).any { f[it].toLongOrNull() == null }) continue
+            return DfLine(pct.coerceIn(0, 100), f[i - 1].toLongOrNull(), f.subList(i + 1, f.size).joinToString(" "))
+        }
+        return null
     }
 
     /**
@@ -119,7 +132,12 @@ object ServerGlance {
     fun sameHost(a: String, b: String): Boolean = a.trim().trimEnd('.').equals(b.trim().trimEnd('.'), ignoreCase = true)
 
     /** 1.22.0: the tab's name as the nested-ssh prefix, cut to [PREFIX_MAX] so the figures after it still fit. */
-    fun prefix(host: String): String = host.trim().let { if (it.length > PREFIX_MAX) it.take(PREFIX_MAX - 1).trimEnd() + "…" else it }
+    fun prefix(host: String): String = host.trim().let {
+        if (it.length <= PREFIX_MAX) return@let it
+        // 1.23.0 (review N7): never cut between the two halves of an emoji
+        val n = if (Character.isHighSurrogate(it[PREFIX_MAX - 2])) PREFIX_MAX - 2 else PREFIX_MAX - 1
+        it.take(n).trimEnd() + "…"
+    }
     const val PREFIX_MAX = 16
 
     /** What makes [g] amber, most pressing first: a full disk stops builds, full memory swaps, load slows. */

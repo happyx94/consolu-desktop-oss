@@ -2,6 +2,7 @@ package com.lulabs.consolu.desktop.term
 
 import com.lulabs.consolu.desktop.term.OutputWords.Level
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** 1.18.0: which words in a line of output get coloured. */
@@ -117,5 +118,97 @@ class OutputWordsTest {
             val want = if (word == "warning") com.jediterm.terminal.TerminalColor.index(3) else com.jediterm.terminal.TerminalColor.index(1)
             for (x in lines[row].indices) assertEquals("row $row col $x", if (x in at until at + word.length) want else null, fg[x])
         }
+    }
+
+    /** 1.23.0: words of the user's own (Settings → Terminal), red or yellow. */
+    @Test fun ownWords() {
+        val extra = OutputWords.Extra.of("OOMKilled, out of memory，逾時", "retrying、slow query")
+        fun own(line: String) = OutputWords.find(line, extra).map { line.substring(it.start, it.end) to it.level }
+        assertEquals(listOf("oomkilled" to Level.ERROR), own("pod web-1 oomkilled"))
+        assertEquals(listOf("Out  of memory" to Level.ERROR), own("kernel: Out  of memory: killed process 42"))
+        assertEquals(listOf("retrying" to Level.WARNING), own("connect: retrying in 5s"))
+        assertEquals(listOf("slow query" to Level.WARNING), own("db: slow query (1.2 s)"))
+        // whole words only: not inside another word or a path
+        assertEquals(emptyList<Any>(), own("retryingly /var/log/oomkilled.log not-retrying"))
+        // Chinese counts anywhere, with the terminal's filler cell after each wide character
+        assertEquals(listOf("逾\uE000時\uE000" to Level.ERROR), own("連線逾\uE000時\uE000了"))
+        // a built-in word inside a phrase of yours: one mark, the longer one
+        val p = OutputWords.Extra.of("error code 137", "")
+        assertEquals(listOf("error code 137" to Level.ERROR), OutputWords.find("exit: error code 137", p).map { "exit: error code 137".substring(it.start, it.end) to it.level })
+        // the built-in words still work beside them, and nothing of yours = the built-in list only
+        assertEquals(listOf("failed" to Level.ERROR, "retrying" to Level.WARNING), own("failed, retrying"))
+        assertEquals(words("build failed"), OutputWords.find("build failed", OutputWords.Extra.of("", "")).map { "build failed".substring(it.start, it.end) to it.level })
+        assertTrue(OutputWords.Extra.of(" , ,", "").isEmpty)
+    }
+
+    @Test fun ownWordListsAreCleanedUp() {
+        assertEquals(listOf("OOM", "out of memory"), OutputWords.Extra.words(" OOM ,oom, out   of memory ,, "))
+        assertEquals(listOf("逾時", "失聯"), OutputWords.Extra.words("逾時、失聯，逾時"))
+        assertEquals(OutputWords.Extra.MAX_WORDS, OutputWords.Extra.words((1..100).joinToString(",") { "w$it" }).size)
+        assertEquals(emptyList<String>(), OutputWords.Extra.words("x".repeat(OutputWords.Extra.MAX_LEN + 1)))
+        // a word in both lists is red
+        val e = OutputWords.Extra.of("timeout", "TIMEOUT, slow")
+        assertEquals(listOf("timeout"), e.red); assertEquals(listOf("slow"), e.yellow)
+        // a regex character in a word is just a character
+        assertEquals(listOf("a+b" to Level.ERROR), OutputWords.find("x a+b y", OutputWords.Extra.of("a+b", "")).map { "x a+b y".substring(it.start, it.end) to it.level })
+        assertEquals(emptyList<Any>(), OutputWords.find("x aab y", OutputWords.Extra.of("a+b", "")))
+    }
+
+    /** 1.23.0 (review S3): a word of yours that's also a built-in one takes your colour. */
+    @Test fun yourWordBeatsTheBuiltInOne() {
+        assertEquals(listOf(Level.ERROR), OutputWords.find("warning: x", OutputWords.Extra.of("warning", "")).map { it.level })
+        assertEquals(listOf(Level.WARNING), OutputWords.find("connection refused", OutputWords.Extra.of("", "refused")).map { it.level })
+    }
+
+    /** 1.23.0 (review N2, N3): an emoji in a word matches; a word of only punctuation is left out. */
+    @Test fun ownWordsEmojiAndPunctuation() {
+        val e = OutputWords.Extra.of("deploy 🚀 failed", "")
+        assertEquals(listOf("deploy 🚀\uE000 failed" to Level.ERROR), OutputWords.find("x deploy 🚀\uE000 failed", e).map { "x deploy 🚀\uE000 failed".substring(it.start, it.end) to it.level })
+        assertEquals(listOf("oom"), OutputWords.Extra.words(".,-, :, oom, ..."))
+    }
+
+    /** 1.23.0 (review S2): one pattern per list and a plain search first; same hits as a word-by-word look, and its cost. */
+    @Test fun aLongListOnBusyOutput() {
+        val red = (1..40).map { "svc$it-down" } .joinToString(", ")
+        val yellow = (1..40).map { "slow$it" }.joinToString(", ")
+        val e = OutputWords.Extra.of(red, yellow)
+        val rnd = java.util.Random(7)
+        val kinds = listOf("GET /api/v1/items 200 12ms", "worker started job", "db pool size=10 idle=4", "cache miss key=user:%d",
+            "retry scheduled in 5s", "request took 830ms", "connection from 10.0.0.%d", "flushed 42 rows to disk")
+        val lines = (0 until 10_000).map { i ->
+            val base = "2027-01-01T10:%02d:%02d.%03dZ INFO  ".format(i / 600 % 60, i / 10 % 60, i % 1000) + kinds[rnd.nextInt(kinds.size)].format(rnd.nextInt(255))
+            when (i % 250) { 0 -> "$base svc${1 + rnd.nextInt(40)}-down"; 1 -> "$base slow${1 + rnd.nextInt(40)}"; 2 -> "$base error"; else -> base }
+        }
+        // the same hits as 80 separate patterns, the way 1.23.0 first did it
+        val old = e.red.map { oldRegex(it) to Level.ERROR } + e.yellow.map { oldRegex(it) to Level.WARNING }
+        fun oldFind(l: String): List<OutputWords.Hit> {
+            val hits = ArrayList<OutputWords.Hit>()
+            for ((re, lv) in old) for (m in re.findAll(l)) hits.add(OutputWords.Hit(m.range.first, m.range.last + 1, lv))
+            hits.addAll(OutputWords.find(l))
+            val out = ArrayList<OutputWords.Hit>()
+            for (h in hits.sortedWith(compareBy<OutputWords.Hit> { it.start }.thenByDescending { it.end })) if (out.isEmpty() || h.start >= out.last().end) out.add(h)
+            return out
+        }
+        var n = 0
+        for (l in lines) { val a = OutputWords.find(l, e); assertEquals(l, oldFind(l), a); n += a.size }
+        assertTrue(n >= 120)
+        fun time(f: (String) -> Any): Double { var best = Double.MAX_VALUE; repeat(5) { val t = System.nanoTime(); for (l in lines) f(l); best = minOf(best, (System.nanoTime() - t) / 1e6) }; return best }
+        val before = time { oldFind(it) }
+        val after = time { OutputWords.find(it, e) }
+        val none = time { OutputWords.find(it) }
+        println("OWN_WORDS_TIMING 10k lines, 40+40 words: before %.1f ms, after %.1f ms, built-in only %.1f ms".format(before, after, none))
+    }
+
+    private fun oldRegex(word: String): Regex {
+        val body = StringBuilder()
+        for (c in word) {
+            if (c == ' ') { body.append("[ \\t]+"); continue }
+            body.append(Regex.escape(c.toString()))
+            if (c.code >= 0x1100) body.append(OutputWords.DWC).append('?')
+        }
+        fun edge(c: Char) = c.isLetterOrDigit() && c.code < 0x2E80
+        val before = if (edge(word.first())) "(?<![\\p{L}\\p{N}_/\\\\.-])" else ""
+        val after = if (edge(word.last())) "(?![\\p{L}\\p{N}_/\\\\-]|\\.[\\p{L}\\p{N}])" else ""
+        return Regex("(?iu)" + before + body + after)
     }
 }

@@ -169,6 +169,12 @@ Filesystem     1024-blocks     Used Available Capacity Mounted on
         assertEquals("Production API…", ServerGlance.prefix("Production API (eu-west)"))
         assertTrue(ServerGlance.prefix("a-very-long-host-name.example").length <= ServerGlance.PREFIX_MAX)
         assertEquals("exactly16chars!!", ServerGlance.prefix("exactly16chars!!"))
+        // 1.23.0 (review N7): an emoji across the cut isn't split in half
+        val emoji = "Build box 12345\uD83D\uDE80 eu"
+        val cut = ServerGlance.prefix(emoji)
+        assertFalse("no lone half of an emoji: $cut", cut.dropLast(1).lastOrNull()?.let { Character.isHighSurrogate(it) } == true)
+        assertEquals("Build box 12345…", cut)
+        assertEquals("Build box 1234…", ServerGlance.prefix("Build box 1234\uD83D\uDE80 eu-west"))
         assertTrue(ServerGlance.sameHost("db2", "DB2."))
         assertFalse(ServerGlance.sameHost("db2", "db20"))
     }
@@ -218,12 +224,25 @@ Filesystem     1024-blocks     Used Available Capacity Mounted on
 
     @Test fun anAnswerAfterTheTabClosedIsDropped() {
         ServerGlance.clear()
-        val g = ServerGlance.parse("@L\n0.1 0.1 0.1 1/1 1\n@M\nMemTotal: 1000 kB\nMemAvailable: 500 kB\n@C\n2\n@D\nFilesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda 100 50 50 50% /\n")
-        org.junit.Assert.assertNotNull(g)
-        ServerGlance.record("closed-1", g)
-        ServerGlance.forget("closed-1")
-        org.junit.Assert.assertNull(ServerGlance.record("closed-1", g))
-        org.junit.Assert.assertNull(ServerGlance.lastOf("closed-1"))
-        ServerGlance.clear()
+        try {
+            val g = ServerGlance.parse("@L\n0.1 0.1 0.1 1/1 1\n@M\nMemTotal: 1000 kB\nMemAvailable: 500 kB\n@C\n2\n@D\nFilesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda 100 50 50 50% /\n")
+            org.junit.Assert.assertNotNull(g)
+            ServerGlance.record("closed-1", g)
+            ServerGlance.forget("closed-1")
+            org.junit.Assert.assertNull(ServerGlance.record("closed-1", g))
+            org.junit.Assert.assertNull(ServerGlance.lastOf("closed-1"))
+        } finally { ServerGlance.clear() }
+    }
+
+    /** 1.23.0 (review N9): a mount point with a space in it still shows its disk. */
+    @Test fun aMountPointWithASpace() {
+        val g = ServerGlance.parse("@L\n0.1 0 0 1/1 1\n@D\nFilesystem 1024-blocks Used Available Capacity Mounted on\n/dev/ploop1p1 200 50 150 25% /srv/my chroot\n")!!
+        assertEquals(25, g.diskPct)
+        assertEquals(150L, g.diskFreeKb)
+        // "/" is still found by its mount point when another line has a space in its own
+        val two = ServerGlance.parse("@L\n0.1 0 0 1/1 1\n@D\n/dev/sda1 100 40 60 40% /\n/dev/sdb1 100 95 5 95% /mnt/my disk\n")!!
+        assertEquals(40, two.diskPct)
+        // a device name and a mount point both with spaces
+        assertEquals(70, ServerGlance.parse("@L\n0.1 0 0 1/1 1\n@D\nmy fuse disk 100 70 30 70% /media/usb stick\n")!!.diskPct)
     }
 }

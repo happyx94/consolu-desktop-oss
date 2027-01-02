@@ -69,4 +69,28 @@ class TerminalPrefsTest {
             println("glyph fallback for $sample -> $fam")
         }
     }
+
+    /** 1.23.0: the user's own words to colour persist, one line each, not too long. */
+    @Test fun ownWordsPersist() {
+        assertEquals("", TerminalPrefs.Values().redWords)
+        val dir = Files.createTempDirectory("consolu-tp-words").toFile()
+        val other = Files.createTempDirectory("consolu-tp-words2").toFile()
+        try {
+            val a = TerminalPrefs.init(dir)
+            a.update { it.copy(redWords = "OOMKilled, 逾時", yellowWords = "retrying\nslow") }
+            assertEquals("retrying slow", a.values.yellowWords)
+            a.update { it.copy(redWords = "x".repeat(5_000)) }
+            assertEquals(TerminalPrefs.MAX_WORDS_TEXT, a.values.redWords.length)
+            // 1.23.0 (review M1): a full list, 40 words of 60 characters, fits
+            val full = (1..40).joinToString(", ") { "w%02d".format(it) + "x".repeat(57) }
+            a.update { it.copy(redWords = full) }
+            assertEquals(full, a.values.redWords)
+            assertEquals(OutputWords.Extra.MAX_WORDS, OutputWords.Extra.words(a.values.redWords).size)
+            a.update { it.copy(redWords = "OOMKilled, 逾時") }
+            TerminalPrefs.init(other)
+            val back = TerminalPrefs.init(dir)
+            assertEquals("OOMKilled, 逾時", back.values.redWords)
+            assertEquals("retrying slow", back.values.yellowWords)
+        } finally { dir.deleteRecursively(); other.deleteRecursively() }
+    }
 }

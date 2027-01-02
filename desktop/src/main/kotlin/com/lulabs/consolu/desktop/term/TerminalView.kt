@@ -598,7 +598,8 @@ class TerminalView(private val openUrlRaw: (String) -> Unit) {
      * and who hears when it shows ([onWatchHit], on the reader thread).
      */
     val textWatch = TextWatch()
-    @Volatile var onWatchHit: ((String) -> Unit)? = null
+    /** 1.23.0: with which watch ([TextWatch.id]) the text showed, so a hit can't end a newer watch (review N1). */
+    @Volatile var onWatchHit: ((String, Long) -> Unit)? = null
     /** Set by the session: a bell (BEL) rang in this terminal. Called on the UI thread. */
     @Volatile var onBell: (() -> Unit)? = null
     /** Set by the session: the shell asked to notify (OSC 9 / 777) or a command finished (OSC 133). Any thread. */
@@ -859,7 +860,7 @@ class TerminalView(private val openUrlRaw: (String) -> Unit) {
             val ask = confirmPaste
             val n = PasteGuard.lineCount(text)
             val elsewhere = try { pasteAlsoElsewhere?.invoke() == true } catch (_: Throwable) { false }
-            fun go(t: String) { sendPaste(t); noteTyped(t); try { onPasteText?.invoke(t) } catch (_: Throwable) { } }
+            fun go(t: String) { noteTyped(t); sendPaste(t); try { onPasteText?.invoke(t) } catch (_: Throwable) { } }
             if (ask != null && PasteGuard.shouldAsk(n, bracketed && !elsewhere, prefs.values.warnMultiLinePaste)) ask(PasteRequest(text, n)) { one -> go(if (one) PasteText.oneLine(text) else text) }
             else go(text)
         }
@@ -888,7 +889,7 @@ class TerminalView(private val openUrlRaw: (String) -> Unit) {
             val out = PasteText.encode(text, bracketed)
             val s = starter
             selfWrite = true
-            try { if (s != null) s.sendString(out, true) else type(out) } finally { selfWrite = false }
+            try { if (s != null) s.sendString(out, true) else write(out) } finally { selfWrite = false }
             lastPasteSent = out
         }
 
@@ -1217,6 +1218,8 @@ class TerminalView(private val openUrlRaw: (String) -> Unit) {
         /** 1.8.0: how close (px) a click or hover has to be to a tick on the scrollbar. */
         const val TICK_HIT_PX = 4
         const val TICK_TIP_CHARS = 80
+        /** 1.23.0: how long typing in the own-words fields pauses before lines are recoloured. */
+        const val OWN_WORDS_MS = 400
     }
 
     /** 1.7.0: the command ticks last painted on the scrollbar (y in the scrollbar, failed); for the checks. */
@@ -1407,13 +1410,17 @@ class TerminalView(private val openUrlRaw: (String) -> Unit) {
             val tam = typeAheadManager
             return object : com.jediterm.terminal.TerminalStarter(terminal, connector,
                 com.jediterm.terminal.TtyBasedArrayDataStream(connector) { tam.onTerminalStateChanged() }, tam, executorServiceManager) {
+                // 1.23.0 (review N2): what's typed is recorded before it's sent, so its echo can't come back first
                 override fun sendBytes(bytes: ByteArray, userInput: Boolean) {
+                    val text = if (userInput) String(bytes, Charsets.UTF_8) else null
+                    val mine = text != null && noteKeys(text)
                     super.sendBytes(bytes, userInput)
-                    if (userInput) typed(String(bytes, Charsets.UTF_8))
+                    if (mine) userTyped(text!!)
                 }
                 override fun sendString(string: String, userInput: Boolean) {
+                    val mine = userInput && noteKeys(string)
                     super.sendString(string, userInput)
-                    if (userInput) typed(string)
+                    if (mine) userTyped(string)
                 }
             }
         }
@@ -1603,10 +1610,24 @@ class TerminalView(private val openUrlRaw: (String) -> Unit) {
             val row = widget.terminal.cursorY - 1
             val now = marks.typingLines(row) { r -> if (r in 0 until b.height) b.getLine(r) else null }
             if (now.isNotEmpty() || row !in 0 until b.height) now else listOf(b.getLine(row))
-        }) { widget.terminalPanel.repaint() }
+        },
+        // 1.23.0: and the user's own words
+        extra = { prefs.values.let { OutputWords.Extra.of(it.redWords, it.yellowWords) } }) { widget.terminalPanel.repaint() }
     private var highlightOn = prefs.values.highlightWords
+    private var ownWords = prefs.values.redWords to prefs.values.yellowWords
+    /**
+     * 1.23.0 (review S1): the own-words fields change with every key, so lines are recoloured for them once typing
+     * pauses ([OWN_WORDS_MS]); the on/off switch recolours at once.
+     */
+    private val ownWordsTimer = javax.swing.Timer(OWN_WORDS_MS) { highlights.refresh() }.apply { isRepeats = false }
     private val prefsListener: (TerminalPrefs.Values) -> Unit = { v ->
-        SwingUtilities.invokeLater { applyPrefs(); if (v.highlightWords != highlightOn) { highlightOn = v.highlightWords; highlights.refresh() } }
+        SwingUtilities.invokeLater {
+            applyPrefs()
+            val own = v.redWords to v.yellowWords
+            if (v.highlightWords != highlightOn) {
+                highlightOn = v.highlightWords; ownWords = own; ownWordsTimer.stop(); highlights.refresh()
+            } else if (own != ownWords) { ownWords = own; ownWordsTimer.restart() }
+        }
     }
     init {
         prefs.addListener(prefsListener); TerminalShortcuts.install()
@@ -1672,7 +1693,7 @@ class TerminalView(private val openUrlRaw: (String) -> Unit) {
                 val scan = OscScanner { ev -> try { onShellEvent?.invoke(ev) } catch (_: Throwable) { } }.also { sc -> sc.onLine = { l -> nested.output(l, defer = true) } }
                 textWatch.reset()
                 val watched0 = CursorWatch(LogTap(OscWatch(c, scan, alsoRead = { b, o, n ->
-                    textWatch.feed(b, o, n)?.let { hit -> try { onWatchHit?.invoke(hit) } catch (_: Throwable) { } }
+                    textWatch.feedHit(b, o, n)?.let { hit -> try { onWatchHit?.invoke(hit.text, hit.id) } catch (_: Throwable) { } }
                 }) { nested.settle() }) { logSink }, cursorRequests)
                 // 1.6.0: prompts and command output, measured as the emulator draws them (jump, copy output, quiet cd)
                 val sid = marks.newSession()
@@ -1793,20 +1814,36 @@ class TerminalView(private val openUrlRaw: (String) -> Unit) {
     /** Whether text is selected in the terminal. */
     fun hasSelection(): Boolean = (widget.terminalPanel as Panel).hasSelection()
 
-    private fun typed(text: String) {
-        if (selfWrite || inKey == 0 || text.isEmpty() || !SwingUtilities.isEventDispatchThread() || BroadcastInput.isReport(text)) return
+    /** Keys (and IME text) on their way to the shell: recorded before they're sent; true = they're the user's own. */
+    private fun noteKeys(text: String): Boolean {
+        if (selfWrite || inKey == 0 || text.isEmpty() || !SwingUtilities.isEventDispatchThread() || BroadcastInput.isReport(text)) return false
         noteTyped(text)
-        try { onUserInput?.invoke(text) } catch (_: Throwable) { }
+        return true
+    }
+
+    /** The user's own keys were sent: Type into all tabs passes them on. */
+    private fun userTyped(text: String) { try { onUserInput?.invoke(text) } catch (_: Throwable) { } }
+
+    /** Whether a full-screen program (vim, less) has the screen. */
+    private fun fullScreen(): Boolean {
+        val b = widget.terminalTextBuffer
+        return try { b.lock(); b.isUsingAlternateBuffer } catch (_: Throwable) { false } finally { b.unlock() }
+    }
+
+    /**
+     * 1.23.0 (review S1): input sent for the user (a snippet, the command palette, Type into all tabs) is recorded as
+     * typed for [textWatch] only, so its echo doesn't count as output. [nested] keeps to real keys and pastes.
+     */
+    private fun noteSent(text: String) {
+        if (text.isEmpty() || BroadcastInput.isReport(text)) return
+        try { textWatch.typed(text, fullScreen()) } catch (_: Throwable) { }
     }
 
     /** 1.16.0: keys and pastes on their way to the shell, for [nested] (an `ssh` run inside this tab). EDT. */
     private fun noteTyped(text: String) {
-        try {
-            val b = widget.terminalTextBuffer
-            val full = try { b.lock(); b.isUsingAlternateBuffer } finally { b.unlock() }
-            nested.typed(text, full) { cursorRowText() }
-        } catch (_: Throwable) { }
-        try { textWatch.typed(text) } catch (_: Throwable) { }
+        val full = fullScreen()
+        try { nested.typed(text, full) { cursorRowText() } } catch (_: Throwable) { }
+        try { textWatch.typed(text, full) } catch (_: Throwable) { }
     }
 
     /** The cursor's row, with the rows it wraps on from (a long command line). */
@@ -1824,18 +1861,30 @@ class TerminalView(private val openUrlRaw: (String) -> Unit) {
     /** 0.1.20: input typed in another tab, sent here as if typed (scrolls to the bottom like a key press). EDT. */
     fun sendInput(text: String) {
         val s = (widget.terminalPanel as Panel).starterOrNull()
+        noteSent(text)
         selfWrite = true
-        try { if (s != null) s.sendString(text, true) else type(text) } finally { selfWrite = false }
+        try { if (s != null) s.sendString(text, true) else write(text) } finally { selfWrite = false }
     }
 
     /** 0.1.20: a paste from another tab: no card (it was asked there), this shell's own line-break / bracketed encoding. */
-    fun pasteText(text: String) = (widget.terminalPanel as Panel).sendPaste(text)
+    fun pasteText(text: String) { noteSent(text); (widget.terminalPanel as Panel).sendPaste(text) }
 
     /** The remote asked for bracketed paste (a multi-line paste arrives as one block). */
     fun isBracketed(): Boolean = (widget.terminalPanel as Panel).bracketed
 
-    /** Types [text] as if pasted (bracketed paste when the app asked for it). */
+    /**
+     * Sends [text] to the shell as it is (snippets, the command palette, Start in). 1.23.0: recorded as typed for the
+     * text watch, so the shell's echo of the command isn't taken for its output.
+     */
     fun type(text: String) {
+        val c = connector ?: return
+        if (!c.isConnected) return
+        noteSent(text)
+        try { c.write(text) } catch (_: Exception) { }
+    }
+
+    /** Sends [text] as it is, with nothing recorded (a paste, already recorded as typed). */
+    private fun write(text: String) {
         val c = connector ?: return
         if (!c.isConnected) return
         try { c.write(text) } catch (_: Exception) { }
@@ -1922,6 +1971,7 @@ class TerminalView(private val openUrlRaw: (String) -> Unit) {
         disposed = true
         stopLog()
         prefs.removeListener(prefsListener)
+        ownWordsTimer.stop()
         highlights.stop()
         try { connector?.close() } catch (_: Exception) { }
         SwingUtilities.invokeLater { try { widget.close() } catch (_: Throwable) { } }

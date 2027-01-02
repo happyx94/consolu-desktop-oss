@@ -17,6 +17,8 @@ class AnsiStripper(private val out: (String) -> Unit) {
     // 0 text, 1 ESC, 2 CSI, 3 string (OSC / DCS / APC / PM / SOS) until BEL or ST, 4 ESC inside a string, 5 one more char (ESC ( B …)
     private var st = 0
     private val params = StringBuilder()
+    /** 1.23.0: characters inside the current sequence; garbled output that never ends one is given up on. */
+    private var seq = 0
 
     fun feed(buf: CharArray, off: Int, len: Int) { for (i in off until off + len) step(buf[i]) }
     fun feed(s: String) { for (c in s) step(c) }
@@ -30,11 +32,18 @@ class AnsiStripper(private val out: (String) -> Unit) {
     }
 
     private fun step(c: Char) {
+        if (st != 0) {
+            // 1.23.0: CAN / SUB cancel a sequence, and one that runs on (a stray byte in text) stops being one, so the
+            // log doesn't go quiet for the rest of the session
+            if (c == '\u0018' || c == '\u001a') { st = 0; seq = 0; return }
+            // the char past the cap is read as text again (review N6)
+            if (++seq > (if (st == 3 || st == 4) TextWatch.STR_MAX else TextWatch.CSI_MAX)) { st = 0; seq = 0 }
+        } else seq = 0
         when (st) {
             0 -> when {
                 c == '\u001b' -> st = 1
-                c == '\u009b' -> { st = 2; params.setLength(0) }
-                c == '\u009d' || c == '\u0090' || c == '\u009f' || c == '\u009e' || c == '\u0098' -> st = 3
+                // 1.23.0: of the 8-bit C1 controls (mostly mis-decoded cp1252 text) the terminal acts only on U+009D (OSC)
+                c == '\u009d' -> st = 3
                 c == '\n' -> { out(line.toString().trimEnd() + "\n"); line.setLength(0); col = 0 }
                 c == '\r' -> col = 0
                 c == '\b' -> if (col > 0) col--

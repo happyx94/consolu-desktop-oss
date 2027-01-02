@@ -25,6 +25,7 @@ import com.lulabs.consolu.desktop.session.installSessionEngine
 import com.lulabs.consolu.desktop.term.AppShortcut
 import com.lulabs.consolu.desktop.term.KeyChord
 import com.lulabs.consolu.desktop.term.Keymap
+import com.lulabs.consolu.desktop.term.OutputWords
 import com.lulabs.consolu.desktop.ui.common.UiProbe
 import com.lulabs.consolu.desktop.ui.keys.DotSshUi
 import com.lulabs.consolu.desktop.ui.settings.SettingsSection
@@ -142,6 +143,8 @@ private enum class PromptMode { ONE, TWO, TRANSIENT }
 @Volatile private var markOutput = false
 /** 1.16.0 review: while false, the home shell sends no folder reports (a shell without the setup lines). */
 @Volatile private var homeReports = true
+/** 1.23.0: the machine name the shell's folder reports carry (a real server reports its own, e.g. ip-10-0-0-5). */
+@Volatile private var homeName = "localhost"
 /**
  * 1.20.0: what the servers answer to the server-glance command ([com.lulabs.consolu.desktop.session.ServerGlance.COMMAND]);
  * null = they refuse it, like a server without /proc, so the glance stays away in every other check.
@@ -177,6 +180,7 @@ private class LineShell : Command, Runnable {
     private fun w(s: String) { out.write(s.toByteArray(Charsets.UTF_8)); out.flush() }
     override fun run() {
         val line = java.io.ByteArrayOutputStream()
+        var last = ""; var pend = -1
         // 1.4.0: like a shell with integration, each prompt reports the folder (OSC 7)
         var cwd = "/home/ci"
         var mode = promptMode
@@ -190,17 +194,18 @@ private class LineShell : Command, Runnable {
                 w((if (n.startsWith("quiet")) "" else "\u001b]7;file://$n" + cwd.replace(" ", "%20") + "\u0007") + "$n$ ")
                 return
             }
-            val report = if (!homeReports) "" else "\u001b]7;file://localhost" + cwd.replace(" ", "%20") + "\u0007"
+            val report = if (!homeReports) "" else "\u001b]7;file://$homeName" + cwd.replace(" ", "%20") + "\u0007"
             w(report + if (mode == PromptMode.ONE) "$ " else "\r\n[$cwd]\r\n$ ")
         }
         try {
             w("ready\r\n"); prompt()
             while (open) {
-                val b = inp.read(); if (b < 0) break
+                val b = if (pend >= 0) pend.also { pend = -1 } else inp.read(); if (b < 0) break
                 when (b) {
                     13, 10 -> {
                         if (b == 10 && line.size() == 0) continue
                         val cmd = line.toString(Charsets.UTF_8).trim(); line.reset()
+                        if (cmd.isNotEmpty()) last = cmd
                         // 1.6.0: a transient prompt goes back to where the prompt began and redraws it short
                         if (mode == PromptMode.TRANSIENT) w("\u001b[2A\r\u001b[J> $cmd\r\n") else w("\r\n")
                         if (markOutput) w("\u001b]133;C\u0007")
@@ -244,8 +249,28 @@ private class LineShell : Command, Runnable {
                         prompt()
                     }
                     127, 8 -> if (line.size() > 0) { val a = line.toByteArray(); line.reset(); line.write(a, 0, a.size - 1); w("\b \b") }
-                    27 -> {}
-                    else -> if (b >= 32 || b == 9) { line.write(b); out.write(b); out.flush() }
+                    // 1.23.0: ↑ brings back the last command (the shell redraws the line), like readline
+                    27 -> {
+                        // a lone Esc (Type into all tabs' Esc ×3) isn't a key sequence: the next byte is read as itself
+                        val k1 = inp.read()
+                        if (k1 == '['.code || k1 == 'O'.code) {
+                            var k2 = inp.read()
+                            while (k1 == '['.code && k2 in 0x20..0x3f) k2 = inp.read()
+                            if (k2 == 'A'.code && last.isNotEmpty()) {
+                                w("\b \b".repeat(line.size())); line.reset()
+                                line.write(last.toByteArray(Charsets.UTF_8)); w(last)
+                            }
+                        } else if (k1 >= 0) pend = k1
+                    }
+                    // 1.23.0: Tab completes a word the shell knows ("sta" → "started"), else it's a Tab as before
+                    9 -> {
+                        val now = line.toString(Charsets.UTF_8)
+                        val word = now.substringAfterLast(' ')
+                        val full = listOf("started", "deployed").firstOrNull { word.isNotEmpty() && it.startsWith(word) && it != word }
+                        if (full != null) { val rest = full.removePrefix(word); line.write(rest.toByteArray(Charsets.UTF_8)); w(rest) }
+                        else { line.write(b); out.write(b); out.flush() }
+                    }
+                    else -> if (b >= 32) { line.write(b); out.write(b); out.flush() }
                 }
             }
         } catch (_: Exception) { }
@@ -3466,6 +3491,7 @@ Filesystem         1024-blocks     Used Available Capacity Mounted on
         sw { app.stores.hosts.remove(longHost.id) }
     }
     watchCheck(app, engine, lab, w, out)
+    batch123Check(app, engine, lab, w, out)
 }
 
 /** 1.22.0: Tell me when text shows: tab menu → the box → the chip; once, the echo of a typed line doesn't count, × stops it. */
@@ -3537,6 +3563,227 @@ private fun watchCheck(app: AppState, engine: SessionEngine, lab: Host, w: java.
         }
     } finally {
         sw { app.setLanguage("en"); app.toast(""); app.nav = Nav.SESSIONS }
+        closeAll()
+    }
+}
+
+/**
+ * 1.23.0: text watch and commands you didn't type (a snippet, ↑ history, Tab completion, Type into all tabs): their echo
+ * doesn't count, the output after it does; words of your own to colour (Settings → Terminal); the chip, the glance and
+ * a hint at the smallest window still leave Disconnect on screen; an ssh into the name the tab's own shell reported
+ * isn't "another" server (EN + 繁中).
+ */
+private fun batch123Check(app: AppState, engine: SessionEngine, lab: Host, w: java.awt.Window, out: File) {
+    val G = com.lulabs.consolu.desktop.session.ServerGlance
+    fun tr(k: String, vararg a: Any) = com.lulabs.consolu.desktop.i18n.tr(k, *a)
+    fun closeAll() { sw { engine.closeTabs(engine.tabObjects.map { it.id }) }; waitUntil(5_000) { engine.tabObjects.isEmpty() } }
+    fun found(n0: Int, text: String) = waitUntil(8_000) { engine.noticeLog.size > n0 && engine.noticeLog.drop(n0).any { it.second.endsWith(tr("watch.found", text)) } }
+    fun quiet(n0: Int, t: Tab?, text: String): Boolean { Thread.sleep(1_000); return engine.noticeLog.size == n0 && t?.watching == text }
+    val tp = com.lulabs.consolu.desktop.term.TerminalPrefs.get()
+    val before = tp.values
+    closeAll()
+    try {
+        for (lang in listOf("en", "zh_TW")) {
+            sw { app.setLanguage(lang); app.toast(""); app.connect(lab); app.nav = Nav.SESSIONS }
+            val t = engine.tabObjects.firstOrNull { it.host.id == lab.id }
+            ck("[$lang] 1.23 watch: tab connects", waitUntil(40_000) { live(t) })
+            t!!
+            focusPane(engine, t)
+
+            // a snippet (and the command palette: both send through sendToActive): its own echo isn't output
+            sw { engine.watchFor(t.id, "deployed") }
+            var n0 = engine.noticeLog.size
+            sw { engine.activate(t.id); engine.sendToActive("sleep 100 deployed", true) }
+            ck("[$lang] 1.23 snippet: the command ran", waitUntil(5_000) { screenOf(t).contains("sleep 100 deployed") } && waitUntil(5_000) { lines(t, "slept") >= 1 })
+            ck("[$lang] 1.23 snippet: its echo doesn't count (${engine.noticeLog.drop(n0)})", quiet(n0, t, "deployed"))
+            sw { engine.sendToActive("echo app deployed", true) }
+            ck("[$lang] 1.23 snippet: negative control: what the command prints does (${engine.noticeLog.drop(n0)})", found(n0, "deployed"))
+            ck("[$lang] 1.23 snippet: … and watching stops", waitUntil(4_000) { t.watching == null })
+
+            // ↑ brings back a command holding the text: the redrawn line doesn't count, nor Enter's echo of it
+            sw { engine.sendToActive("sleep 200 started", true) }
+            waitUntil(5_000) { lines(t, "slept") >= 2 }
+            focusPane(engine, t)
+            sw { engine.watchFor(t.id, "started") }
+            n0 = engine.noticeLog.size
+            val shown0 = screenOf(t).lines().count { it.contains("sleep 200 started") }
+            chord(KeyEvent.VK_UP)
+            ck("[$lang] 1.23 ↑ history: the line comes back", waitUntil(4_000) { screenOf(t).lines().count { it.contains("sleep 200 started") } > shown0 })
+            ck("[$lang] 1.23 ↑ history: it doesn't count (${engine.noticeLog.drop(n0)})", quiet(n0, t, "started"))
+            if (lang == "zh_TW") shot(w, File(out, "9d-watch-history-zh.png"), 200)
+            typeKeys("\n")
+            ck("[$lang] 1.23 ↑ history: it runs", waitUntil(5_000) { lines(t, "slept") >= 3 })
+            ck("[$lang] 1.23 ↑ history: … and its echo doesn't count either", quiet(n0, t, "started"))
+            sw { engine.sendToActive("echo job started", true) }
+            ck("[$lang] 1.23 ↑ history: negative control: the output after it does", found(n0, "started"))
+
+            // Tab completion: "sta" + Tab, the shell fills in "rted"
+            focusPane(engine, t)
+            sw { engine.watchFor(t.id, "started") }
+            n0 = engine.noticeLog.size
+            typeKeys("echo sta")
+            chord(KeyEvent.VK_TAB)
+            ck("[$lang] 1.23 Tab completion: the shell completes the word", waitUntil(4_000) { screenOf(t).lines().any { it.trimEnd().endsWith("$ echo started") } })
+            ck("[$lang] 1.23 Tab completion: the completed word doesn't count (${engine.noticeLog.drop(n0)})", quiet(n0, t, "started"))
+            typeKeys("\n")
+            ck("[$lang] 1.23 Tab completion: negative control: what the command prints does", found(n0, "started"))
+
+            // Type into all tabs: the other tab's echo doesn't count, its output does
+            val t2 = sw2 { engine.duplicate(t.id) }
+            ck("[$lang] 1.23 all tabs: a second tab connects", waitUntil(40_000) { live(t2) })
+            t2!!
+            sw { engine.watchFor(t2.id, "deployed"); engine.activate(t.id) }
+            focusPane(engine, t)
+            n0 = engine.noticeLog.size
+            sw { Broadcast.start(engine); t.terminal?.focus() }
+            ck("[$lang] 1.23 all tabs: on", waitUntil(3_000) { Broadcast.isOn(engine) })
+            Thread.sleep(500)
+            typeKeys("sleep 300 deployed\n")
+            ck("[$lang] 1.23 all tabs: both tabs run it", waitUntil(6_000) { lines(t, "slept") >= 4 && lines(t2, "slept") >= 1 && screenOf(t2).contains("sleep 300 deployed") })
+            ck("[$lang] 1.23 all tabs: the echo in the other tab doesn't count (${engine.noticeLog.drop(n0)})", quiet(n0, t2, "deployed"))
+            sw { Broadcast.stop() }
+            ck("[$lang] 1.23 all tabs: off", waitUntil(3_000) { !Broadcast.isOn(engine) })
+            sw { t2.terminal?.type("echo app deployed\r") }
+            ck("[$lang] 1.23 all tabs: negative control: output in that tab does", found(n0, "deployed"))
+            closeAll()
+        }
+    } finally {
+        sw { if (Broadcast.isOn(engine)) Broadcast.stop(); app.setLanguage("en"); app.toast(""); app.nav = Nav.SESSIONS }
+        closeAll()
+    }
+
+    // ---- own words to colour: the fields in Settings → Terminal, then the output
+    try {
+        sw { tp.update { it.copy(highlightWords = true, redWords = "", yellowWords = "") } }
+        val mid = content(w).let { java.awt.Point(it.x + it.width * 2 / 3, it.y + it.height / 2) }
+        for (lang in listOf("en", "zh_TW")) {
+            sw { tp.update { it.copy(redWords = "", yellowWords = "") } }
+            UiProbe.rects.remove("set-red-words"); UiProbe.rects.remove("set-yellow-words")
+            sw { app.setLanguage(lang); app.toast(""); app.nav = Nav.SETTINGS; app.settingsJump = SettingsSection.TERMINAL }
+            ck("[$lang] 1.23 own words: the fields show", waitUntil(5_000) { UiProbe.rects["set-red-words"] != null && UiProbe.rects["set-yellow-words"] != null })
+            reveal(w, "set-yellow-words", mid)
+            ck("[$lang] 1.23 own words: … inside the window", steadyRect("set-red-words") != null && inside(w, "set-red-words") && inside(w, "set-yellow-words"))
+            val red = tr("set.own_red"); val yellow = tr("set.own_yellow")
+            ck("[$lang] 1.23 own words: labels read right ($red / $yellow)",
+                if (lang == "en") red == "Also colour red" && yellow == "Also colour yellow" else red == "也標成紅色" && yellow == "也標成黃色")
+            ck("[$lang] 1.23 own words: the note is in this language", lang == "en" || tr("set.own_words.d").any { it.code > 0x2E80 })
+            ck("[$lang] 1.23 own words: a click in the red field", clickUntil(w, "set-red-words", 3_000) { sw2 { java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().focusOwner != null } })
+            Thread.sleep(300)
+            // "oom" as well, so "room" and oom.log below are real negatives (whole words only)
+            typeKeys("oomkilled, oom, out of memory")
+            ck("[$lang] 1.23 own words: typing there saves it (${tp.values.redWords})", waitUntil(3_000) { tp.values.redWords == "oomkilled, oom, out of memory" })
+            ck("[$lang] 1.23 own words: a click in the yellow field", clickUntil(w, "set-yellow-words", 3_000) { true })
+            Thread.sleep(300)
+            typeKeys("retrying")
+            ck("[$lang] 1.23 own words: … and the yellow one (${tp.values.yellowWords})", waitUntil(3_000) { tp.values.yellowWords == "retrying" })
+            if (lang == "zh_TW") shot(w, File(out, "9e-own-words-setting-zh.png"), 200)
+
+            sw { app.nav = Nav.SESSIONS; app.connect(lab) }
+            val t = engine.tabObjects.firstOrNull { it.host.id == lab.id }
+            ck("[$lang] 1.23 own words: tab connects", waitUntil(40_000) { live(t) })
+            val hl = t?.terminal?.highlights
+            fun marked() = hl?.marked().orEmpty()
+            fun wordsOf(line: String) = marked().filter { it.first == line }.map { it.second }
+            val bad = "pod web1 OOMKilled, retrying"
+            val slow = "connect: retrying in 5s"
+            val fine = "cat /var/log/oom.log /var/log/oomkilled.log"
+            val room = "room for more"
+            sw { t?.terminal?.type("echo $bad\r") }
+            // a line gets one colour: its first red word (a red word of yours wins over a yellow one)
+            ck("[$lang] 1.23 own words: a red word of yours is coloured (${marked()})", waitUntil(5_000) { wordsOf(bad) == listOf(listOf("OOMKilled")) })
+            sw { t?.terminal?.type("echo $slow\r") }
+            ck("[$lang] 1.23 own words: … and a yellow one", waitUntil(5_000) { wordsOf(slow) == listOf(listOf("retrying")) })
+            val lv = hl?.let { h -> sw2 { h.markedLevels() } }.orEmpty()
+            ck("[$lang] 1.23 own words: … red and yellow (${lv.filter { it.first == bad || it.first == slow }})",
+                lv.filter { it.first == bad }.map { it.second } == listOf(OutputWords.Level.ERROR) && lv.filter { it.first == slow }.map { it.second } == listOf(OutputWords.Level.WARNING))
+            sw { t?.terminal?.type("echo kernel: Out of memory\r") }
+            ck("[$lang] 1.23 own words: a phrase of several words", waitUntil(5_000) { wordsOf("kernel: Out of memory") == listOf(listOf("Out of memory")) })
+            sw { t?.terminal?.type("echo $fine\r"); t?.terminal?.type("echo $room\r") }
+            waitUntil(5_000) { lines(t, fine) >= 1 && lines(t, room) >= 1 }
+            ck("[$lang] 1.23 own words: negative control: file names and \"room\" aren't coloured by \"oom\" (${marked()})", settled(t, 400, 5_000) && wordsOf(fine).all { it.isEmpty() } && wordsOf(room).all { it.isEmpty() })
+            sw { t?.terminal?.type("echo oom score 900\r") }
+            ck("[$lang] 1.23 own words: … while \"oom\" on its own is (${marked()})", waitUntil(5_000) { wordsOf("oom score 900") == listOf(listOf("oom")) })
+            // a word added later colours a line already on screen (once typing in the field pauses)
+            val disk = "disk slow"
+            sw { t?.terminal?.type("echo $disk\r") }
+            waitUntil(5_000) { lines(t, disk) >= 1 }
+            ck("[$lang] 1.23 own words: before \"slow\" is added, the line is plain (${marked()})", settled(t, 400, 5_000) && wordsOf(disk).all { it.isEmpty() })
+            sw { tp.update { it.copy(yellowWords = "retrying, slow") } }
+            ck("[$lang] 1.23 own words: added, the line already shown turns yellow (${marked()})",
+                waitUntil(6_000) { wordsOf(disk) == listOf(listOf("slow")) && hl?.let { h -> sw2 { h.markedLevels() } }.orEmpty().filter { it.first == disk }.map { it.second } == listOf(OutputWords.Level.WARNING) })
+            if (lang == "zh_TW") shot(w, File(out, "9f-own-words-zh.png"), 200)
+            // a Chinese word, set in Settings the way a Chinese keyboard would
+            sw { tp.update { it.copy(redWords = "oomkilled, 逾時") } }
+            sw { t?.terminal?.type("echo 連線逾時\r") }
+            ck("[$lang] 1.23 own words: a Chinese word (${marked()})", waitUntil(5_000) { wordsOf("連線逾時").singleOrNull()?.singleOrNull()?.replace(OutputWords.DWC.toString(), "") == "逾時" })
+            // emptied: only the built-in list is left, the lines already shown lose the colour
+            sw { tp.update { it.copy(redWords = "", yellowWords = "") } }
+            ck("[$lang] 1.23 own words: emptied, the colours go (${marked()})", waitUntil(5_000) { wordsOf(bad).all { it.isEmpty() } && wordsOf("連線逾時").all { it.isEmpty() } })
+            // off: the fields are kept but not used
+            sw { tp.update { it.copy(redWords = "oomkilled", highlightWords = false) } }
+            ck("[$lang] 1.23 own words: with colouring off, not even yours", waitUntil(5_000) { marked().isEmpty() })
+            sw { tp.update { it.copy(highlightWords = true) } }
+            ck("[$lang] 1.23 own words: on again, back", waitUntil(5_000) { wordsOf(bad) == listOf(listOf("OOMKilled")) })
+            closeAll()
+        }
+    } finally {
+        sw { tp.update { before }; app.setLanguage("en"); app.toast(""); app.nav = Nav.SESSIONS }
+        closeAll()
+    }
+
+    // ---- the smallest window: chip + glance + a hint still leave Disconnect; the tab's own reported name isn't "another"
+    val glance = "@L\n0.42 0.30 0.25 1/123 4567\n@M\nMemTotal: 8000000 kB\nMemAvailable: 4000000 kB\n@C\n4\n@D\nFilesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 100 61 39 61% /\n"
+    val size0 = sw2 { w.size }
+    G.everyMs = 1_500
+    homeName = "quiet-box"
+    try {
+        for (lang in listOf("en", "zh_TW")) {
+            glanceAnswer = glance
+            sw { tp.update { it.copy(serverGlance = true) }; app.setLanguage(lang); app.toast(""); app.connect(lab); app.nav = Nav.SESSIONS }
+            val t = engine.tabObjects.firstOrNull { it.host.id == lab.id }
+            ck("[$lang] 1.23 narrow: tab connects", waitUntil(40_000) { live(t) })
+            t!!
+            sw { w.setSize(com.lulabs.consolu.desktop.platform.WindowMemory.MIN_W, w.height); w.validate() }
+            ck("[$lang] 1.23 narrow: the window is at its smallest width (${sw2 { w.width }})", waitUntil(4_000) { sw2 { w.width } <= com.lulabs.consolu.desktop.platform.WindowMemory.MIN_W + 2 })
+            sw { engine.watchFor(t.id, "a fairly long line of text to wait for in the output") }
+            ck("[$lang] 1.23 narrow: chip and glance both show", waitUntil(10_000) { "watch-chip" in UiProbe.shown && "server-glance" in UiProbe.shown })
+            steadyRect("watch-chip")
+            at(w, "watch-chip")?.let { move(java.awt.Point(it.x + 20, it.y + 20)); move(it) }
+            ck("[$lang] 1.23 narrow: hovering the chip shows its hint (${UiProbe.texts["chrome-hint"]})", waitUntil(4_000) { UiProbe.texts["chrome-hint"] == tr("watch.chip.hint", "a fairly long line of text to wait for in the output") })
+            Thread.sleep(600)
+            ck("[$lang] 1.23 narrow: Disconnect is still inside the window (${UiProbe.rects["session-disconnect"]})", steadyRect("session-disconnect") != null && inside(w, "session-disconnect"))
+            ck("[$lang] 1.23 narrow: … and so is the chip's ×", inside(w, "watch-stop"))
+            if (lang == "zh_TW") shot(w, File(out, "9g-narrow-chip-zh.png"), 200)
+            move(java.awt.Point(content(w).x + 40, content(w).y + content(w).height / 2))
+            sw { engine.stopWatch(t.id); w.setSize(size0); w.validate() }
+            waitUntil(4_000) { sw2 { w.width } >= size0.width - 2 }
+
+            // the tab's shell reports its machine as quiet-box (not the saved name or address): an ssh to quiet-box, a
+            // shell that reports nothing itself, is this same server
+            val plain = tr("glance.load", "0.42") + " · " + tr("glance.mem", 50) + " · " + tr("glance.disk", 61)
+            ck("[$lang] 1.23 own name: the glance is plain (${UiProbe.texts["server-glance"]})", waitUntil(10_000) { UiProbe.texts["server-glance"] == plain })
+            ck("[$lang] 1.23 own name: the tab's shell reported quiet-box (${t.cwdHost})", waitUntil(4_000) { t.cwdHost == "quiet-box" })
+            // typed for real: telling that the shell went into another ssh goes by what you type
+            ck("[$lang] 1.23 own name: the terminal has the keyboard", focusPane(engine, t))
+            typeKeys("ssh quiet-box\n")
+            ck("[$lang] 1.23 own name: the shell is on quiet-box", waitUntil(5_000) { lines(t, "Welcome to quiet-box") >= 1 } && waitUntil(4_000) { t.terminal?.nested?.away() != null })
+            Thread.sleep(2_500)
+            ck("[$lang] 1.23 own name: not named as another server (${UiProbe.texts["server-glance"]})", UiProbe.texts["server-glance"] == plain)
+            sw { t.terminal?.type("exit\r") }
+            waitUntil(5_000) { screenOf(t).contains("Connection to quiet-box closed") }
+            // negative control: a server of another name: the figures are named as the tab's
+            focusPane(engine, t)
+            typeKeys("ssh quiet-db2\n")
+            ck("[$lang] 1.23 own name: negative control: another server, the figures say whose (${UiProbe.texts["server-glance"]})",
+                waitUntil(6_000) { UiProbe.texts["server-glance"] == G.text(G.parse(glance)!!, G.prefix(t.host.displayName)) })
+            sw { t.terminal?.type("exit\r") }
+            closeAll()
+        }
+    } finally {
+        glanceAnswer = null
+        homeName = "localhost"
+        G.everyMs = G.EVERY_MS
+        sw { w.setSize(size0); tp.update { before }; app.setLanguage("en"); app.toast(""); app.nav = Nav.SESSIONS }
         closeAll()
     }
 }

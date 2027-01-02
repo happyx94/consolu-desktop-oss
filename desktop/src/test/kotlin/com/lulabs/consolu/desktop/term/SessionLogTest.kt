@@ -120,4 +120,16 @@ class SessionLogTest {
         assertTrue(LogIo.drain())
         assertEquals((1..21).toList(), seen.toList())
     }
+
+    /** 1.23.0: a stray C1 character (mis-decoded text) doesn't silence the log; a string that never ends is given up on. */
+    @Test fun strayBytesDontStopTheLog() {
+        assertEquals("nave\nok\n", strip("na\u009eve\r\nok\r\n"))
+        assertEquals("a b\n", strip("a \u009b\u0090\u0098\u009fb\r\n"))
+        // U+009D is a title to the terminal too, ended by BEL
+        assertEquals("ok\n", strip("\u009d0;title\u0007ok\r\n"))
+        // CAN ends a sequence; a CSI that never ends is dropped after a while
+        assertEquals("ok\n", strip("\u001b]0;t\u0018ok\r\n"))
+        assertTrue(strip("\u001b[" + "1;".repeat(40) + "\r\nok\r\n").endsWith("ok\n"))
+        assertTrue(strip("\u001b]0;" + "t".repeat(TextWatch.STR_MAX + 5) + "\r\nok\r\n").endsWith("ok\n"))
+    }
 }

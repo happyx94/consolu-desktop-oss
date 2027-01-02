@@ -187,15 +187,20 @@ private fun WatchChip(engine: SessionEngine, tab: Tab, text: String, onHint: (St
     val hover = remember { MutableInteractionSource() }
     val hovered by hover.collectIsHoveredAsState()
     val hint = tr("watch.chip.hint", text)
-    LaunchedEffect(hovered, hint) { if (hovered) onHint(hint) else onHint(null) }
+    // 1.23.0 (review N10): only its own hint, as the server glance does: showing up doesn't clear another one
+    var showing by remember { mutableStateOf(false) }
+    LaunchedEffect(hovered, hint) {
+        if (hovered) { onHint(hint); showing = true } else if (showing) { onHint(null); showing = false }
+    }
     val hintTo = androidx.compose.runtime.rememberUpdatedState(onHint)
-    DisposableEffect(Unit) { onDispose { if (hovered) hintTo.value(null) } }
+    DisposableEffect(Unit) { onDispose { if (showing) hintTo.value(null) } }
     com.lulabs.consolu.desktop.ui.common.ProbeShown("watch-chip")
     if (UiProbe.enabled) androidx.compose.runtime.SideEffect { UiProbe.texts["watch-chip"] = tr("watch.chip", text) }
     Row(Modifier.padding(horizontal = 4.dp).height(24.dp).clip(RoundedCornerShape(12.dp)).background(t.accentSoft).hoverable(hover)
         .probe("watch-chip").semantics { contentDescription = hint }.padding(start = 10.dp, end = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        // 1.23.0 (review N5): short enough that the chip, the glance and a hint still leave Disconnect in a 960 px window
         Text(tr("watch.chip", text), color = t.accentText, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.widthIn(max = 200.dp))
+            modifier = Modifier.widthIn(max = 160.dp))
         Box(Modifier.size(20.dp).clip(CircleShape).clickable { engine.stopWatch(tab.id); onHint(null) }.probe("watch-stop"), contentAlignment = Alignment.Center) {
             Icon(Icons.Outlined.Close, tr("watch.menu.stop"), Modifier.size(12.dp), tint = t.accentText)
         }
@@ -339,7 +344,7 @@ private fun ChromeRow(engine: SessionEngine, active: Tab?) {
         }
         AnimatedVisibility(hint != null && !engine.shell.snackShowing(), enter = fadeIn(tween(ANIM_MS)), exit = fadeOut(tween(ANIM_MS))) {
             Text(hint ?: "", color = t.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 420.dp).padding(horizontal = 8.dp))
+                modifier = Modifier.widthIn(max = if (active?.watching != null) 240.dp else 420.dp).padding(horizontal = 8.dp))
         }
         if (active != null) TabActions(engine, active) { hint = it }
     }
@@ -551,14 +556,14 @@ private fun TabActions(engine: SessionEngine, tab: Tab, onHint: (String?) -> Uni
             val shown = engine.panelOwner(tab.group)?.takeIf { it === tab || it.state == TabState.CONNECTED }?.panel ?: SidePanel.NONE
             tab.watching?.let { w -> WatchChip(engine, tab, w, onHint) }
             // 1.20.0: the server at a glance (load, memory, disk), details in the hint
-            rememberServerGlance(engine, tab)?.let { g -> ServerGlanceText(g, rememberAway(tab), tab.host.displayName, tab.host.hostname, onHint) }
+            rememberServerGlance(engine, tab)?.let { g -> ServerGlanceText(g, rememberAway(tab), tab.host.displayName, tab.host.hostname, tab.cwdHost, onHint) }
             ChromeIcon(Icons.Outlined.Folder, tr("session.panel.files"), keyLabel(com.lulabs.consolu.desktop.term.AppShortcut.FILES), shown == SidePanel.FILES, onHint, toggle = true) { engine.activate(tab.id); engine.toggleFiles() }
             // 1.12.0: forwards at a glance: a badge on the button (how many listen, "!" when one failed), the ports in its hint
             val glance = rememberForwardGlance(engine, tab.group)
             ChromeIcon(Icons.Outlined.SettingsEthernet, tr("session.panel.forwards"), keyLabel(com.lulabs.consolu.desktop.term.AppShortcut.FORWARDS), shown == SidePanel.FORWARDS, onHint, toggle = true,
                 badge = glance.badge, badgeErr = glance.failed.isNotEmpty(), extra = com.lulabs.consolu.desktop.fwd.ForwardGlance.text(glance), probeName = "fwd-button") { engine.activate(tab.id); engine.toggleForwards() }
             Box(Modifier.padding(horizontal = 4.dp).width(1.dp).height(20.dp).background(t.line))
-            ChromeIcon(Icons.Outlined.LinkOff, tr("session.disconnect"), keyLabel(com.lulabs.consolu.desktop.term.AppShortcut.DISCONNECT), false, onHint) { engine.requestDisconnect(tab.id) }
+            ChromeIcon(Icons.Outlined.LinkOff, tr("session.disconnect"), keyLabel(com.lulabs.consolu.desktop.term.AppShortcut.DISCONNECT), false, onHint, probeName = "session-disconnect") { engine.requestDisconnect(tab.id) }
         }
         // 0.1.20: while reconnecting, the pane's strip carries Cancel / Reconnect now (no second Cancel up here)
         TabState.CONNECTING -> if (tab.info?.state != SessionState.RECONNECTING) {
@@ -636,8 +641,9 @@ private fun rememberAway(tab: Tab): String? {
  * An ssh back into the tab's own server ([host] or [address]) isn't "another" one: the figures are that shell's.
  */
 @Composable
-private fun ServerGlanceText(g: ServerGlance.Glance, away0: String?, host: String, address: String, onHint: (String?) -> Unit) {
-    val away = away0?.takeUnless { ServerGlance.sameHost(it, host) || ServerGlance.sameHost(it, address) }
+private fun ServerGlanceText(g: ServerGlance.Glance, away0: String?, host: String, address: String, own: String?, onHint: (String?) -> Unit) {
+    // 1.23.0 (review N8): nor is one that reports the same name the tab's own shell reported ([own], e.g. ip-10-0-0-5)
+    val away = away0?.takeUnless { ServerGlance.sameHost(it, host) || ServerGlance.sameHost(it, address) || (own != null && ServerGlance.sameHost(it, own)) }
     val t = LocalTokens.current
     val hover = remember { MutableInteractionSource() }
     val hovered by hover.collectIsHoveredAsState()

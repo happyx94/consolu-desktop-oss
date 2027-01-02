@@ -51,6 +51,9 @@ class TerminalPrefs private constructor(internal val file: File?) {
         val highlightWords: Boolean = true,
         /** 1.20.0: the connected tab shows its server's load, memory and disk above the terminal ([com.lulabs.consolu.desktop.session.ServerGlance]). */
         val serverGlance: Boolean = true,
+        /** 1.23.0: words of the user's own coloured red / yellow too, comma-separated ([OutputWords.Extra]). */
+        val redWords: String = "",
+        val yellowWords: String = "",
     )
 
     var values by mutableStateOf(load())
@@ -66,7 +69,8 @@ class TerminalPrefs private constructor(internal val file: File?) {
                 fontFamily = it.fontFamily.ifBlank { DEFAULT_FAMILY },
                 theme = if (it.theme == TermThemes.AUTO || TermThemes.byId(it.theme) != null) it.theme else TermThemes.AUTO,
                 bell = if (it.bell in BELLS) it.bell else BELL_FLASH, rightClick = if (it.rightClick in RIGHTS) it.rightClick else RIGHT_MENU,
-                cursorStyle = if (it.cursorStyle in CURSORS) it.cursorStyle else CURSOR_BLOCK)
+                cursorStyle = if (it.cursorStyle in CURSORS) it.cursorStyle else CURSOR_BLOCK,
+                redWords = it.redWords.replace('\n', ' ').take(MAX_WORDS_TEXT), yellowWords = it.yellowWords.replace('\n', ' ').take(MAX_WORDS_TEXT))
         }
         if (v == values) return
         values = v
@@ -100,6 +104,8 @@ class TerminalPrefs private constructor(internal val file: File?) {
                 pasteRunsLine = p.getProperty("pasteRunsLine")?.toBoolean() ?: d.pasteRunsLine,
                 highlightWords = p.getProperty("highlightWords")?.toBoolean() ?: d.highlightWords,
                 serverGlance = p.getProperty("serverGlance")?.toBoolean() ?: d.serverGlance,
+                redWords = p.getProperty("redWords")?.take(MAX_WORDS_TEXT) ?: d.redWords,
+                yellowWords = p.getProperty("yellowWords")?.take(MAX_WORDS_TEXT) ?: d.yellowWords,
             )
         } catch (_: Exception) { Values() }
     }
@@ -119,6 +125,7 @@ class TerminalPrefs private constructor(internal val file: File?) {
             p["pasteRunsLine"] = v.pasteRunsLine.toString()
             p["highlightWords"] = v.highlightWords.toString()
             p["serverGlance"] = v.serverGlance.toString()
+            p["redWords"] = v.redWords; p["yellowWords"] = v.yellowWords
             f.parentFile?.mkdirs()
             // File.renameTo never replaces an existing file on Windows: write through AtomicFiles like the other stores
             val text = java.io.StringWriter().also { p.store(it, "Consolu terminal") }.toString()
@@ -128,6 +135,8 @@ class TerminalPrefs private constructor(internal val file: File?) {
 
     companion object {
         const val DEFAULT_FAMILY = "Cascadia Mono"
+        /** 1.23.0: the longest list of own words kept (as typed). */
+        const val MAX_WORDS_TEXT = 2_600
         const val MIN_SIZE = 8
         const val MAX_SIZE = 36
         const val MIN_SCROLLBACK = 500

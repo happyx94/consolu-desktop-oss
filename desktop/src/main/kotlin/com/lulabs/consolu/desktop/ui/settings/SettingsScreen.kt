@@ -253,6 +253,14 @@ private fun TerminalCard(modifier: Modifier = Modifier, toast: (String) -> Unit 
         Line(tr("set.highlight_words")) {
             Segmented(listOf(true to tr("common.on"), false to tr("common.off")), v.highlightWords, { on -> tp.update { it.copy(highlightWords = on) } }, Modifier.probe("set-highlight-words"))
         }
+        // 1.23.0: words of your own to colour too (comma-separated), red or yellow
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Field(v.redWords, { s -> tp.update { it.copy(redWords = s) } }, tr("set.own_red"), Modifier.weight(1f), placeholder = tr("set.own_red.ph"),
+                enabled = v.highlightWords, inputModifier = Modifier.probe("set-red-words"))
+            Field(v.yellowWords, { s -> tp.update { it.copy(yellowWords = s) } }, tr("set.own_yellow"), Modifier.weight(1f), placeholder = tr("set.own_yellow.ph"),
+                enabled = v.highlightWords, inputModifier = Modifier.probe("set-yellow-words"))
+        }
+        MutedText(tr("set.own_words.d"))
         // 1.20.0
         Line(tr("set.server_glance")) {
             Segmented(listOf(true to tr("common.on"), false to tr("common.off")), v.serverGlance, { on -> tp.update { it.copy(serverGlance = on) } }, Modifier.probe("set-server-glance"))
