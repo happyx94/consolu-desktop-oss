@@ -3215,12 +3215,20 @@ Filesystem     1024-blocks     Used Available Capacity Mounted on
                 com.lulabs.consolu.desktop.i18n.tr("glance.disk", 61)
             ck("[$lang] glance: load, memory and disk show above the terminal (${UiProbe.texts["server-glance"]})",
                 waitUntil(10_000) { "server-glance" in UiProbe.shown && UiProbe.texts["server-glance"] == want })
-            ck("[$lang] glance: it is inside the window", inside(w, "server-glance"))
+            // 1.25.0: the first frame that shows the glance can report its place before the row is laid out (seen once on the
+            // Windows runner: shown and "outside" in the same millisecond), so wait for its place to settle
+            steadyRect("server-glance")
+            ck("[$lang] glance: it is inside the window (${UiProbe.rects["server-glance"]})", waitUntil(3_000) { inside(w, "server-glance") })
             ck("[$lang] glance: calm colour at 61% (${UiProbe.texts["server-glance-busy"]})", UiProbe.texts["server-glance-busy"] == "false")
-            // hover: the details in the hint
-            at(w, "server-glance")?.let { move(it) }
+            // hover: the details in the hint (where the glance is now; the mouse leaves and comes back if the first move is lost)
             val hint = UiProbe.texts["server-glance-hint"].orEmpty()
-            ck("[$lang] glance: hovering shows the hint (${UiProbe.texts["chrome-hint"]})", hint.isNotEmpty() && waitUntil(3_000) { UiProbe.texts["chrome-hint"] == hint })
+            var hovered = false
+            for (i in 1..3) {
+                steadyRect("server-glance")
+                at(w, "server-glance")?.let { move(java.awt.Point(it.x + 30, it.y + 40)); move(it) }
+                if (hint.isNotEmpty() && waitUntil(3_000) { UiProbe.texts["chrome-hint"] == hint }) { hovered = true; if (i > 1) println("note: glance hover took $i tries"); break }
+            }
+            ck("[$lang] glance: hovering shows the hint (${UiProbe.texts["chrome-hint"]})", hovered)
             ck("[$lang] glance: the hint gives cores, GB and free space ($hint)",
                 hint.contains("4") && hint.contains("3.1") && hint.contains("7.6") && hint.contains("15.3"))
             shot(w, File(out, "90-glance-$lang.png"), 200)
