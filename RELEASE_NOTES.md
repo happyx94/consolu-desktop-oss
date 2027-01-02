@@ -1,3 +1,79 @@
+# Consolu for Windows 1.25.0
+
+Consolu can tell you when a tab's output stops, for the jobs whose last line you don't know.
+
+## New
+
+- **Tell me when it goes quiet.** Right-click a tab and choose **Tell me when it goes quiet**. Once output has started coming, Consolu tells you the first time nothing new has shown for 30 seconds: a notice in the window, or a Windows notification and a flashing taskbar button when you're in another app, and a dot on the tab if it's in the back. It's for builds, installs and copies that print as they go, where **Tell me when text shows** needs the last line in advance, and for places Consolu can't see a command finish, such as inside tmux or another ssh. A progress bar redrawing itself keeps it busy; tmux's status-bar clock doesn't. A **Waiting for quiet** chip above the terminal shows it's waiting, and its × (or **Stop waiting for quiet** in the same menu) stops it. While **Tell me when text shows** is on too, its chip shows and the wait is named in its hint.
+
+## Improved
+
+- In a window too narrow to show even a few letters of the **Watching: …** chip, the chip now hides instead of pushing past the buttons on the right; the tab menu still stops the watch.
+- The terminal and the right-click menus now try Windows' Chinese fonts from one list, in the same order.
+
+## Tested on every build
+
+On top of the 1.24.0 checks, each build now also goes through, in the real window in English and 繁體中文:
+
+- the tab menu's **Tell me when it goes quiet**, clicked where it is: the chip shows inside the window; nothing is said while nothing has moved, nor while lines keep coming; it's said once, in the window's language, a few seconds after they stop; a status-bar clock redrawn every second doesn't hold it back; × and the menu's Stop end it, and a tab in the back gets its notice and its dot
+- the window checks run on a 1920×1200 and on a 1280×688 screen
+
+## Known issues
+
+- Log times are this PC's local time when the line reached Consolu, not the server's. A log that's already running keeps the format it started with.
+- The server glance reads Linux's /proc and `df`, so it shows on Linux servers (and WSL), not on Windows, macOS or BSD servers. After three answers without /proc it stops for that tab and tries again once every 5 minutes (a slow answer doesn't count). It shows the root disk (`/`) only (in a chroot or OpenVZ container without a `/` line, the last disk `df` lists), and load is the 1-minute average. Inside a container, load and memory are usually the host machine's, not the container's. Inside a nested `ssh` it still shows the tab's own server, named in the text (a long name is cut short; the hint has it in full) and amber there only for a full disk. An `ssh` back into the tab's own server by its saved name, its address or the name its shell reported counts as the same server. It runs one short command on the tab's connection every 15 seconds, only for the tab in front while Consolu is the active window; a server set to close idle connections counts that as activity, so the tab may not look idle to it.
+- **Tell me when text shows** watches one tab's own output for one piece of text and tells you once, then stops. It matches within a line (text split over two lines doesn't count) and ignores case. The line you're typing is open from your first key until Enter and the end of its echo (the output line that shows what you typed; if the shell never shows it, 200 lines or 30 seconds later); Ctrl+C and Ctrl+U close it. While it's open, a match doesn't count if that line holds the text, or if you used a key that makes the shell redraw the line (↑, Tab, the arrow keys, Ctrl+R and other Ctrl keys), since the shell can then put any text there. So a background job printing the text right then is missed. That includes a stray arrow or Ctrl key pressed while a command such as `tail -f` is running: counting pauses until you press Enter. Keys in a full-screen program (vim, less) don't count as editing a line. It isn't kept when Consolu closes, and text a full-screen program (top, vim) puts on screen piece by piece may not match.
+- **Tell me when it goes quiet** waits for a new line, or a line redrawn from its start (a progress bar), and says so once when none has come for 30 seconds. A job that thinks for longer than that without printing (a long link step, a slow mirror) counts as quiet. Full-screen programs that keep redrawing (top, htop, `watch`) may never go quiet, or may go quiet while they're still running. tmux's status-bar clock doesn't keep it busy, but another status bar or clock that redraws with line breaks can. Nothing counts until the output has moved once after you ask, so asking at an idle prompt waits for the next command. The wait keeps going across a reconnect and starts over with the new shell: its login text counts as output, so you're told about 30 seconds after the new shell settles, even if the job ended with the old connection. It isn't kept when Consolu closes.
+- Telling a command you typed from its output works best with the lines in Settings → Terminal. Without them (and on bash older than 4.4, which can't mark where output starts), output is coloured as it arrives, but a typed command line can still be coloured once it has run; text at the prompt before Enter never is.
+- A localhost address opened with Ctrl+click keeps its port forward until you stop it in Port forwards or the tab closes. A link printed while the shell was inside another ssh opens as it is, since that localhost isn't this tab's server. Only addresses printed as text are forwarded; a link whose target is hidden behind other text (OSC 8) opens as before. An address with a backslash, or with `|` or `{` in the host name, still isn't a link.
+- The built-in words are a fixed set (error, failed, fatal, denied, refused, warning, deprecated and a few more, plus 錯誤, 失敗 and 警告); add your own in Settings → Terminal, where the colouring can also be turned off. A line gets one colour: its first red word, or its first yellow word when it has no red one. A word the program printed in its own colour keeps that colour.
+- When Connect all holds a host back until the one before it has signed in, a sign-in still open after a minute stops holding up the rest.
+- Telling that the shell is inside another ssh is a best guess from what you type and what the shell prints. `ssh host command` (a one-off command) doesn't count as being there, and printing a line that reads exactly like "Connection to host closed." counts as leaving. It can't see an ssh end that prints nothing (`ssh -q`, `LogLevel QUIET`, Ctrl+C at the password or host-key prompt), and it can't see ssh run inside tmux or screen. If the guess is wrong, the notice's buttons still open the path on this server, or clear the guess with **I'm back on …**.
+- A relative path is read from the folder the shell last reported when the line was printed. In `cd somewhere && make`, the shell reports the new folder only after the whole line ran, so relative paths that command printed are read from the folder before the `cd`. Absolute and `~/` paths aren't affected.
+- Open in default app compares content only for files up to 2 MB (saves) and 64 MB (the server check); bigger files still go by size and time. While the tab is disconnected, saves stay on the PC; they're sent when the tab reconnects, and a closed tab leaves them in the temp folder (Show in folder), where they're removed a week later.
+- The installer is not code-signed yet, so Windows SmartScreen may warn on first install. Choose **More info → Run anyway** to continue.
+- Keeping the PC awake stops the idle timer, not a closed lid or the power button. On laptops with Modern Standby, Windows may still pause apps once the screen turns off; keep the screen on for a long transfer there.
+- Scrollbar marks, command times, Jump and Copy last output only know about commands run since the tab opened, and need the shell to mark them (see Settings → Terminal).
+- Copying a wrapped line where a wide character (Chinese, Japanese, Korean) didn't fit in the last column adds a space before it. The terminal stores that empty cell as an ordinary space, so it can't be told apart from one you typed.
+
+# Consolu for Windows 1.25.0（繁體中文）
+
+分頁的輸出停下來時，Consolu 可以通知你，適合那些不知道最後一行會是什麼的工作。
+
+## 新功能
+
+- **輸出停下來時通知我。** 在分頁上按右鍵，選 **輸出停下來時通知我**。輸出開始之後，只要連續 30 秒沒有新內容，Consolu 就會通知你一次：在視窗裡顯示通知；你在用別的程式時，改用 Windows 通知並讓工作列按鈕閃爍；分頁在後面時，分頁上會多一個點。適合邊跑邊印的建置、安裝和複製：**出現指定文字時通知我** 得先知道最後一行，而在 tmux 或另一個 ssh 裡，Consolu 也看不到指令何時結束。進度列在重畫時算是還在忙，tmux 狀態列的時鐘則不算。終端機上方的 **等待輸出停下** 標籤表示正在等待，按它的 ×（或同一個選單裡的 **不再等待輸出停下**）就會停止。**出現指定文字時通知我** 也開著時，會顯示它的標籤，等待輸出停下的事寫在它的提示裡。
+
+## 改進
+
+- 視窗窄到 **等待中：…** 標籤連幾個字都放不下時，標籤會先隱藏，不再擠到右邊的按鈕外面；分頁選單仍然可以停止等待。
+- 終端機和右鍵選單現在從同一份清單、依相同順序選用 Windows 的中文字型。
+
+## 每個版本都會測試
+
+除了 1.24.0 的檢查，每個版本現在還會在真實視窗裡（英文和繁體中文）測試：
+
+- 在分頁選單實際點選 **輸出停下來時通知我**：標籤顯示在視窗內；輸出還沒動過時不會通知，一直有新行時也不會；新行停下幾秒後，用視窗的語言通知一次；每秒重畫的狀態列時鐘不會讓它一直等下去；按 × 或選單裡的停止都會結束等待；在後面的分頁也會收到通知並多一個點
+- 視窗檢查會在 1920×1200 和 1280×688 兩種螢幕上各跑一次
+
+## 已知問題
+
+- 記錄裡的時間是這台電腦收到那一行時的本地時間，不是伺服器的時間。已經在記錄中的檔案，會維持開始時的格式。
+- 伺服器狀況是讀取 Linux 的 /proc 和 `df`，所以只在 Linux 伺服器（和 WSL）上顯示，Windows、macOS、BSD 伺服器不會。連續三次回應裡沒有 /proc 就暫停那個分頁，之後每 5 分鐘再試一次（回應太慢不算）。磁碟只顯示根目錄（`/`；在沒有 `/` 那一行的 chroot 或 OpenVZ 容器裡，顯示 `df` 列出的最後一個磁碟），負載是 1 分鐘平均值。在容器裡，負載和記憶體通常是主機的，不是容器本身的。在分頁裡再 `ssh` 到別台時，顯示的仍是分頁本身的伺服器，文字會標出它的名稱（名稱太長會截短，提示裡有完整名稱），只有磁碟快滿時才會變成琥珀色。用儲存的名稱、位址或它的 shell 回報的名稱 `ssh` 回分頁本身的伺服器，算是同一台。它每 15 秒在分頁的連線上執行一個簡短指令，只針對目前顯示的分頁，而且只在 Consolu 是目前使用中的視窗時；設定成關閉閒置連線的伺服器會把它算成有活動，所以這個分頁可能不會被當成閒置。
+- **出現指定文字時通知我** 只看一個分頁自己的輸出、只等一段文字，通知一次後就停止。文字要在同一行裡（分在兩行不算），不分大小寫。你正在輸入的那一行，從第一個按鍵開始，到按下 Enter、它的回顯結束為止都算是「開著」（回顯就是輸出裡顯示你輸入內容的那一行；shell 一直沒有顯示的話，200 行或 30 秒後結束）；按 Ctrl+C 或 Ctrl+U 會結束它。這段期間，如果那一行含有這段文字，或你按了會讓 shell 重畫那一行的鍵（↑、Tab、方向鍵、Ctrl+R 等 Ctrl 組合鍵），比對到的都不算，因為這時 shell 可能把任何文字放上去。所以背景工作剛好在這時印出它會被漏掉。在 `tail -f` 之類的指令執行時不小心按到方向鍵或 Ctrl 組合鍵也一樣：要按一次 Enter 才會重新開始比對。全螢幕程式（vim、less）裡的按鍵不算是在編輯這一行。關閉 Consolu 後不會保留，全螢幕程式（top、vim）一段一段畫在畫面上的文字也可能比對不到。
+- **輸出停下來時通知我** 等的是新的一行，或從行首重畫的一行（進度列）；連續 30 秒都沒有，就通知你一次。超過 30 秒都沒印東西的工作（很久的連結步驟、很慢的鏡像站）會被當成停下來了。一直重畫畫面的全螢幕程式（top、htop、`watch`）可能一直不會停下，也可能還在跑就被當成停下。tmux 狀態列的時鐘不會讓它以為還在忙，但其他用換行重畫的狀態列或時鐘可能會。要求之後，輸出要先動過一次才開始算，所以在閒置的提示字元要求時，會等到下一個指令。重新連線後會繼續等，並從新的 shell 重新算起：登入時印出的文字也算輸出，所以新的 shell 安靜下來約 30 秒後就會通知你，即使工作已經隨舊連線結束。關閉 Consolu 後不會保留。
+- 要分辨你輸入的指令和它的輸出，最好加上「設定 → 終端機」裡的那幾行。沒有這幾行時（以及 4.4 以前的 bash，它無法標出輸出從哪裡開始），輸出一印出就會上色，但指令執行後那一行仍可能上色；按 Enter 之前在提示字元輸入的文字則一律不會上色。
+- 用 Ctrl+點選開啟的 localhost 網址，它的連接埠轉送會一直開著，直到你在「連接埠轉送」停止它或關閉分頁。shell 在另一個 ssh 裡時印出的網址會照原樣開啟，因為那裡的 localhost 不是這個分頁的伺服器。只有以文字印出的網址會轉送；目標藏在其他文字後面的連結（OSC 8）照舊開啟。含有反斜線，或主機名稱裡有 `|`、`{` 的網址仍然不是連結。
+- 內建會上色的字是固定的一組（error、failed、fatal、denied、refused、warning、deprecated 等，以及錯誤、失敗、警告）；可以在「設定 → 終端機」加上你自己的字詞，也可以在那裡關閉上色。一行只會有一種顏色：它的第一個紅色字，沒有紅色字時是第一個黃色字。程式自己上色的字維持原本的顏色。
+- 「全部連線」讓主機等前一台登入完才連線時，前一台的登入超過一分鐘還沒完成，就不再擋住後面的主機。
+- 判斷 shell 是否在另一個 ssh 裡，是依你輸入的內容和 shell 印出的文字推測。`ssh 主機 指令`（一次性指令）不算進去；印出一行和「Connection to 主機 closed.」一模一樣的文字會被當成離開。ssh 結束時什麼都沒印（`ssh -q`、`LogLevel QUIET`、在密碼或主機金鑰提示時按 Ctrl+C）就看不出來，在 tmux 或 screen 裡執行的 ssh 也看不出來。猜錯時，通知上的按鈕仍然可以在這台伺服器開啟路徑，或用 **我已回到 …** 清除判斷。
+- 相對路徑是依該行印出時 shell 最後回報的資料夾來解讀。執行 `cd 某處 && make` 時，shell 要等整行指令跑完才回報新資料夾，所以那個指令印出的相對路徑會用 `cd` 之前的資料夾解讀。絕對路徑和 `~/` 路徑不受影響。
+- 用預設程式開啟只會比對 2 MB 以內檔案的內容（存檔）和 64 MB 以內的檔案（伺服器檢查）；更大的檔案仍只比對大小和時間。分頁中斷時存檔會留在電腦上，重新連線後才傳送；分頁關閉後留在暫存資料夾（在資料夾中顯示），一週後移除。
+- 安裝程式尚未程式碼簽章，第一次安裝時 Windows SmartScreen 可能會警告。請選「其他資訊 → 仍要執行」繼續。
+- 保持清醒只會擋住閒置睡眠，闔上筆電或按電源鍵仍會睡眠。支援新式待命（Modern Standby）的筆電在螢幕關閉後，Windows 仍可能暫停應用程式；在這類電腦上長時間傳輸時請讓螢幕保持開啟。
+- 捲軸標記、指令耗時、跳到上一個／下一個指令和「複製上一個指令的輸出」只認得分頁開啟後執行的指令，而且需要 shell 標記指令（見「設定 → 終端機」）。
+- 複製自動換行的內容時，如果最後一欄放不下中日韓等全形字，那個字前面會多一個空格。終端機把那個空格子存成一般空格，所以無法和你輸入的空格區分。
+
 # Consolu for Windows 1.24.0
 
 Session logs can carry the time of every line, and the find bar shows what you search for in any language.

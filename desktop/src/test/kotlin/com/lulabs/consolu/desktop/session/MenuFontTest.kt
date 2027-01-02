@@ -32,6 +32,7 @@ class MenuFontTest {
         "termx.path.open", "termx.path.reveal", "termx.path.copy")
     private val keys = TabMenu.ALL_KEYS + termKeys
 
+    /** Sets the global [I18n.lang] for [f] (1.25.0, fix review NIT8: fine while Gradle runs test classes one at a time; revisit if maxParallelForks or JUnit parallel runs are turned on). */
     private fun <T> inLang(l: I18n.Lang, f: () -> T): T {
         val before = I18n.lang
         I18n.lang = l

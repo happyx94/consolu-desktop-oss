@@ -107,7 +107,7 @@ class UiCE2E {
         val h = host()
         val a = edt { engine.openTab(h) }
         waitFor(60_000, "first tab connected (${a.info?.failure})") { a.state == TabState.CONNECTED }
-        assertEquals(listOf("uic.tab.rename", "uic.tab.duplicate", "pane.split_right", "pane.split_down", "log.start", "bcast.menu.start", "uic.tab.close_others", "session.tab.close"), TabMenu.entries(engine, a).map { it.first })
+        assertEquals(listOf("uic.tab.rename", "uic.tab.duplicate", "pane.split_right", "pane.split_down", "log.start", "watch.menu", "quiet.menu", "bcast.menu.start", "uic.tab.close_others", "session.tab.close"), TabMenu.entries(engine, a).map { it.first })
         assertEquals("close others is off with one tab", false, TabMenu.entries(engine, a).first { it.first == "uic.tab.close_others" }.second)
         // 0.1.20: Type into all tabs needs a second connected session
         assertEquals("type into all tabs is off with one session", false, TabMenu.entries(engine, a).first { it.first == "bcast.menu.start" }.second)

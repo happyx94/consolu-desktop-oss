@@ -41,11 +41,13 @@ class ChromeBudgetTest {
     }
 
     @Test fun theTabsAndTheButtonsAlwaysFit() {
-        var row = 330.dp
+        // 1.25.0 (fix review NIT3): from just the tabs and the buttons (far under the real minimum), where the chip has to hide
+        var row = 290.dp
         while (row <= 1500.dp) {
             for (watching in listOf(true, false)) {
                 val r = b.of(row, watching)
-                val chip = if (watching) r.chipText + b.CHIP_FRAME else 0.dp
+                val chip = if (watching && r.chip) r.chipText + b.CHIP_FRAME else 0.dp
+                if (watching && r.chip) assertTrue("row $row: a drawn chip has a few letters (${r.chipText})", r.chipText >= b.CHIP_TEXT_MIN)
                 assertTrue("row $row watching $watching: $chip + ${r.glance}", b.TABS_MIN + b.BUTTONS + chip + r.glance <= row + 0.5.dp)
                 val actions = b.BUTTONS + chip + r.glance
                 val hint = b.hint(row, actions, watching)
@@ -54,5 +56,13 @@ class ChromeBudgetTest {
             }
             row += 10.dp
         }
+    }
+
+    @Test fun noRoomForAFewLettersHidesTheChip() {
+        // 300 dp: 18 dp left, less than the chip's frame
+        val r = b.of(300.dp, watching = true)
+        assertTrue(!r.chip); assertEquals(0.dp, r.chipText); assertEquals(0.dp, r.glance)
+        // negative control: 350 dp (68 dp left) still draws it
+        assertTrue(b.of(350.dp, watching = true).chip)
     }
 }

@@ -237,6 +237,24 @@ private class LineShell : Command, Runnable {
                             // 1.20.0: a command still running after its first line (no prompt yet)
                             cmd.startsWith("slowecho ") -> { w(cmd.removePrefix("slowecho ") + "\r\n"); Thread.sleep(3_000); w("finished\r\n") }
                             cmd.startsWith("sleep ") -> { Thread.sleep(cmd.removePrefix("sleep ").trim().toLongOrNull() ?: 0L); w("slept\r\n") }
+                            // 1.25.0: a job that prints a line every few hundred ms (n lines, ms apart, "<label> k"), then "<label> done"
+                            cmd.startsWith("ticks ") -> {
+                                val a = cmd.removePrefix("ticks ").trim().split(' ')
+                                val n = a.getOrNull(0)?.toIntOrNull() ?: 1; val ms = a.getOrNull(1)?.toLongOrNull() ?: 500L
+                                val label = a.getOrNull(2) ?: "tick"
+                                for (k in 1..n) { w("$label $k\r\n"); Thread.sleep(ms) }
+                                w("$label done\r\n")
+                            }
+                            // 1.25.0: tmux's status-bar clock once a second, in the bytes tmux 3.4 sends once the pane is full: hide the
+                            // cursor, colours, CR LF down to the status row, the status text, then back up (no output of the job's own)
+                            cmd.startsWith("clockbar ") -> {
+                                val n = cmd.removePrefix("clockbar ").trim().toIntOrNull() ?: 1
+                                for (k in 1..n) {
+                                    Thread.sleep(1_000)
+                                    w("\u001b7\u001b[?25l\u001b[30m\u001b[42m\r\n[0] 0:bash*  12:00:%02d\u001b(B\u001b[m\u001b[?12l\u001b[?25h\u001b8".format(k))
+                                }
+                                w("clocked\r\n")
+                            }
                             // 1.7.0: a command that fails (exit code 1 in its OSC 133 D)
                             cmd == "false" -> code = 1
                             // 1.8.0: a full-screen program (vim, less, htop) and back
@@ -3541,6 +3559,7 @@ Filesystem         1024-blocks     Used Available Capacity Mounted on
     watchCheck(app, engine, lab, w, out)
     batch123Check(app, engine, lab, w, out)
     batch124Check(app, engine, lab, w, out)
+    batch125Check(app, engine, lab, w, out)
 }
 
 /** 1.22.0: Tell me when text shows: tab menu → the box → the chip; once, the echo of a typed line doesn't count, × stops it. */
@@ -3982,5 +4001,106 @@ private fun batch124Check(app: AppState, engine: SessionEngine, lab: Host, w: ja
         sw { guard.min = java.awt.Dimension(minW, minH); w.minimumSize = java.awt.Dimension(minW, minH); w.setSize(size0); tp.update { before }; app.setLanguage("en"); app.toast(""); app.nav = Nav.SESSIONS }
         closeAll()
         dir.deleteRecursively()
+    }
+}
+
+/**
+ * 1.25.0: Tell me when it goes quiet: tab menu (a real right-click and click) → the chip; nothing said while nothing
+ * moved, nor while lines keep coming; said once when they stop; a status-bar clock that redraws by moving the cursor
+ * doesn't keep it busy; × and the menu's Stop end it; a tab in the back gets its dot (EN + 繁中).
+ */
+private fun batch125Check(app: AppState, engine: SessionEngine, lab: Host, w: java.awt.Window, out: File) {
+    fun tr(k: String, vararg a: Any) = com.lulabs.consolu.desktop.i18n.tr(k, *a)
+    fun closeAll() { sw { engine.closeTabs(engine.tabObjects.map { it.id }) }; waitUntil(5_000) { engine.tabObjects.isEmpty() } }
+    val secs = 4
+    val quietSaid = tr("quiet.found", secs)
+    fun said(n0: Int) = engine.noticeLog.drop(n0).any { it.second.endsWith(tr("quiet.found", secs)) }
+    closeAll()
+    sw { engine.quietMsForTest = secs * 1_000L }
+    try {
+        for (lang in listOf("en", "zh_TW")) {
+            sw { app.setLanguage(lang); app.toast(""); app.connect(lab); app.nav = Nav.SESSIONS; app.setTheme(if (lang == "zh_TW") Theme.LIGHT else Theme.DARK) }
+            val t = engine.tabObjects.firstOrNull { it.host.id == lab.id }
+            ck("[$lang] 1.25 quiet: tab connects", waitUntil(40_000) { live(t) })
+            t!!
+            // ---- the tab menu, clicked where the item is now
+            val item = tabMenuItem(w, t, tr("quiet.menu"))
+            ck("[$lang] 1.25 quiet: the tab menu offers ${tr("quiet.menu")}", item != null)
+            item?.let { move(it); press(InputEvent.BUTTON1_DOWN_MASK) }
+            ck("[$lang] 1.25 quiet: a click starts waiting", waitUntil(4_000) { t.quieting })
+            ck("[$lang] 1.25 quiet: the chip says so (${UiProbe.texts["quiet-chip"]})", waitUntil(5_000) { "quiet-chip" in UiProbe.shown && UiProbe.texts["quiet-chip"] == tr("quiet.chip") })
+            ck("[$lang] 1.25 quiet: … inside the window", inside(w, "quiet-chip"))
+            ck("[$lang] 1.25 quiet: the menu now offers ${tr("quiet.menu.stop")}", sw2 { com.lulabs.consolu.desktop.session.TabMenu.entries(engine, t).any { it.first == "quiet.menu.stop" } })
+            ck("[$lang] 1.25 quiet: the check runs once a second while it waits", engine.quietTicking)
+            if (lang == "zh_TW") shot(w, File(out, "9k-quiet-chip-zh.png"), 200)
+            // negative control: nothing has moved yet, so a still screen isn't "quiet"
+            val n0 = engine.noticeLog.size
+            Thread.sleep((secs + 2) * 1_000L)
+            ck("[$lang] 1.25 quiet: negative control: nothing moved, nothing said (${engine.noticeLog.drop(n0)})",
+                !said(n0) && t.quieting && engine.quietTicking && sw2 { t.terminal!!.quietWatch.waitingForOutput })
+            // lines every 500 ms for 4 s: busy; then they stop: said once
+            focusPane(engine, t)
+            typeKeys("ticks 8 500 job\n")
+            ck("[$lang] 1.25 quiet: the job prints", waitUntil(6_000) { lines(t, "job 7") >= 1 })
+            ck("[$lang] 1.25 quiet: negative control: not while lines keep coming", !said(n0) && t.quieting && engine.quietTicking && !sw2 { t.terminal!!.quietWatch.waitingForOutput })
+            ck("[$lang] 1.25 quiet: the job ends", waitUntil(6_000) { lines(t, "job done") >= 1 })
+            // the watch's own clock, read on every poll until it fires: the longest stillness it saw before saying so
+            var stillest = 0L
+            ck("[$lang] 1.25 quiet: … and once it's still, it says so (${engine.noticeLog.drop(n0)})",
+                waitUntil((secs + 6) * 1_000L) { sw2 { t.terminal!!.quietWatch.stillFor }?.let { stillest = maxOf(stillest, it) }; said(n0) })
+            ck("[$lang] 1.25 quiet: … after $secs s of quiet, not before (${stillest} ms still when last seen waiting)", stillest >= (secs - 2) * 1_000L && stillest < secs * 1_000L + 3_000)
+            val said0 = engine.noticeLog.drop(n0).lastOrNull()?.second.orEmpty()
+            ck("[$lang] 1.25 quiet: … in this language ($said0)", if (lang == "en") said0.endsWith("Output went quiet (nothing new for $secs s)") else said0.endsWith("輸出停下來了（$secs 秒沒有新內容）"))
+            ck("[$lang] 1.25 quiet: … and the wait ends (chip gone)", !t.quieting && waitUntil(4_000) { "quiet-chip" !in UiProbe.shown })
+            if (lang == "zh_TW") shot(w, File(out, "9l-quiet-found-zh.png"), 200)
+            val n1 = engine.noticeLog.size
+            typeKeys("echo again\n")
+            Thread.sleep((secs + 2) * 1_000L)
+            ck("[$lang] 1.25 quiet: once only: the next quiet says nothing", engine.noticeLog.drop(n1).none { it.second.endsWith(quietSaid) } && !t.quieting && !sw2 { t.terminal!!.quietWatch.armed })
+
+            // ---- a status-bar clock redrawn every second (cursor moves, no line break) doesn't keep it busy
+            sw { engine.quietFor(t.id) }
+            val n2 = engine.noticeLog.size
+            focusPane(engine, t)
+            typeKeys("clockbar 12\n")
+            ck("[$lang] 1.25 quiet: with a clock ticking, it still goes quiet", waitUntil((secs + 7) * 1_000L) { said(n2) })
+            ck("[$lang] 1.25 quiet: … while the clock is still running", lines(t, "clocked") == 0)
+            waitUntil(12_000) { lines(t, "clocked") >= 1 }
+
+            // ---- × on the chip stops it, clicked where it is now
+            sw { engine.quietFor(t.id) }
+            ck("[$lang] 1.25 quiet: waiting again", waitUntil(4_000) { UiProbe.rects.containsKey("quiet-stop") && "quiet-chip" in UiProbe.shown })
+            ck("[$lang] 1.25 quiet: × stops waiting (${UiProbe.rects["quiet-stop"]})", clickUntil(w, "quiet-stop", 3_000) { !t.quieting } && waitUntil(4_000) { "quiet-chip" !in UiProbe.shown })
+            val n3 = engine.noticeLog.size
+            focusPane(engine, t)
+            typeKeys("ticks 2 200 two\n")
+            waitUntil(5_000) { lines(t, "two done") >= 1 }
+            Thread.sleep((secs + 2) * 1_000L)
+            ck("[$lang] 1.25 quiet: … and the quiet after it says nothing", engine.noticeLog.drop(n3).none { it.second.endsWith(quietSaid) } && !sw2 { t.terminal!!.quietWatch.armed })
+
+            // ---- the menu's Stop entry, clicked for real
+            sw { engine.quietFor(t.id) }
+            val stopItem = tabMenuItem(w, t, tr("quiet.menu.stop"))
+            ck("[$lang] 1.25 quiet: the menu offers ${tr("quiet.menu.stop")}", stopItem != null)
+            stopItem?.let { move(it); press(InputEvent.BUTTON1_DOWN_MASK) }
+            ck("[$lang] 1.25 quiet: … and it stops waiting", waitUntil(4_000) { !t.quieting })
+            ck("[$lang] 1.25 quiet: with nothing waiting, the once-a-second check stops", waitUntil(4_000) { !engine.quietTicking })
+
+            // ---- a tab in the back: the notice and its dot
+            val t2 = sw2 { engine.duplicate(t.id) }
+            ck("[$lang] 1.25 quiet: a second tab opens in front", waitUntil(40_000) { live(t2) && engine.activeId == t2?.id })
+            sw { engine.quietFor(t.id); t.bellBadge = false; t.terminal?.type("ticks 3 300 back\r") }
+            val n4 = engine.noticeLog.size
+            ck("[$lang] 1.25 quiet: a tab in the back says so too", waitUntil((secs + 8) * 1_000L) { said(n4) })
+            ck("[$lang] 1.25 quiet: … and gets its dot", t.bellBadge)
+            val qKeys = listOf("quiet.menu", "quiet.menu.stop", "quiet.chip", "quiet.chip.hint", "quiet.found", "wn.quiet", "wn.quiet.d")
+            ck("[$lang] 1.25 quiet: strings are in this language (${tr("quiet.menu")})",
+                if (lang == "en") qKeys.all { k -> tr(k, 30).none { it.code > 0x2E80 } && tr(k, 30) != k } else listOf("quiet.menu", "quiet.menu.stop", "quiet.chip", "quiet.chip.hint", "quiet.found", "wn.quiet", "wn.quiet.d").all { k -> tr(k, 30).any { it.code > 0x2E80 } })
+            ck("[$lang] 1.25 quiet: the notice names the seconds ($quietSaid)", quietSaid.contains("$secs"))
+            closeAll()
+        }
+    } finally {
+        sw { engine.quietMsForTest = null; app.setTheme(Theme.DARK); app.setLanguage("en"); app.toast(""); app.nav = Nav.SESSIONS }
+        closeAll()
     }
 }

@@ -15,13 +15,13 @@ import javax.swing.KeyStroke
 import javax.swing.SwingUtilities
 
 /**
- * The tab's right-click menu: Rename · Duplicate · Copy folder path · split, log, save, Type into all tabs · Close others · Close. Swing, heavyweight (a Compose popup would be
+ * The tab's right-click menu: Rename · Duplicate · Copy folder path · split, log, save, watch, quiet, Type into all tabs · Close others · Close. Swing, heavyweight (a Compose popup would be
  * drawn under the terminal's heavyweight panel), styled with the app tokens.
  */
 object TabMenu {
     /** Every label key the menu can show (the font test reads them in 繁中). */
     internal val ALL_KEYS = listOf("uic.tab.rename", "uic.tab.duplicate", "dir.copy", "pane.split_right", "pane.split_down", "pane.zoom",
-        "pane.unzoom", "pane.to_tab", "log.start", "log.stop", "out.save", "out.copy_last", "watch.menu", "watch.menu.stop",
+        "pane.unzoom", "pane.to_tab", "log.start", "log.stop", "out.save", "out.copy_last", "watch.menu", "watch.menu.stop", "quiet.menu", "quiet.menu.stop",
         "bcast.menu.start", "bcast.menu.exclude", "bcast.menu.include", "bcast.menu.stop", "reco.all", "uic.tab.close_others", "session.tab.close")
 
     /** The entries for [tab] (label key → enabled), in order (pure; tested). */
@@ -44,6 +44,8 @@ object TabMenu {
         if (tab.terminal?.marks?.hasOutput() == true) "out.copy_last" to true else null,
         // 1.22.0: say so when a piece of text shows in this pane's output (or stop watching for it)
         (if (tab.watching != null) "watch.menu.stop" else "watch.menu") to (tab.terminal != null),
+        // 1.25.0: say so when this pane's output stops for a while (or stop waiting for that)
+        (if (tab.quieting) "quiet.menu.stop" else "quiet.menu") to (tab.terminal != null),
         // 0.1.20: Type into all tabs: start (every connected session), or add / take out this tab, or stop
         when {
             !Broadcast.isOn(engine) -> "bcast.menu.start" to (Broadcast.isLive(tab) && engine.tabObjects.count { Broadcast.isLive(it) } > 1)
@@ -106,6 +108,8 @@ object TabMenu {
             "out.copy_last" -> engine.copyLastOutput(tab.id)
             "watch.menu" -> engine.askWatch(tab.id)
             "watch.menu.stop" -> engine.stopWatch(tab.id)
+            "quiet.menu" -> engine.quietFor(tab.id)
+            "quiet.menu.stop" -> engine.stopQuiet(tab.id)
             "reco.all" -> engine.reconnectAll()
             "uic.tab.close_others" -> engine.requestClose(engine.tabObjects.filter { it.group != tab.group }.map { it.id })
             "session.tab.close" -> engine.requestCloseTab(tab.id)

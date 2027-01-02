@@ -600,6 +600,8 @@ class TerminalView(private val openUrlRaw: (String) -> Unit) {
     val textWatch = TextWatch()
     /** 1.23.0: with which watch ([TextWatch.id]) the text showed, so a hit can't end a newer watch (review N1). */
     @Volatile var onWatchHit: ((String, Long) -> Unit)? = null
+    /** 1.25.0: "Tell me when it goes quiet": this pane's output is waited on until it stops ([QuietWatch]; the session asks [QuietWatch.due] once a second). */
+    val quietWatch = QuietWatch()
     /** Set by the session: a bell (BEL) rang in this terminal. Called on the UI thread. */
     @Volatile var onBell: (() -> Unit)? = null
     /** Set by the session: the shell asked to notify (OSC 9 / 777) or a command finished (OSC 133). Any thread. */
@@ -1725,8 +1727,11 @@ class TerminalView(private val openUrlRaw: (String) -> Unit) {
                 nested.reset()
                 val scan = OscScanner { ev -> try { onShellEvent?.invoke(ev) } catch (_: Throwable) { } }.also { sc -> sc.onLine = { l -> nested.output(l, defer = true) } }
                 textWatch.reset()
+                // 1.25.0: the wait starts over with the new shell (output from before the drop doesn't count)
+                quietWatch.reset()
                 val watched0 = CursorWatch(LogTap(OscWatch(c, scan, alsoRead = { b, o, n ->
                     textWatch.feedHit(b, o, n)?.let { hit -> try { onWatchHit?.invoke(hit.text, hit.id) } catch (_: Throwable) { } }
+                    try { quietWatch.feed(b, o, n) } catch (_: Throwable) { }
                 }) { nested.settle() }) { logSink }, cursorRequests)
                 // 1.6.0: prompts and command output, measured as the emulator draws them (jump, copy output, quiet cd)
                 val sid = marks.newSession()

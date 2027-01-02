@@ -96,6 +96,10 @@ class Tab internal constructor(override val id: String, host: Host, routeId: Str
     var watching by mutableStateOf<String?>(null); internal set
     /** 1.23.0: which watch of the pane's [com.lulabs.consolu.desktop.term.TextWatch] [watching] is (review N1). */
     internal var watchId = 0L
+    /** 1.25.0: this pane waits for its output to go quiet (Tell me when it goes quiet). */
+    var quieting by mutableStateOf(false); internal set
+    /** 1.25.0: which wait of the pane's [com.lulabs.consolu.desktop.term.QuietWatch] [quieting] is. */
+    internal var quietId = 0L
     /** 0.1.15: files dropped on the terminal, waiting for the Files panel to upload them into its folder. */
     var pendingUpload by mutableStateOf<List<java.io.File>?>(null)
     /** 0.1.18: the folder the shell last reported (OSC 7 / title; may start with ~), for "Follow terminal folder". */
@@ -1309,6 +1313,7 @@ class SessionEngine(
     }
 
     override fun shutdown() {
+        quietTimer?.stop(); quietTimer = null
         editors.closeAll()
         for (t in tabList) dropFiles(t)
         prompts.cancelAll()
@@ -1401,10 +1406,18 @@ class SessionEngine(
         // watch the user sees now isn't the one that fired, so say nothing and leave it as it is
         if (tab.watching == null || id != tab.watchId) return
         tab.watching = null
+        tellAsked(tab, tr("watch.found", text))
+    }
+
+    /**
+     * Something the user asked to hear about in [tab] happened (a watched text, the output going quiet): said even when
+     * bell notices are off and the tab is in front; a banner while Consolu is in use, else a Windows notice + the
+     * taskbar button flashing, and the tab's dot when it isn't the one on screen.
+     */
+    private fun tellAsked(tab: Tab, body: String) {
         val focused = windowFocused()
         val onScreen = shell.sessionsOnScreen() && (tab.id == activeId || (isSplit(tab) && zoomed[tab.group] == null && tabById(activeId)?.group == tab.group))
         if (!(focused && onScreen)) tab.bellBadge = true
-        val body = tr("watch.found", text)
         fun goToTab() {
             if (tabList.none { it === tab }) return
             shell.showSessions()
@@ -1424,6 +1437,51 @@ class SessionEngine(
             mainWindow(tab)?.let { com.lulabs.consolu.desktop.platform.Attention.flashTaskbar(it) }
         }
     }
+
+    // ------------------------------------------------------------------------------ 1.25.0: Tell me when it goes quiet
+    /** Once a second while any pane waits for quiet (UI thread); stopped when none does. */
+    private var quietTimer: javax.swing.Timer? = null
+    /** The real-window checks wait a few seconds, not [com.lulabs.consolu.desktop.term.QuietWatch.QUIET_MS]. */
+    internal var quietMsForTest: Long? = null
+
+    /** [id]'s pane starts waiting for its output to go quiet (again, if it already was). */
+    fun quietFor(id: String): Boolean {
+        val tab = tabById(id) ?: return false
+        val v = tab.terminal ?: return false
+        tab.quietId = v.quietWatch.arm(quietMsForTest ?: com.lulabs.consolu.desktop.term.QuietWatch.QUIET_MS)
+        tab.quieting = true
+        if (quietTimer == null) quietTimer = javax.swing.Timer(1_000) { quietTick() }.apply { isRepeats = true; start() }
+        return true
+    }
+
+    fun stopQuiet(id: String) {
+        val tab = tabById(id) ?: return
+        tab.terminal?.quietWatch?.stop()
+        tab.quieting = false
+    }
+
+    /**
+     * One tick: a pane whose output has been still long enough is told about (once); a pane that isn't connected
+     * waits on (a dropped connection is silent, not finished). Tests call it directly.
+     */
+    internal fun quietTick() {
+        var any = false
+        for (tab in tabList.toList()) {
+            if (!tab.quieting) continue
+            val q = tab.terminal?.quietWatch
+            if (q == null || !q.armed || q.id != tab.quietId) { tab.quieting = false; continue }
+            any = true
+            if (tab.state != TabState.CONNECTED) { q.hold(); continue }
+            val done = q.due() ?: continue
+            if (done != tab.quietId) continue
+            tab.quieting = false
+            tellAsked(tab, tr("quiet.found", (q.quietMs / 1000).toInt()))
+        }
+        if (!any && tabList.none { it.quieting }) { quietTimer?.stop(); quietTimer = null }
+    }
+
+    /** Whether the once-a-second check runs (tests: it stops when nothing waits). */
+    internal val quietTicking: Boolean get() = quietTimer != null
 
     internal fun attention(tab: Tab, message: String?, title: String? = null) {
         if (tabList.none { it === tab }) return

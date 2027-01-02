@@ -185,11 +185,24 @@ private fun WatchDialog(engine: SessionEngine, id: String) {
  * 1.22.0: the pane is watching its output for [text]: a small chip above the terminal says what, and its × stops it.
  */
 @Composable
-private fun WatchChip(engine: SessionEngine, tab: Tab, text: String, textMax: Dp, onHint: (String?) -> Unit) {
+private fun WatchChip(engine: SessionEngine, tab: Tab, text: String, textMax: Dp, onHint: (String?) -> Unit) =
+    // 1.25.0 review: one chip at a time; a quiet wait behind it is named in the hint
+    AskedChip(tr("watch.chip", text), tr("watch.chip.hint", text) + if (tab.quieting) "\n" + tr("watch.chip.also_quiet") else "",
+        tr("watch.menu.stop"), "watch", textMax, onHint) { engine.stopWatch(tab.id) }
+
+/** 1.25.0: the chip while the tab waits for its output to go quiet; × stops waiting. */
+@Composable
+private fun QuietChip(engine: SessionEngine, tab: Tab, textMax: Dp, onHint: (String?) -> Unit) {
+    val secs = com.lulabs.consolu.desktop.term.QuietWatch.QUIET_SECONDS
+    AskedChip(tr("quiet.chip"), tr("quiet.chip.hint", secs), tr("quiet.menu.stop"), "quiet", textMax, onHint) { engine.stopQuiet(tab.id) }
+}
+
+/** A chip for something the tab was asked to tell (probes "<probe>-chip" and "<probe>-stop"): [label], its [hint] on hover, × runs [stop]. */
+@Composable
+private fun AskedChip(label: String, hint: String, stopLabel: String, probe: String, textMax: Dp, onHint: (String?) -> Unit, stop: () -> Unit) {
     val t = LocalTokens.current
     val hover = remember { MutableInteractionSource() }
     val hovered by hover.collectIsHoveredAsState()
-    val hint = tr("watch.chip.hint", text)
     // 1.23.0 (review N10): only its own hint, as the server glance does: showing up doesn't clear another one
     var showing by remember { mutableStateOf(false) }
     LaunchedEffect(hovered, hint) {
@@ -197,15 +210,15 @@ private fun WatchChip(engine: SessionEngine, tab: Tab, text: String, textMax: Dp
     }
     val hintTo = androidx.compose.runtime.rememberUpdatedState(onHint)
     DisposableEffect(Unit) { onDispose { if (showing) hintTo.value(null) } }
-    com.lulabs.consolu.desktop.ui.common.ProbeShown("watch-chip")
-    if (UiProbe.enabled) androidx.compose.runtime.SideEffect { UiProbe.texts["watch-chip"] = tr("watch.chip", text) }
+    com.lulabs.consolu.desktop.ui.common.ProbeShown("$probe-chip")
+    if (UiProbe.enabled) androidx.compose.runtime.SideEffect { UiProbe.texts["$probe-chip"] = label }
     Row(Modifier.padding(horizontal = 4.dp).height(24.dp).clip(RoundedCornerShape(12.dp)).background(t.accentSoft).hoverable(hover)
-        .probe("watch-chip").semantics { contentDescription = hint }.padding(start = 10.dp, end = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        .probe("$probe-chip").semantics { contentDescription = hint }.padding(start = 10.dp, end = 2.dp), verticalAlignment = Alignment.CenterVertically) {
         // 1.23.0 (review N5): at most 160 dp, less when the window is narrow ([ChromeBudget])
-        Text(tr("watch.chip", text), color = t.accentText, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        Text(label, color = t.accentText, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.widthIn(max = textMax))
-        Box(Modifier.size(20.dp).clip(CircleShape).clickable { engine.stopWatch(tab.id); onHint(null) }.probe("watch-stop"), contentAlignment = Alignment.Center) {
-            Icon(Icons.Outlined.Close, tr("watch.menu.stop"), Modifier.size(12.dp), tint = t.accentText)
+        Box(Modifier.size(20.dp).clip(CircleShape).clickable { stop(); onHint(null) }.probe("$probe-stop"), contentAlignment = Alignment.Center) {
+            Icon(Icons.Outlined.Close, stopLabel, Modifier.size(12.dp), tint = t.accentText)
         }
     }
 }
@@ -340,8 +353,9 @@ private fun ChromeRow(engine: SessionEngine, active: Tab?) {
     var rowW by remember { mutableStateOf(0) }
     var actionsW by remember { mutableStateOf(0) }
     val row = with(density) { rowW.toDp() }
-    val room = ChromeBudget.of(row, active?.watching != null)
-    val hintMax = ChromeBudget.hint(row, with(density) { actionsW.toDp() }, active?.watching != null)
+    val chipShown = active?.watching != null || active?.quieting == true
+    val room = ChromeBudget.of(row, chipShown)
+    val hintMax = ChromeBudget.hint(row, with(density) { actionsW.toDp() }, chipShown)
     Row(Modifier.fillMaxWidth().height(40.dp).probe("chrome-row").onSizeChanged { rowW = it.width }.background(t.surface).focusTerminalOnBareClick(engine).padding(start = 4.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -566,7 +580,12 @@ private fun TabActions(engine: SessionEngine, tab: Tab, room: ChromeBudget.Room,
     when (tab.state) {
         TabState.CONNECTED -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             val shown = engine.panelOwner(tab.group)?.takeIf { it === tab || it.state == TabState.CONNECTED }?.panel ?: SidePanel.NONE
-            tab.watching?.let { w -> WatchChip(engine, tab, w, room.chipText, onHint) }
+            // 1.25.0: one chip: the text watched for, else the wait for quiet
+            if (room.chip) {
+                val w = tab.watching
+                if (w != null) WatchChip(engine, tab, w, room.chipText, onHint)
+                else if (tab.quieting) QuietChip(engine, tab, room.chipText, onHint)
+            }
             // 1.20.0: the server at a glance (load, memory, disk), details in the hint
             // (still asked while there's no room to show it, so it's current the moment the window is wider again)
             rememberServerGlance(engine, tab)?.takeIf { room.glance > 0.dp }?.let { g -> ServerGlanceText(g, rememberAway(tab), tab.host.displayName, tab.host.hostname, tab.cwdHost, room.glance, onHint) }
@@ -1121,7 +1140,11 @@ internal object ChromeBudget {
     /** Below this a glance shows only "…", so it's given none of the room and the chip gets it. */
     val GLANCE_MIN = 56.dp
 
-    class Room(val chipText: Dp, val glance: Dp)
+    /** [chip] = the chip is drawn at all (1.25.0, fix review NIT3: with less room than its frame and a few letters it hides, instead of overflowing the row). */
+    class Room(val chipText: Dp, val glance: Dp, val chip: Boolean = true)
+
+    /** The least chip text worth drawing (a few letters and …). */
+    val CHIP_TEXT_MIN = 24.dp
 
     fun of(row: Dp, watching: Boolean): Room {
         // not laid out yet (first frame): the full sizes, as before
@@ -1131,10 +1154,12 @@ internal object ChromeBudget {
         val chipFull = CHIP_TEXT_MAX + CHIP_FRAME
         // half each when both don't fit (the chip never less than a few letters); a glance that would be too short to
         // read gives its share to the chip
-        var chip = minOf(chipFull, maxOf(free / 2, minOf(free, CHIP_FRAME + 24.dp)))
+        var chip = minOf(chipFull, maxOf(free / 2, minOf(free, CHIP_FRAME + CHIP_TEXT_MIN)))
         var glance = minOf(GLANCE_MAX, free - chip)
         if (glance < GLANCE_MIN) { glance = 0.dp; chip = minOf(chipFull, free) }
-        return Room((chip - CHIP_FRAME).coerceAtLeast(0.dp), glance)
+        // no room for the frame and a few letters: no chip (the tab menu still stops the wait)
+        if (chip < CHIP_FRAME + CHIP_TEXT_MIN) return Room(0.dp, glance, chip = false)
+        return Room(chip - CHIP_FRAME, glance)
     }
 
     /** The hover hint: its usual cap, but never into the tab strip's [TABS_MIN] next to [actions] (the right-hand part as laid out). */

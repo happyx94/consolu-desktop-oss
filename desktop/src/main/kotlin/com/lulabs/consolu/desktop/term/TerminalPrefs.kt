@@ -194,8 +194,7 @@ class TerminalPrefs private constructor(internal val file: File?) {
         }
 
         /** Glyph fallbacks for characters the terminal font lacks, in order (logical Monospaced first). */
-        val GLYPH_FALLBACKS = listOf(Font.MONOSPACED,
-            "Malgun Gothic", "Microsoft JhengHei UI", "Microsoft JhengHei", "Microsoft YaHei UI", "Microsoft YaHei",
+        val GLYPH_FALLBACKS = listOf(Font.MONOSPACED, "Malgun Gothic") + com.lulabs.consolu.desktop.ui.theme.CjkFaces.WINDOWS + listOf(
             "Yu Gothic UI", "Meiryo", "MS Gothic", "Gulim", "SimSun", "Segoe UI Symbol", "Segoe UI Emoji", "Segoe UI Historic",
             "Noto Sans Mono CJK KR", "Noto Sans CJK KR", "Noto Sans CJK TC", "Noto Sans CJK JP", "Noto Sans CJK SC",
             "WenQuanYi Zen Hei", "Noto Sans Symbols 2", "DejaVu Sans")

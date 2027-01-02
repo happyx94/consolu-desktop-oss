@@ -59,6 +59,16 @@ class TerminalPrefsTest {
         assertTrue(TerminalPrefs.GLYPH_FALLBACKS.contains("Malgun Gothic"))
     }
 
+    /** 1.25.0 (fix review NIT9): the terminal and the Swing menus try Windows' Chinese faces from one list, in the same order. */
+    @Test fun oneListOfChineseFaces() {
+        val w = com.lulabs.consolu.desktop.ui.theme.CjkFaces.WINDOWS
+        assertEquals("Microsoft JhengHei UI", w.first())
+        assertEquals(w, TerminalPrefs.GLYPH_FALLBACKS.filter { it in w })
+        assertEquals(w, com.lulabs.consolu.desktop.ui.theme.SwingFonts.CJK_CHAIN.take(w.size))
+        // Korean still goes first in the terminal (its Hangul fix), Traditional Chinese first in the menus
+        assertEquals(listOf("Monospaced", "Malgun Gothic"), TerminalPrefs.GLYPH_FALLBACKS.take(2))
+    }
+
     /** On a real Windows box every sample script of utf8-test.txt has a fallback that draws it whole. */
     @Test fun windowsDrawsHangulAndCjk() {
         org.junit.Assume.assumeTrue(System.getProperty("os.name").startsWith("Windows"))

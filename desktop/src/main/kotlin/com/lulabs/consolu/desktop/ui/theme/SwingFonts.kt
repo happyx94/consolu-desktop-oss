@@ -4,6 +4,15 @@ import java.awt.Font
 import java.util.concurrent.ConcurrentHashMap
 
 /**
+ * 1.25.0 (fix review NIT9): Windows' own Chinese UI faces, Traditional first, in one list for the Swing pieces
+ * ([SwingFonts.CJK_CHAIN]) and the terminal's glyph fallbacks ([com.lulabs.consolu.desktop.term.TerminalPrefs.GLYPH_FALLBACKS]).
+ * A plain object, so the terminal reading it doesn't build [SwingFonts]' caches.
+ */
+object CjkFaces {
+    val WINDOWS = listOf("Microsoft JhengHei UI", "Microsoft JhengHei", "Microsoft YaHei UI", "Microsoft YaHei")
+}
+
+/**
  * 1.23.0: the font for the few Swing pieces of the app (the tab and terminal right-click menus, the find bar, the drop
  * overlay). Compose finds a Chinese face on its own; Swing doesn't. Segoe UI is a plain (physical) font in Swing with no
  * fallback, so on Windows every Chinese label drew as empty boxes. When the UI face can't draw the text, the first of
@@ -25,8 +34,7 @@ object SwingFonts {
     }
 
     /** Tried in order when [base] can't draw the text (Traditional Chinese first: that's the app's second language). */
-    val CJK_CHAIN = listOf("Microsoft JhengHei UI", "Microsoft JhengHei", "Microsoft YaHei UI", "Microsoft YaHei",
-        "PingFang TC", "Noto Sans CJK TC", "Noto Sans TC")
+    val CJK_CHAIN = CjkFaces.WINDOWS + listOf("PingFang TC", "Noto Sans CJK TC", "Noto Sans TC")
 
     /** The installed [CJK_CHAIN] families, found once: a family that isn't installed comes back as Dialog. */
     private val installed: List<String> by lazy {

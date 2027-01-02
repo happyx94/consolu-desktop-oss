@@ -23,7 +23,7 @@ import java.io.File
 import java.util.concurrent.atomic.AtomicLong
 import javax.swing.SwingUtilities
 
-const val APP_VERSION = "1.24.0"
+const val APP_VERSION = "1.25.0"
 
 enum class Nav { SESSIONS, HOSTS, KEYS, SNIPPETS, SETTINGS }
 
