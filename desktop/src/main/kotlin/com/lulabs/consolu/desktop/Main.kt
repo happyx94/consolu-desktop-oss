@@ -243,6 +243,8 @@ fun ApplicationScope.ConsoluWindow(app: AppState, instance: SingleInstance?, onE
             LaunchedEffect(Unit) {
                 com.lulabs.consolu.desktop.ui.common.FocusVisible.install()
                 window.minimumSize = Dimension(WindowMemory.MIN_W, WindowMemory.MIN_H)
+                // 1.24.0: and kept there when Windows lets the window go smaller (seen at a high display scale)
+                com.lulabs.consolu.desktop.platform.MinSizeGuard.install(window)
                 if (icons.isNotEmpty()) window.iconImages = icons
                 FilePicker.owner = window
                 CrashReporter.owner = window
@@ -348,6 +350,10 @@ object StartupWarmup {
             StartupMarks.mark("warm-skia")
             try { java.awt.Toolkit.getDefaultToolkit(); java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment().defaultScreenDevice } catch (_: Throwable) { }
             try { org.jetbrains.skia.FontMgr.default.matchFamilyStyle("Segoe UI", org.jetbrains.skia.FontStyle.NORMAL) } catch (_: Throwable) { }
+            // 1.24.0: the Swing menus' and find bar's fonts (which Chinese faces are installed), before the first right-click
+            StartupMarks.mark("warm-fonts-start")
+            com.lulabs.consolu.desktop.ui.theme.SwingFonts.warm()
+            StartupMarks.mark("warm-fonts")
             StartupMarks.mark("warm-done")
         }, "startup-warmup").apply { isDaemon = true; priority = Thread.NORM_PRIORITY }.start()
     }

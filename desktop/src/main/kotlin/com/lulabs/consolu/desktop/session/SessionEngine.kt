@@ -103,7 +103,10 @@ class Tab internal constructor(override val id: String, host: Host, routeId: Str
 
     /** An exact report (OSC 7 …) was seen: title guesses are ignored from then on (a nested ssh's title must not move Files). */
     internal var exactCwd = false
-    /** The host the tab's first OSC 7 report named (the login shell's own machine); reports naming another are ignored. */
+    /**
+     * The host the tab's first OSC 7 report named (the login shell's own machine); reports naming another are ignored.
+     * Not Compose state: the glance reads it when it next redraws (at most one glance later), which is soon enough.
+     */
     internal var cwdHost: String? = null
     /** 1.4.0: the folder the first shell of this tab goes to (Duplicate / Split of a pane, a reopened tab); see [StartIn]. */
     internal var startDir: String? = null

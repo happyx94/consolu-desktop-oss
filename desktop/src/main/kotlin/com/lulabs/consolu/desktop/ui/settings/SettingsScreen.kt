@@ -265,6 +265,10 @@ private fun TerminalCard(modifier: Modifier = Modifier, toast: (String) -> Unit 
         Line(tr("set.server_glance")) {
             Segmented(listOf(true to tr("common.on"), false to tr("common.off")), v.serverGlance, { on -> tp.update { it.copy(serverGlance = on) } }, Modifier.probe("set-server-glance"))
         }
+        // 1.24.0: for logs started after it changes
+        Line(tr("set.log_times")) {
+            Segmented(listOf(true to tr("common.on"), false to tr("common.off")), v.logTimes, { on -> tp.update { it.copy(logTimes = on) } }, Modifier.probe("set-log-times"))
+        }
         Line(tr("set.copy_select")) {
             Segmented(listOf(true to tr("common.on"), false to tr("common.off")), v.copyOnSelect, { on -> tp.update { it.copy(copyOnSelect = on) } })
         }

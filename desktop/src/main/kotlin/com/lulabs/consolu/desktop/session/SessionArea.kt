@@ -1108,7 +1108,11 @@ internal fun rememberTermTheme(): State<String> {
  */
 internal object ChromeBudget {
     val TABS_MIN = 150.dp
-    /** Files, Forwards, the divider and Disconnect, with their gaps, plus the row's own end padding. */
+    /**
+     * Files, Forwards, the divider and Disconnect, with their gaps, plus the row's own end padding. They measure about
+     * 121 dp; the rest of the slack covers the row's 4 dp start padding that [TABS_MIN] leaves out (112 + 2 + 34 = 148 dp
+     * of tab and +), so don't tighten this to the measured width alone.
+     */
     val BUTTONS = 132.dp
     /** The chip around its text: side paddings and the × button. */
     val CHIP_FRAME = 44.dp

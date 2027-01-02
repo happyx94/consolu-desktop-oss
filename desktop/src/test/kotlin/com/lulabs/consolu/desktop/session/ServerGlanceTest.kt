@@ -175,6 +175,9 @@ Filesystem     1024-blocks     Used Available Capacity Mounted on
         assertFalse("no lone half of an emoji: $cut", cut.dropLast(1).lastOrNull()?.let { Character.isHighSurrogate(it) } == true)
         assertEquals("Build box 12345…", cut)
         assertEquals("Build box 1234…", ServerGlance.prefix("Build box 1234\uD83D\uDE80 eu-west"))
+        // 1.24.0 (1.23 review N7): a joined emoji or a flag across the cut goes whole
+        assertEquals("Ops team 12…", ServerGlance.prefix("Ops team 12\uD83D\uDC68\u200D\uD83D\uDC69\u200D\uD83D\uDC67 eu"))
+        assertEquals("Taipei box 12…", ServerGlance.prefix("Taipei box 12\uD83C\uDDF9\uD83C\uDDFC x"))
         assertTrue(ServerGlance.sameHost("db2", "DB2."))
         assertFalse(ServerGlance.sameHost("db2", "db20"))
     }

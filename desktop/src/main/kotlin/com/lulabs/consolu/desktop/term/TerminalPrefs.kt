@@ -54,6 +54,8 @@ class TerminalPrefs private constructor(internal val file: File?) {
         /** 1.23.0: words of the user's own coloured red / yellow too, comma-separated ([OutputWords.Extra]). */
         val redWords: String = "",
         val yellowWords: String = "",
+        /** 1.24.0: Log to file puts the time each line began in front of it ([SessionLogs.stamp]). */
+        val logTimes: Boolean = false,
     )
 
     var values by mutableStateOf(load())
@@ -106,6 +108,7 @@ class TerminalPrefs private constructor(internal val file: File?) {
                 serverGlance = p.getProperty("serverGlance")?.toBoolean() ?: d.serverGlance,
                 redWords = p.getProperty("redWords")?.take(MAX_WORDS_TEXT) ?: d.redWords,
                 yellowWords = p.getProperty("yellowWords")?.take(MAX_WORDS_TEXT) ?: d.yellowWords,
+                logTimes = p.getProperty("logTimes")?.toBoolean() ?: d.logTimes,
             )
         } catch (_: Exception) { Values() }
     }
@@ -126,6 +129,7 @@ class TerminalPrefs private constructor(internal val file: File?) {
             p["highlightWords"] = v.highlightWords.toString()
             p["serverGlance"] = v.serverGlance.toString()
             p["redWords"] = v.redWords; p["yellowWords"] = v.yellowWords
+            p["logTimes"] = v.logTimes.toString()
             f.parentFile?.mkdirs()
             // File.renameTo never replaces an existing file on Windows: write through AtomicFiles like the other stores
             val text = java.io.StringWriter().also { p.store(it, "Consolu terminal") }.toString()

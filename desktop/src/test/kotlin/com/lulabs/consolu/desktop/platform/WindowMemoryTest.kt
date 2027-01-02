@@ -76,4 +76,33 @@ class WindowMemoryTest {
     @Test fun colorrefIsBgr() {
         assertEquals(0x00332211, WindowChrome.colorref(0x112233))
     }
+
+    /** 1.24.0: a window Windows let go under its minimum is put back, but never past a screen narrower than the minimum. */
+    @Test fun aWindowUnderItsMinimumIsPutBack() {
+        val min = java.awt.Dimension(960, 600)
+        val big = Rectangle(0, 0, 1920, 1080)
+        assertNull(MinSizeGuard.fixed(960, 600, min, big))
+        assertNull(MinSizeGuard.fixed(1400, 900, min, big))
+        assertEquals(java.awt.Dimension(960, 700), MinSizeGuard.fixed(736, 700, min, big))
+        assertEquals(java.awt.Dimension(1000, 600), MinSizeGuard.fixed(1000, 400, min, big))
+        // 1920x1080 at 250 % is 768 x 432 logical: a window that fits that screen stays
+        val small = Rectangle(0, 0, 768, 432)
+        assertNull(MinSizeGuard.fixed(728, 392, min, small))
+        assertEquals(java.awt.Dimension(728, 392), MinSizeGuard.fixed(500, 300, min, small))
+        // one pixel of rounding is fine
+        assertNull(MinSizeGuard.fixed(959, 599, min, big))
+        assertEquals(java.awt.Dimension(960, 600), MinSizeGuard.fixed(600, 600, min, null))
+    }
+
+    /** Review S2: a platform that keeps pushing back gets three fixes in two seconds, then the guard stands aside. */
+    @Test fun theGuardStopsFightingAfterThreeFixes() {
+        val g = MinSizeGuard
+        g.resetForTest()
+        try {
+            assertTrue(g.allow(0)); assertTrue(g.allow(100)); assertTrue(g.allow(200))
+            assertFalse(g.allow(300))
+            assertFalse(g.allow(2_000))
+            assertTrue(g.allow(2_101))
+        } finally { g.resetForTest() }
+    }
 }

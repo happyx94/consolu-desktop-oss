@@ -97,3 +97,69 @@ object WindowMemory {
         }
     }
 }
+
+/**
+ * 1.24.0: keeps the main window at its minimum size. On a Windows PC at a high display scale the window was seen well
+ * under its 960-wide minimum, so the minimum Windows is told about isn't the only guard: a resize that ends below [min]
+ * (while the window is neither maximised nor minimised) is put back to it, never wider or taller than the screen
+ * allows (a screen narrower than the minimum keeps a window that fits it).
+ */
+object MinSizeGuard {
+    /** The size kept; the checks lower it for their narrow-window pass. */
+    @Volatile var min = java.awt.Dimension(WindowMemory.MIN_W, WindowMemory.MIN_H)
+    /** How many times a too-small window was put back (checks, log). */
+    @Volatile var fixes = 0
+        private set
+    /** Review S2: at most [BURST] fixes in [BURST_MS]; past that the platform is pushing back, so the guard stands aside. */
+    private val recent = ArrayDeque<Long>()
+    private var loggedAt = 0L
+    const val BURST = 3
+    const val BURST_MS = 2_000L
+
+    /** True when another fix at [now] is allowed; records it (pure apart from the list; tested). */
+    internal fun allow(now: Long): Boolean {
+        while (recent.isNotEmpty() && now - recent.first() > BURST_MS) recent.removeFirst()
+        if (recent.size >= BURST) return false
+        recent.addLast(now); return true
+    }
+    internal fun resetForTest() { recent.clear(); loggedAt = 0L }
+
+    /** The screen minus the taskbar, in AWT user space. */
+    private fun workArea(window: java.awt.Window): Rectangle? = try {
+        val gc = window.graphicsConfiguration
+        val b = gc.bounds
+        val i = java.awt.Toolkit.getDefaultToolkit().getScreenInsets(gc)
+        Rectangle(b.x + i.left, b.y + i.top, b.width - i.left - i.right, b.height - i.top - i.bottom)
+    } catch (_: Throwable) { null }
+
+    /** The size to go back to when [w] x [h] is under [min] on [screen] (AWT user space), else null (pure; tested). */
+    fun fixed(w: Int, h: Int, min: java.awt.Dimension, screen: Rectangle?): java.awt.Dimension? {
+        val needW = if (screen == null) min.width else minOf(min.width, screen.width - 40)
+        val needH = if (screen == null) min.height else minOf(min.height, screen.height - 40)
+        if (w >= needW - 1 && h >= needH - 1) return null
+        return java.awt.Dimension(maxOf(w, needW), maxOf(h, needH))
+    }
+
+    fun install(window: java.awt.Frame) {
+        window.addComponentListener(object : java.awt.event.ComponentAdapter() {
+            override fun componentResized(e: java.awt.event.ComponentEvent?) {
+                if (window.extendedState != java.awt.Frame.NORMAL) return
+                val screen = workArea(window)
+                val to = fixed(window.width, window.height, min, screen) ?: return
+                javax.swing.SwingUtilities.invokeLater {
+                    if (window.extendedState != java.awt.Frame.NORMAL || fixed(window.width, window.height, min, screen) == null) return@invokeLater
+                    val now = System.currentTimeMillis()
+                    if (!allow(now)) return@invokeLater
+                    fixes++
+                    if (now - loggedAt > 60_000) {
+                        loggedAt = now
+                        AppLog.info("window ${window.width}x${window.height} was under its minimum; set back to ${to.width}x${to.height}")
+                    }
+                    // keep the right edge on the screen after growing back
+                    val x = if (screen != null && window.x + to.width > screen.x + screen.width) maxOf(screen.x, screen.x + screen.width - to.width) else window.x
+                    if (x != window.x) window.setBounds(x, window.y, to.width, to.height) else window.setSize(to)
+                }
+            }
+        })
+    }
+}

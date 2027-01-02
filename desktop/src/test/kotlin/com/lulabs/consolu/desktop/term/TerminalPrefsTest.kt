@@ -93,4 +93,17 @@ class TerminalPrefsTest {
             assertEquals("retrying slow", back.values.yellowWords)
         } finally { dir.deleteRecursively(); other.deleteRecursively() }
     }
+
+    /** 1.24.0: times in Log to file: off until turned on, and kept. */
+    @Test fun logTimesPersist() {
+        assertEquals(false, TerminalPrefs.Values().logTimes)
+        val dir = Files.createTempDirectory("consolu-tp-times").toFile()
+        val other = Files.createTempDirectory("consolu-tp-times2").toFile()
+        try {
+            TerminalPrefs.init(dir).update { it.copy(logTimes = true) }
+            TerminalPrefs.init(other)
+            assertEquals(false, TerminalPrefs.get().values.logTimes)
+            assertEquals(true, TerminalPrefs.init(dir).values.logTimes)
+        } finally { dir.deleteRecursively(); other.deleteRecursively() }
+    }
 }

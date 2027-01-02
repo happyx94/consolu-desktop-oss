@@ -11,8 +11,24 @@ import java.io.Writer
  * redraws are applied per line, so a progress bar or a prompt edited with arrow keys ends up as the text you saw, not as
  * control noise. Full-screen programs (vim, htop) come out as whatever text they drew; that's expected of a plain log.
  */
-class AnsiStripper(private val out: (String) -> Unit) {
+class AnsiStripper(
+    private val stamp: (() -> String)? = null,
+    /** 1.24.0: a millisecond clock for the idle rule below (tests pass their own). */
+    private val ticks: () -> Long = { System.nanoTime() / 1_000_000 },
+    private val out: (String) -> Unit,
+) {
     private val line = StringBuilder()
+    /**
+     * 1.24.0: the time the line being built started ([stamp], when the log adds times): taken at its first character, so
+     * a line that arrives in pieces, or a progress bar redrawn over a minute, carries when it began.
+     */
+    private var lineStamp: String? = null
+    /**
+     * 1.24.0 (review S1): when the last character came, so a line that sat still for [IDLE_MS] and then grows at its end
+     * takes a new time: a shell prompt that waited an hour stamps the command with when it was typed, not when the
+     * prompt appeared. A progress bar redraws from the start of its line, so it keeps the time it began.
+     */
+    private var lastAt = 0L
     private var col = 0
     // 0 text, 1 ESC, 2 CSI, 3 string (OSC / DCS / APC / PM / SOS) until BEL or ST, 4 ESC inside a string, 5 one more char (ESC ( B …)
     private var st = 0
@@ -23,10 +39,22 @@ class AnsiStripper(private val out: (String) -> Unit) {
     fun feed(buf: CharArray, off: Int, len: Int) { for (i in off until off + len) step(buf[i]) }
     fun feed(s: String) { for (c in s) step(c) }
 
+    companion object { const val IDLE_MS = 2_000L }
+
     /** Writes the unfinished last line too (on stop). */
-    fun flushLine() { if (line.isNotEmpty()) { out(line.toString().trimEnd()); line.setLength(0); col = 0 } }
+    fun flushLine() { if (line.isNotEmpty()) { out(stamped(line.toString().trimEnd())); line.setLength(0); col = 0; lineStamp = null } }
+
+    private fun stamped(text: String): String {
+        val st = stamp ?: return text
+        return ((lineStamp ?: st()) + text).trimEnd()
+    }
 
     private fun put(c: Char) {
+        if (stamp != null) {
+            val now = ticks()
+            if (lineStamp == null || (col >= line.length && line.isNotEmpty() && now - lastAt >= IDLE_MS)) lineStamp = stamp.invoke()
+            lastAt = now
+        }
         if (col < line.length) line.setCharAt(col, c) else { while (line.length < col) line.append(' '); line.append(c) }
         col++
     }
@@ -44,7 +72,7 @@ class AnsiStripper(private val out: (String) -> Unit) {
                 c == '\u001b' -> st = 1
                 // 1.23.0: of the 8-bit C1 controls (mostly mis-decoded cp1252 text) the terminal acts only on U+009D (OSC)
                 c == '\u009d' -> st = 3
-                c == '\n' -> { out(line.toString().trimEnd() + "\n"); line.setLength(0); col = 0 }
+                c == '\n' -> { out(stamped(line.toString().trimEnd()) + "\n"); line.setLength(0); col = 0; lineStamp = null }
                 c == '\r' -> col = 0
                 c == '\b' -> if (col > 0) col--
                 c == '\t' -> { val next = (col / 8 + 1) * 8; while (col < next) put(' ') }
@@ -96,6 +124,10 @@ object SessionLogs {
         val safe = title.map { if (it in "\\/:*?\"<>|" || it < ' ') '_' else it }.joinToString("").trim().trimEnd('.').ifEmpty { "session" }.take(60)
         return safe + " " + at.format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HHmm")) + ".log"
     }
+
+    /** 1.24.0: the time put before each line when the log adds times: "[2027-01-02 09:41:07] " (the PC's local time). */
+    fun stamp(at: java.time.LocalDateTime): String = "[" + at.format(STAMP) + "] "
+    private val STAMP = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
 }
 
 /**
@@ -103,13 +135,21 @@ object SessionLogs {
  * end of a quiet session is on disk at once (a crash or a look at the file mid-session misses nothing but the unfinished
  * last line).
  */
-class SessionLog internal constructor(val file: File, out: java.io.OutputStream, private val onFail: ((Exception) -> Unit)?) {
+class SessionLog internal constructor(
+    val file: File, out: java.io.OutputStream,
+    /** 1.24.0: when set, each line starts with the time it began ([SessionLogs.stamp]; Settings → Terminal). */
+    private val clock: (() -> java.time.LocalDateTime)? = null,
+    private val onFail: ((Exception) -> Unit)? = null,
+) {
     /** [onFail] runs once, on the thread that hit the error, when a write fails (disk full, drive gone): logging stops. */
     /** [append] = add to an existing file; off = replace it (the Save dialog already asked "Replace?"). */
-    constructor(file: File, append: Boolean = false, onFail: ((Exception) -> Unit)? = null) : this(file, java.io.FileOutputStream(file, append), onFail)
+    constructor(file: File, append: Boolean = false, clock: (() -> java.time.LocalDateTime)? = null, onFail: ((Exception) -> Unit)? = null) :
+        this(file, java.io.FileOutputStream(file, append), clock, onFail)
 
     private val w: Writer = OutputStreamWriter(out, Charsets.UTF_8).buffered(16 * 1024)
-    private val strip = AnsiStripper { s -> w.write(s.replace("\n", System.lineSeparator())) }
+    private val strip = AnsiStripper(clock?.let { c -> { SessionLogs.stamp(c()) } }) { s -> w.write(s.replace("\n", System.lineSeparator())) }
+    /** Whether this log puts the time before each line. */
+    val timed: Boolean get() = clock != null
     @Volatile var failed = false
         private set
     @Volatile var closed = false

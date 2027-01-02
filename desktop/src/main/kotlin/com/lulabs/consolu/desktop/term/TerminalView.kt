@@ -638,18 +638,20 @@ class TerminalView(private val openUrlRaw: (String) -> Unit) {
     fun startLog(f: java.io.File, append: Boolean = false, done: ((Boolean) -> Unit)? = null) {
         stopLog()
         val gen = ++logGen
+        // 1.24.0: the time before each line, when Settings → Terminal says so (read once: a running log keeps its format)
+        val clock: (() -> java.time.LocalDateTime)? = if (TerminalPrefs.get().values.logTimes) ({ java.time.LocalDateTime.now() }) else null
         LogIo.run {
             var self: SessionLog? = null
             // a write error (disk full, drive gone) ends the log: the recording mark goes away and the session says so
             val l = try {
-                SessionLog(f, append) { _ ->
+                SessionLog(f, append, clock = clock, onFail = { _ ->
                     SwingUtilities.invokeLater {
                         if (self != null && logSink === self) {
                             logSink = null; logFileState.value = null
                             try { onLogFailed?.invoke(f) } catch (_: Throwable) { }
                         }
                     }
-                }
+                })
             } catch (_: Exception) { null }
             self = l
             SwingUtilities.invokeLater {
@@ -1137,7 +1139,11 @@ class TerminalView(private val openUrlRaw: (String) -> Unit) {
     /** A themed find bar (replaces JediTerm's plain Swing one): field, "3 of 12", previous / next, match case, close. */
     private inner class FindBar : javax.swing.JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 4, 4)), com.jediterm.terminal.ui.JediTermSearchComponent {
         private val input = javax.swing.JTextField(18)
-        private val count = javax.swing.JLabel(" ")
+        /** The count's height is kept across its faces, like the field's size (review S4). */
+        private var countMinH = 0
+        private val count = object : javax.swing.JLabel(" ") {
+            override fun getPreferredSize(): java.awt.Dimension = super.getPreferredSize().let { java.awt.Dimension(it.width, maxOf(it.height, countMinH)) }
+        }
         private val listeners = java.util.concurrent.CopyOnWriteArrayList<com.jediterm.terminal.ui.JediTermSearchComponentListener>()
         private var ignoreCase = true
         private val caseBtn = button("Aa", tr("uic.find.case")) { ignoreCase = !ignoreCase; restyle(); fire() }
@@ -1172,7 +1178,21 @@ class TerminalView(private val openUrlRaw: (String) -> Unit) {
         // each search scans the whole scrollback on the UI thread with the buffer locked: with a long history, wait for a
         // typing pause instead of rescanning on every key (a 10k history searches at once, as before)
         private val debounce = javax.swing.Timer(FIND_DEBOUNCE_MS) { fireNow() }.apply { isRepeats = false }
+        /**
+         * 1.24.0: the search text and the count get their font from what they hold: the UI face for English, a face that
+         * has the characters for Chinese, Korean and the rest (1.23.0 used a Chinese face for everyone, and Korean still
+         * drew as boxes). Set on the next turn of the UI thread, not inside the document's own change notice.
+         */
+        private fun fitFonts() {
+            val sf = com.lulabs.consolu.desktop.ui.theme.SwingFonts
+            sf.forField(input.text, input.font, Font.PLAIN, 13).let { if (it != input.font) input.font = it }
+            sf.forField(count.text.trim(), count.font, Font.PLAIN, 13).let { if (it != count.font) count.font = it }
+        }
+        /** The font the search field has now (checks). */
+        val inputFont: Font get() = input.font
+        val countFont: Font get() = count.font
         private fun fire() {
+            SwingUtilities.invokeLater { fitFonts() }
             val long = try { widget.terminalTextBuffer.historyLinesCount > FIND_DEBOUNCE_LINES } catch (_: Throwable) { false }
             if (long) debounce.restart() else { debounce.stop(); fireNow() }
         }
@@ -1189,13 +1209,19 @@ class TerminalView(private val openUrlRaw: (String) -> Unit) {
             val fg = java.awt.Color(if (c.dark) 0xE6EAF0 else 0x1F2630)
             val muted = java.awt.Color(if (c.dark) 0x9AA5B4 else 0x5B6676)
             val ui = com.lulabs.consolu.desktop.ui.theme.SwingFonts.base(Font.PLAIN, 13)
-            // 1.23.0: the search text and the count can be Chinese: a face that draws it (Segoe UI has none)
-            val text = com.lulabs.consolu.desktop.ui.theme.SwingFonts.forText("搜尋", Font.PLAIN, 13)
             background = bg
             border = javax.swing.BorderFactory.createCompoundBorder(javax.swing.BorderFactory.createLineBorder(line, 1, true), javax.swing.BorderFactory.createEmptyBorder(2, 4, 2, 4))
-            input.background = java.awt.Color(if (c.dark) 0x12161C else 0xF4F6F8); input.foreground = fg; input.caretColor = fg; input.font = text
+            input.background = java.awt.Color(if (c.dark) 0x12161C else 0xF4F6F8); input.foreground = fg; input.caretColor = fg; fitFonts()
             input.border = javax.swing.BorderFactory.createCompoundBorder(javax.swing.BorderFactory.createLineBorder(line, 1, true), javax.swing.BorderFactory.createEmptyBorder(3, 6, 3, 6))
-            count.foreground = muted; count.font = text
+            // 1.24.0 (review S4): the field's face changes with its text, so pin its size to the larger of the UI face's
+            // and the first fallback's, or the field and the buttons after it would shift on the first Chinese character
+            input.preferredSize = null
+            val sizes = (listOf(ui) + com.lulabs.consolu.desktop.ui.theme.SwingFonts.fallbacks(Font.PLAIN, 13).take(1)).map { f ->
+                javax.swing.JTextField(18).also { it.border = input.border; it.font = f }.preferredSize
+            }
+            input.preferredSize = java.awt.Dimension(sizes.maxOf { it.width }, sizes.maxOf { it.height })
+            countMinH = (listOf(ui) + com.lulabs.consolu.desktop.ui.theme.SwingFonts.fallbacks(Font.PLAIN, 13).take(1)).maxOf { count.getFontMetrics(it).height }
+            count.foreground = muted
             for (b in components.filterIsInstance<javax.swing.JButton>()) {
                 b.background = bg; b.foreground = if (b === caseBtn && !ignoreCase) java.awt.Color(0xF4B544) else fg; b.font = ui
             }
@@ -1210,12 +1236,16 @@ class TerminalView(private val openUrlRaw: (String) -> Unit) {
                 n == 0 -> tr("uic.find.none")
                 else -> tr("uic.find.count", (r?.selectedItem()?.index ?: 1), n)
             }
+            fitFonts()
             count.foreground = if (input.text.isNotEmpty() && n == 0) java.awt.Color(0xE5534B) else java.awt.Color(if (colors.dark) 0x9AA5B4 else 0x5B6676)
         }
         override fun requestFocus() { input.requestFocus(); input.selectAll() }
         override fun requestFocusInWindow(): Boolean { input.selectAll(); return input.requestFocusInWindow() }
     }
     @Volatile private var findBar: FindBar? = null
+    /** 1.24.0 (checks): the find bar's search text and the fonts of its field and count, or null while it isn't open. */
+    fun findFontsForTest(): Triple<String, Font, Font>? = findBar?.takeIf { it.isShowing }?.let { Triple(it.query, it.inputFont, it.countFont) }
+    fun findCountForTest(): String? = findBar?.takeIf { it.isShowing }?.countText
     private companion object {
         const val FIND_DEBOUNCE_MS = 160; const val FIND_DEBOUNCE_LINES = 20_000; const val FIND_REFOCUS_MS = 800L
         /** 1.8.0: how close (px) a click or hover has to be to a tick on the scrollbar. */

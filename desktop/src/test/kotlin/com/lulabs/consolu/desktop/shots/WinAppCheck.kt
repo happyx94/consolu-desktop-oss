@@ -3540,6 +3540,7 @@ Filesystem         1024-blocks     Used Available Capacity Mounted on
     }
     watchCheck(app, engine, lab, w, out)
     batch123Check(app, engine, lab, w, out)
+    batch124Check(app, engine, lab, w, out)
 }
 
 /** 1.22.0: Tell me when text shows: tab menu → the box → the chip; once, the echo of a typed line doesn't count, × stops it. */
@@ -3554,7 +3555,7 @@ private fun watchCheck(app: AppState, engine: SessionEngine, lab: Host, w: java.
             val t = engine.tabObjects.firstOrNull { it.host.id == lab.id }
             ck("[$lang] watch: tab connects", waitUntil(40_000) { live(t) })
             // 1.23.0: 繁中 in the light theme, English in the dark one (the typed text showed in neither on Windows)
-            if (lang == "zh_TW") sw { app.setTheme(Theme.LIGHT) }
+            sw { app.setTheme(if (lang == "zh_TW") Theme.LIGHT else Theme.DARK) }
             // tab menu → the box (a real right-click and click)
             val item = tabMenuItem(w, t!!, tr("watch.menu"))
             ck("[$lang] watch: the tab menu offers ${tr("watch.menu")}", item != null)
@@ -3811,15 +3812,22 @@ private fun batch123Check(app: AppState, engine: SessionEngine, lab: Host, w: ja
             ck("[$lang] 1.23 narrow: … and so is the chip's ×", inside(w, "watch-stop"))
             narrowChrome("[$lang] 1.23 narrow", w, t)
             if (lang == "zh_TW") shot(w, File(out, "9g-narrow-chip-zh.png"), 200)
-            // narrower still: a Windows window at a high display scale went well below 960 (about 480 dp on a 4K
-            // screen at 300 %); the chip and the glance give way there too
-            sw { w.minimumSize = java.awt.Dimension(560, com.lulabs.consolu.desktop.platform.WindowMemory.MIN_H); w.setSize(600, w.height); w.validate() }
-            ck("[$lang] 1.23 narrower: the window is 600 wide (${sw2 { w.width }})", waitUntil(4_000) { sw2 { w.width } <= 602 })
-            Thread.sleep(800)
-            ck("[$lang] 1.23 narrower: the chip still shows", "watch-chip" in UiProbe.shown && steadyRect("watch-chip") != null && inside(w, "watch-chip") && inside(w, "watch-stop"))
-            narrowChrome("[$lang] 1.23 narrower", w, t)
-            if (lang == "zh_TW") shot(w, File(out, "9h-narrower-chip-zh.png"), 200)
-            sw { w.minimumSize = java.awt.Dimension(com.lulabs.consolu.desktop.platform.WindowMemory.MIN_W, com.lulabs.consolu.desktop.platform.WindowMemory.MIN_H) }
+            // narrower still: a screen narrower than 960 logical pixels (1920x1080 at 250 % is 768) caps the window
+            // below its minimum; the chip and the glance give way there too. 1.24.0: the minimum guard is lowered with it.
+            try {
+                sw { com.lulabs.consolu.desktop.platform.MinSizeGuard.min = java.awt.Dimension(560, com.lulabs.consolu.desktop.platform.WindowMemory.MIN_H)
+                    w.minimumSize = java.awt.Dimension(560, com.lulabs.consolu.desktop.platform.WindowMemory.MIN_H); w.setSize(600, w.height); w.validate() }
+                ck("[$lang] 1.23 narrower: the window is 600 wide (${sw2 { w.width }})", waitUntil(4_000) { sw2 { w.width } <= 602 })
+                Thread.sleep(800)
+                ck("[$lang] 1.23 narrower: the chip still shows", "watch-chip" in UiProbe.shown && steadyRect("watch-chip") != null && inside(w, "watch-chip") && inside(w, "watch-stop"))
+                // 1.24.0 (review S5): the glance too, not only where it sits when it happens to show
+                ck("[$lang] 1.23 narrower: the glance still shows", waitUntil(4_000) { "server-glance" in UiProbe.shown })
+                narrowChrome("[$lang] 1.23 narrower", w, t)
+                if (lang == "zh_TW") shot(w, File(out, "9h-narrower-chip-zh.png"), 200)
+            } finally {
+                sw { com.lulabs.consolu.desktop.platform.MinSizeGuard.min = java.awt.Dimension(com.lulabs.consolu.desktop.platform.WindowMemory.MIN_W, com.lulabs.consolu.desktop.platform.WindowMemory.MIN_H)
+                    w.minimumSize = java.awt.Dimension(com.lulabs.consolu.desktop.platform.WindowMemory.MIN_W, com.lulabs.consolu.desktop.platform.WindowMemory.MIN_H) }
+            }
             move(java.awt.Point(content(w).x + 40, content(w).y + content(w).height / 2))
             sw { engine.stopWatch(t.id); w.setSize(size0); w.validate() }
             waitUntil(4_000) { sw2 { w.width } >= size0.width - 2 }
@@ -3851,5 +3859,128 @@ private fun batch123Check(app: AppState, engine: SessionEngine, lab: Host, w: ja
         G.everyMs = G.EVERY_MS
         sw { w.setSize(size0); tp.update { before }; app.setLanguage("en"); app.toast(""); app.nav = Nav.SESSIONS }
         closeAll()
+    }
+}
+
+/**
+ * 1.24.0: times in Log to file (the Settings → Terminal switch, a real click), the find bar's font following its text,
+ * and the window kept at its minimum when the platform lets it go smaller. EN + 繁中, each with a negative control.
+ */
+private fun batch124Check(app: AppState, engine: SessionEngine, lab: Host, w: java.awt.Window, out: File) {
+    fun tr(k: String, vararg a: Any) = com.lulabs.consolu.desktop.i18n.tr(k, *a)
+    fun closeAll() { sw { engine.closeTabs(engine.tabObjects.map { it.id }) }; waitUntil(5_000) { engine.tabObjects.isEmpty() } }
+    val tp = com.lulabs.consolu.desktop.term.TerminalPrefs.get()
+    val before = tp.values
+    val dir = java.nio.file.Files.createTempDirectory("consolu-124").toFile()
+    val stamp = Regex("""^\[\d{4}-\d\d-\d\d \d\d:\d\d:\d\d] """)
+    val guard = com.lulabs.consolu.desktop.platform.MinSizeGuard
+    val minW = com.lulabs.consolu.desktop.platform.WindowMemory.MIN_W
+    val minH = com.lulabs.consolu.desktop.platform.WindowMemory.MIN_H
+    val size0 = sw2 { w.size }
+    closeAll()
+    try {
+        for (lang in listOf("en", "zh_TW")) {
+            sw { tp.update { it.copy(logTimes = false) }; app.setLanguage(lang); app.toast(""); app.nav = Nav.SESSIONS }
+
+            // ---- Settings → Terminal: the switch, found where it is now and clicked for real
+            val mid = content(w).let { java.awt.Point(it.x + it.width * 2 / 3, it.y + it.height / 2) }
+            UiProbe.rects.remove("set-log-times")
+            sw { app.nav = Nav.SETTINGS; app.settingsJump = SettingsSection.TERMINAL }
+            ck("[$lang] 1.24 log times: the switch shows in Settings → Terminal", waitUntil(5_000) { UiProbe.rects["set-log-times"] != null })
+            steadyRect("set-log-times")
+            reveal(w, "set-log-times", mid)
+            ck("[$lang] 1.24 log times: … inside the window", steadyRect("set-log-times") != null && inside(w, "set-log-times"))
+            val label = tr("set.log_times")
+            ck("[$lang] 1.24 log times: its label reads right ($label)",
+                if (lang == "en") label == "Start each line in Log to file with the time" else label == "記錄到檔案時，在每一行前面加上時間")
+            var on = false
+            for (i in 1..3) {
+                steadyRect("set-log-times")
+                atFrac(w, "set-log-times", 0.25)?.let { p -> move(java.awt.Point(p.x + 30, p.y + 30)); move(p); press(InputEvent.BUTTON1_DOWN_MASK) }
+                if (waitUntil(2_000) { tp.values.logTimes }) { on = true; break }
+            }
+            ck("[$lang] 1.24 log times: On turns it on", on)
+            if (lang == "zh_TW") shot(w, File(out, "9i-log-times-setting-zh.png"), 200)
+            sw { app.nav = Nav.SESSIONS; app.connect(lab) }
+            val t = engine.tabObjects.firstOrNull { it.host.id == lab.id }
+            ck("[$lang] 1.24 log times: tab connects", waitUntil(40_000) { live(t) })
+            t!!
+            val timed = File(dir, "timed-$lang.log")
+            sw { engine.startLogTo(t.id, timed) }
+            ck("[$lang] 1.24 log times: logging starts", waitUntil(3_000) { t.terminal?.logFile != null })
+            focusPane(engine, t)
+            typeKeys("echo stamped124\n")
+            waitUntil(5_000) { lines(t, "stamped124") >= 1 }
+            Thread.sleep(600)
+            sw { engine.stopLog(t.id) }
+            waitUntil(3_000) { t.terminal?.logFile == null }
+            val tl = if (timed.isFile) timed.readText().lines() else emptyList()
+            val hit = tl.firstOrNull { it.endsWith("] stamped124") }
+            ck("[$lang] 1.24 log times: the output line starts with its time ($hit)", hit != null && stamp.containsMatchIn(hit))
+            ck("[$lang] 1.24 log times: every line has a time (${tl.count { it.isNotEmpty() }} lines)", tl.isNotEmpty() && tl.filter { it.isNotEmpty() }.all { stamp.containsMatchIn(it) })
+            val today = java.time.LocalDate.now().toString()
+            ck("[$lang] 1.24 log times: it's today's date", hit?.startsWith("[$today ") == true || hit?.startsWith("[" + java.time.LocalDate.now().minusDays(1)) == true)
+            // negative control: switched off, a new log has no times
+            sw { tp.update { it.copy(logTimes = false) } }
+            val plain = File(dir, "plain-$lang.log")
+            sw { engine.startLogTo(t.id, plain) }
+            waitUntil(3_000) { t.terminal?.logFile != null }
+            focusPane(engine, t)
+            typeKeys("echo plain124\n")
+            waitUntil(5_000) { lines(t, "plain124") >= 1 }
+            Thread.sleep(600)
+            sw { engine.stopLog(t.id) }
+            waitUntil(3_000) { t.terminal?.logFile == null }
+            val pl = if (plain.isFile) plain.readText().lines() else emptyList()
+            ck("[$lang] 1.24 log times: negative control: off, no times (${pl.firstOrNull { it.contains("plain124") && !it.contains("echo") }})",
+                pl.any { it.trimEnd() == "plain124" } && pl.none { stamp.containsMatchIn(it) })
+
+            // ---- the find bar: English keeps the UI face, Chinese gets a face that draws it
+            focusPane(engine, t)
+            chord(KeyEvent.VK_CONTROL, KeyEvent.VK_SHIFT, KeyEvent.VK_F)
+            ck("[$lang] 1.24 find: the find bar opens", waitUntil(4_000) { sw2 { t.terminal?.findFontsForTest() } != null })
+            val ui = com.lulabs.consolu.desktop.ui.theme.SwingFonts.base(java.awt.Font.PLAIN, 13)
+            typeKeys("stamped")
+            ck("[$lang] 1.24 find: English stays in the UI face (${sw2 { t.terminal?.findFontsForTest() }?.second?.family})",
+                waitUntil(4_000) { sw2 { t.terminal?.findFontsForTest() }?.let { it.first == "stamped" && it.second.family == ui.family } == true })
+            chord(KeyEvent.VK_CONTROL, KeyEvent.VK_A)
+            setClip("連線逾時")
+            chord(KeyEvent.VK_CONTROL, KeyEvent.VK_V)
+            val zhOk = waitUntil(4_000) { sw2 { t.terminal?.findFontsForTest() }?.let { it.first == "連線逾時" && it.second.canDisplayUpTo("連線逾時") == -1 } == true }
+            val zhFace = sw2 { t.terminal?.findFontsForTest() }?.second?.family
+            ck("[$lang] 1.24 find: Chinese search text draws ($zhFace)", zhOk)
+            // where the UI face has no Chinese (Segoe UI on Windows), the field really switched face
+            if (ui.canDisplayUpTo("連線逾時") != -1) ck("[$lang] 1.24 find: … in another face than ${ui.family} ($zhFace)", zhFace != null && zhFace != ui.family)
+            val count = sw2 { t.terminal?.findFontsForTest() }
+            val countText = sw2 { t.terminal?.findCountForTest() }.orEmpty().trim()
+            ck("[$lang] 1.24 find: the count draws too ($countText)", count != null && count.third.canDisplayUpTo(countText) == -1)
+            if (lang == "zh_TW") shot(w, File(out, "9j-find-font-zh.png"), 200)
+            chord(KeyEvent.VK_CONTROL, KeyEvent.VK_A)
+            typeKeys("back")
+            ck("[$lang] 1.24 find: negative control: back to English, back to the UI face",
+                waitUntil(4_000) { sw2 { t.terminal?.findFontsForTest() }?.let { it.first == "back" && it.second.family == ui.family } == true })
+            chord(KeyEvent.VK_ESCAPE)
+            waitUntil(3_000) { sw2 { t.terminal?.findFontsForTest() } == null }
+
+            // ---- the window under its minimum: the platform lets it go to 700, the guard puts it back
+            val fixes0 = guard.fixes
+            try {
+                sw { w.minimumSize = java.awt.Dimension(560, minH); w.setSize(700, w.height); w.validate() }
+                val back = waitUntil(4_000) { sw2 { w.width } >= minW - 1 } && guard.fixes > fixes0
+                ck("[$lang] 1.24 minimum: a window let go to 700 comes back to ${minW} (${sw2 { w.width }})", back)
+                // negative control: with the guard's minimum lowered too, 700 stays
+                sw { guard.min = java.awt.Dimension(560, minH); w.setSize(700, w.height); w.validate() }
+                Thread.sleep(800)
+                ck("[$lang] 1.24 minimum: negative control: a lower minimum keeps 700 (${sw2 { w.width }})", sw2 { w.width } in 698..702)
+            } finally {
+                sw { guard.min = java.awt.Dimension(minW, minH); w.minimumSize = java.awt.Dimension(minW, minH); w.setSize(size0); w.validate() }
+                waitUntil(4_000) { sw2 { w.width } >= size0.width - 2 }
+            }
+            closeAll()
+        }
+    } finally {
+        sw { guard.min = java.awt.Dimension(minW, minH); w.minimumSize = java.awt.Dimension(minW, minH); w.setSize(size0); tp.update { before }; app.setLanguage("en"); app.toast(""); app.nav = Nav.SESSIONS }
+        closeAll()
+        dir.deleteRecursively()
     }
 }

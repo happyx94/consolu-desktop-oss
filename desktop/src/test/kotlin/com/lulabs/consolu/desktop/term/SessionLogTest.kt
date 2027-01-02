@@ -93,7 +93,7 @@ class SessionLogTest {
             override fun write(b: Int) { write(byteArrayOf(b.toByte()), 0, 1) }
             override fun write(b: ByteArray, off: Int, len: Int) { entered.countDown(); release.await(10, java.util.concurrent.TimeUnit.SECONDS) }
         }
-        val l = SessionLog(java.io.File("unused.log"), slow, null)
+        val l = SessionLog(java.io.File("unused.log"), slow, onFail = null)
         val s = "stuck\r\n"
         val reader = Thread { l.write(s.toCharArray(), 0, s.length) }.apply { isDaemon = true; start() }
         try {
@@ -131,5 +131,58 @@ class SessionLogTest {
         assertEquals("ok\n", strip("\u001b]0;t\u0018ok\r\n"))
         assertTrue(strip("\u001b[" + "1;".repeat(40) + "\r\nok\r\n").endsWith("ok\n"))
         assertTrue(strip("\u001b]0;" + "t".repeat(TextWatch.STR_MAX + 5) + "\r\nok\r\n").endsWith("ok\n"))
+    }
+
+    /** 1.24.0: with times on, each line starts with the time its first character arrived. */
+    @Test fun eachLineGetsTheTimeItBegan() {
+        var now = java.time.LocalDateTime.of(2027, 1, 2, 9, 41, 7)
+        val sb = StringBuilder()
+        val st = AnsiStripper({ SessionLogs.stamp(now) }) { sb.append(it) }
+        fun feed(s: String) = st.feed(s.toCharArray(), 0, s.length)
+        feed("\u001b[32mbuild\u001b[0m sta")
+        now = now.plusSeconds(3)
+        feed("rted\r\n")                                 // a line in two pieces: the time it began
+        feed(" 10%\r")
+        now = now.plusSeconds(60)
+        feed("100%\r\n")                                 // a progress bar redrawn for a minute: when it began
+        feed("\r\n")                                     // an empty line gets the time too
+        now = now.plusSeconds(1)
+        feed("tail")
+        st.flushLine()                                     // the unfinished last line, on stop
+        assertEquals("[2027-01-02 09:41:07] build started\n[2027-01-02 09:41:10] 100%\n[2027-01-02 09:42:10]\n[2027-01-02 09:42:11] tail", sb.toString())
+        // without times nothing changes
+        assertEquals("build started\n", strip("build sta", "rted\r\n"))
+        assertEquals("[2027-01-02 09:41:07] ", SessionLogs.stamp(java.time.LocalDateTime.of(2027, 1, 2, 9, 41, 7)))
+    }
+
+    @Test fun aTimedLogFileHasTheTimes() {
+        val f = Files.createTempFile("consolu-log", ".log").toFile()
+        try {
+            val at = java.time.LocalDateTime.of(2027, 1, 2, 23, 5, 0)
+            val l = SessionLog(f, clock = { at })
+            assertTrue(l.timed)
+            val s = "deploy done\r\n"
+            l.write(s.toCharArray(), 0, s.length)
+            l.close()
+            assertEquals("[2027-01-02 23:05:00] deploy done" + System.lineSeparator(), f.readText())
+            assertFalse(SessionLog(Files.createTempFile("consolu-log", ".log").toFile().also { it.deleteOnExit() }).also { it.close() }.timed)
+        } finally { f.delete() }
+    }
+
+    /** 1.24.0 (review S1): a prompt that waited, then a typed command: the command gets the time it was typed. */
+    @Test fun aLineThatWaitedTakesTheTimeItGrewAgain() {
+        var now = java.time.LocalDateTime.of(2027, 1, 2, 9, 0, 0)
+        var ms = 0L
+        val sb = StringBuilder()
+        val st = AnsiStripper({ SessionLogs.stamp(now) }, { ms }) { sb.append(it) }
+        st.feed("user@box:~$ ")
+        now = now.plusHours(1); ms += 3_600_000
+        st.feed("s"); ms += 150; st.feed("ystemctl restart web\r\n")
+        // a progress bar redrawn from the start of its line after a pause keeps the time it began
+        now = now.plusMinutes(1); ms += 60_000
+        st.feed(" 10%")
+        now = now.plusMinutes(1); ms += 60_000
+        st.feed("\r 90%\r\n")
+        assertEquals("[2027-01-02 10:00:00] user@box:~$ systemctl restart web\n[2027-01-02 10:01:00]  90%\n", sb.toString())
     }
 }

@@ -154,7 +154,8 @@ object TabMenu {
      * way Compose text does, so in 繁中 every label drew as boxes on Windows. [base] replaces Segoe UI in tests.
      */
     internal fun menuFont(text: String, base: Font? = null): Font =
-        SwingFonts.pick(base ?: SwingFonts.base(Font.PLAIN, 13), text, SwingFonts.fallbacks(Font.PLAIN, 13))
+        // 1.24.0: the fallbacks are only built when the base face falls short (an English menu never pays for them)
+        SwingFonts.pick(base ?: SwingFonts.base(Font.PLAIN, 13), text) { SwingFonts.fallbacks(Font.PLAIN, 13) }
 
     /**
      * Themes a Swing menu's items in place: app surface / text colours, hover = surface3, muted disabled items and

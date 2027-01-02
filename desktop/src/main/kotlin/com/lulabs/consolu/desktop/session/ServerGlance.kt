@@ -134,11 +134,32 @@ object ServerGlance {
     /** 1.22.0: the tab's name as the nested-ssh prefix, cut to [PREFIX_MAX] so the figures after it still fit. */
     fun prefix(host: String): String = host.trim().let {
         if (it.length <= PREFIX_MAX) return@let it
-        // 1.23.0 (review N7): never cut between the two halves of an emoji
-        val n = if (Character.isHighSurrogate(it[PREFIX_MAX - 2])) PREFIX_MAX - 2 else PREFIX_MAX - 1
+        // 1.23.0 (review N7): never cut between the two halves of an emoji; 1.24.0: nor inside a flag or an emoji
+        // joined from several (👨‍👩‍👧): the cut goes at the last whole character (grapheme) that fits
+        val bi = java.text.BreakIterator.getCharacterInstance(Locale.ROOT).apply { setText(it) }
+        var n = if (bi.isBoundary(PREFIX_MAX - 1)) PREFIX_MAX - 1 else bi.preceding(PREFIX_MAX - 1)
+        // Java before 20 breaks inside joined emoji and flags, so step back over those by hand
+        while (n > 0 && insideCluster(it, n)) n = bi.preceding(n)
+        if (n <= 0) return@let it   // one character (a long joined emoji) longer than the room: keep the name whole
         it.take(n).trimEnd() + "…"
     }
     const val PREFIX_MAX = 16
+
+    /** True when a cut at [i] would split a joined emoji (ZWJ), a skin tone or variation, or a two-letter flag. */
+    internal fun insideCluster(s: String, i: Int): Boolean {
+        if (i <= 0 || i >= s.length) return false
+        val next = s.codePointAt(i)
+        val prev = s.codePointBefore(i)
+        if (next == 0x200D || prev == 0x200D || next == 0xFE0F || next in 0x1F3FB..0x1F3FF || next in 0xE0020..0xE007F) return true
+        if (Character.getType(next) == Character.NON_SPACING_MARK.toInt() || Character.getType(next) == Character.ENCLOSING_MARK.toInt()) return true
+        fun ri(c: Int) = c in 0x1F1E6..0x1F1FF
+        if (ri(next) && ri(prev)) {
+            var k = i; var count = 0
+            while (k > 0 && ri(s.codePointBefore(k))) { count++; k -= Character.charCount(s.codePointBefore(k)) }
+            return count % 2 == 1
+        }
+        return false
+    }
 
     /** What makes [g] amber, most pressing first: a full disk stops builds, full memory swaps, load slows. */
     fun reasons(g: Glance): List<String> = listOfNotNull(
