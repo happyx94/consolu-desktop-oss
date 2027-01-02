@@ -569,6 +569,43 @@ private fun contrastOf(w: java.awt.Window, name: String): Double {
     return cs[(cs.size * 0.04).toInt().coerceAtMost(cs.size - 1)]
 }
 
+/**
+ * 1.23.0: with the watch chip showing, the tab strip and the buttons on the right are all whole: the tab at its full
+ * width left of the chip (not under it), Files, Forwards and Disconnect inside the window.
+ */
+private fun narrowChrome(tag: String, w: java.awt.Window, t: Tab) {
+    steadyRect("watch-chip")
+    val tab = UiProbe.rects["tab:" + t.id]; val chip = UiProbe.rects["watch-chip"]
+    ck("$tag: the tab is whole, left of the chip ($tab / $chip)", tab != null && chip != null && tab.x >= 0 && tab.x + tab.width <= chip.x && inside(w, "tab:" + t.id))
+    ck("$tag: + is there too (${UiProbe.rects["tab-new"]})", UiProbe.rects["tab-new"]?.let { n -> chip != null && n.x + n.width <= chip.x } == true)
+    for (b in listOf("files-button", "fwd-button", "session-disconnect")) ck("$tag: $b is inside the window (${UiProbe.rects[b]})", inside(w, b))
+    if ("server-glance" in UiProbe.shown) ck("$tag: the glance sits between the chip and Files", UiProbe.rects["server-glance"]?.let { g ->
+        chip != null && g.x >= chip.x + chip.width - 1 && g.x + g.width <= (UiProbe.rects["files-button"]?.x ?: -1) + 1 } == true)
+}
+
+/**
+ * 1.23.0: the typed text in a field of a dialog window (titled [title]) is really drawn: the field's height in dp (a field
+ * squeezed below its own height clips its text away), and how much of it, in dp², stands out at 3:1 or more from the
+ * field's own background (the text; the caret alone is ~40 dp²). null when the dialog or the field isn't there.
+ */
+private fun fieldInk(title: String, name: String): Pair<Double, Double>? {
+    var d: java.awt.Window? = null
+    sw { d = java.awt.Window.getWindows().lastOrNull { it is java.awt.Dialog && it.isShowing && it.title == title } }
+    val dw = d ?: return null
+    val r = UiProbe.rects[name] ?: return null
+    val s = scale(dw)
+    val img = grab(dw)
+    val k = img.width.toDouble() / content(dw).width / s // capture pixels per probe pixel
+    fun px(x: Int, y: Int) = img.getRGB(((x * k).toInt()).coerceIn(0, img.width - 1), ((y * k).toInt()).coerceIn(0, img.height - 1))
+    val m = (6 * s).toInt() // inside the outline
+    val ls = ArrayList<Double>()
+    for (y in r.y + m until r.y + r.height - m) for (x in r.x + m until r.x + r.width - m) ls.add(lum(px(x, y)))
+    if (ls.isEmpty()) return r.height / s to 0.0
+    val bg = ls.sorted()[ls.size / 2]
+    val ink = ls.count { l -> (maxOf(l, bg) + 0.05) / (minOf(l, bg) + 0.05) >= 3.0 }
+    return r.height / s to ink / (s * s)
+}
+
 /** Right-clicks the tab and returns the screen point of its "Split right" menu item, or null. */
 /** Tab menu → Split right, retrying the menu when the click was lost; true once [done]. */
 private fun menuSplit(w: java.awt.Window, tab: Tab, done: () -> Boolean): Boolean {
@@ -1289,9 +1326,12 @@ private fun drive(app: AppState, engine: SessionEngine, lab: Host, inner: Host, 
 
     // ================================================================ 23. Settings → Terminal → shell setup (1.5.0)
     for (lang in listOf("en", "zh_TW")) {
+        // 1.23.0: places from the last visit are stale until Settings has been laid out again
+        for (n in listOf("set-shell-zsh", "set-shell-bash", "set-paste-run")) UiProbe.rects.remove(n)
         sw { app.toast(""); app.setLanguage(lang); app.nav = Nav.SETTINGS; app.settingsJump = SettingsSection.TERMINAL }
         ck("[$lang] shell setup: the copy buttons show", waitUntil(5_000) { UiProbe.rects["set-shell-zsh"] != null })
         Thread.sleep(1_500)
+        steadyRect("set-shell-zsh")
         val mid = content(w).let { java.awt.Point(it.x + it.width * 2 / 3, it.y + it.height / 2) }
         reveal(w, "set-shell-zsh", mid); reveal(w, "set-shell-bash", mid)
         ck("[$lang] shell setup: both buttons are inside the window", inside(w, "set-shell-bash") && inside(w, "set-shell-zsh"))
@@ -3176,6 +3216,7 @@ Filesystem     1024-blocks     Used Available Capacity Mounted on
             UiProbe.rects.remove("set-server-glance")
             sw { app.nav = Nav.SETTINGS; app.settingsJump = SettingsSection.TERMINAL }
             ck("[$lang] glance: the switch shows in Settings → Terminal", waitUntil(5_000) { UiProbe.rects["set-server-glance"] != null })
+            steadyRect("set-server-glance")   // after the jump to Terminal has moved it
             reveal(w, "set-server-glance", mid)
             ck("[$lang] glance: … inside the window", steadyRect("set-server-glance") != null && inside(w, "set-server-glance"))
             val label = tr("set.server_glance")
@@ -3189,9 +3230,16 @@ Filesystem     1024-blocks     Used Available Capacity Mounted on
             ck("[$lang] glance: Off turns it off", off)
             sw { app.nav = Nav.SESSIONS }
             ck("[$lang] glance: … and it's gone from the tab", waitUntil(5_000) { "server-glance" !in UiProbe.shown })
+            // 1.23.0: the place the switch had when Settings was left is stale. Settings opens at the top of Terminal again,
+            // and in a 688 px tall window the switch is now below the fold (the own-words fields sit above it), so the old
+            // place pointed past the window and the On click went to the desktop. Wait for the new place, scroll it in and
+            // check it's inside before clicking, as the Off pass does.
+            UiProbe.rects.remove("set-server-glance")
             sw { app.nav = Nav.SETTINGS; app.settingsJump = SettingsSection.TERMINAL }
-            waitUntil(5_000) { UiProbe.rects["set-server-glance"] != null }
+            ck("[$lang] glance: the switch shows again", waitUntil(5_000) { UiProbe.rects["set-server-glance"] != null })
+            steadyRect("set-server-glance")
             reveal(w, "set-server-glance", mid)
+            ck("[$lang] glance: … inside the window again", steadyRect("set-server-glance") != null && inside(w, "set-server-glance"))
             var on = false
             for (i in 1..3) {
                 atFrac(w, "set-server-glance", 0.25)?.let { p -> move(java.awt.Point(p.x + 30, p.y + 30)); move(p); press(InputEvent.BUTTON1_DOWN_MASK) }
@@ -3505,6 +3553,8 @@ private fun watchCheck(app: AppState, engine: SessionEngine, lab: Host, w: java.
             sw { app.setLanguage(lang); app.toast(""); app.connect(lab); app.nav = Nav.SESSIONS }
             val t = engine.tabObjects.firstOrNull { it.host.id == lab.id }
             ck("[$lang] watch: tab connects", waitUntil(40_000) { live(t) })
+            // 1.23.0: 繁中 in the light theme, English in the dark one (the typed text showed in neither on Windows)
+            if (lang == "zh_TW") sw { app.setTheme(Theme.LIGHT) }
             // tab menu → the box (a real right-click and click)
             val item = tabMenuItem(w, t!!, tr("watch.menu"))
             ck("[$lang] watch: the tab menu offers ${tr("watch.menu")}", item != null)
@@ -3512,11 +3562,17 @@ private fun watchCheck(app: AppState, engine: SessionEngine, lab: Host, w: java.
             ck("[$lang] watch: the box opens", waitUntil(5_000) { engine.watchAsk == t.id && UiProbe.rects.containsKey("watch-field") })
             Thread.sleep(400)
             typeKeys("build ok")
+            // 1.23.0: what's typed shows: the field keeps its height and its text stands out from the field's background
+            Thread.sleep(500)
+            val ink = fieldInk(tr("watch.title"), "watch-field")
+            ck("[$lang] 1.23 watch: the field is its full height (${ink?.first?.let { "%.0f dp".format(it) }})", ink != null && ink.first >= 50.0)
+            ck("[$lang] 1.23 watch: the typed text is drawn in a colour that stands out (${ink?.second?.let { "%.0f dp²".format(it) }} at 3:1+)", ink != null && ink.second >= 100.0)
             if (lang == "zh_TW") shot(w, File(out, "9a-watch-box-zh.png"), 200)
             typeKeys("\n")
             ck("[$lang] watch: Enter starts watching (${t.watching})", waitUntil(5_000) { t.watching == "build ok" && engine.watchAsk == null })
             ck("[$lang] watch: the chip says what (${UiProbe.texts["watch-chip"]})", waitUntil(5_000) { "watch-chip" in UiProbe.shown && UiProbe.texts["watch-chip"] == tr("watch.chip", "build ok") })
             ck("[$lang] watch: … inside the window", inside(w, "watch-chip"))
+            if (lang == "zh_TW") sw { app.setTheme(Theme.DARK) }
             ck("[$lang] watch: the menu now offers Stop watching", sw2 { com.lulabs.consolu.desktop.session.TabMenu.entries(engine, t).any { it.first == "watch.menu.stop" } })
             shot(w, File(out, "9b-watch-chip-$lang.png"), 200)
             // the echo of what's typed isn't output
@@ -3753,7 +3809,17 @@ private fun batch123Check(app: AppState, engine: SessionEngine, lab: Host, w: ja
             Thread.sleep(600)
             ck("[$lang] 1.23 narrow: Disconnect is still inside the window (${UiProbe.rects["session-disconnect"]})", steadyRect("session-disconnect") != null && inside(w, "session-disconnect"))
             ck("[$lang] 1.23 narrow: … and so is the chip's ×", inside(w, "watch-stop"))
+            narrowChrome("[$lang] 1.23 narrow", w, t)
             if (lang == "zh_TW") shot(w, File(out, "9g-narrow-chip-zh.png"), 200)
+            // narrower still: a Windows window at a high display scale went well below 960 (about 480 dp on a 4K
+            // screen at 300 %); the chip and the glance give way there too
+            sw { w.minimumSize = java.awt.Dimension(560, com.lulabs.consolu.desktop.platform.WindowMemory.MIN_H); w.setSize(600, w.height); w.validate() }
+            ck("[$lang] 1.23 narrower: the window is 600 wide (${sw2 { w.width }})", waitUntil(4_000) { sw2 { w.width } <= 602 })
+            Thread.sleep(800)
+            ck("[$lang] 1.23 narrower: the chip still shows", "watch-chip" in UiProbe.shown && steadyRect("watch-chip") != null && inside(w, "watch-chip") && inside(w, "watch-stop"))
+            narrowChrome("[$lang] 1.23 narrower", w, t)
+            if (lang == "zh_TW") shot(w, File(out, "9h-narrower-chip-zh.png"), 200)
+            sw { w.minimumSize = java.awt.Dimension(com.lulabs.consolu.desktop.platform.WindowMemory.MIN_W, com.lulabs.consolu.desktop.platform.WindowMemory.MIN_H) }
             move(java.awt.Point(content(w).x + 40, content(w).y + content(w).height / 2))
             sw { engine.stopWatch(t.id); w.setSize(size0); w.validate() }
             waitUntil(4_000) { sw2 { w.width } >= size0.width - 2 }

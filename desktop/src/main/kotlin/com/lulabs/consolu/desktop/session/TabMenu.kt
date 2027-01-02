@@ -3,6 +3,7 @@ package com.lulabs.consolu.desktop.session
 import com.lulabs.consolu.desktop.i18n.tr
 import com.lulabs.consolu.desktop.ui.theme.DarkTokens
 import com.lulabs.consolu.desktop.ui.theme.LightTokens
+import com.lulabs.consolu.desktop.ui.theme.SwingFonts
 import androidx.compose.ui.graphics.toArgb
 import java.awt.Color
 import java.awt.Component
@@ -18,6 +19,11 @@ import javax.swing.SwingUtilities
  * drawn under the terminal's heavyweight panel), styled with the app tokens.
  */
 object TabMenu {
+    /** Every label key the menu can show (the font test reads them in 繁中). */
+    internal val ALL_KEYS = listOf("uic.tab.rename", "uic.tab.duplicate", "dir.copy", "pane.split_right", "pane.split_down", "pane.zoom",
+        "pane.unzoom", "pane.to_tab", "log.start", "log.stop", "out.save", "out.copy_last", "watch.menu", "watch.menu.stop",
+        "bcast.menu.start", "bcast.menu.exclude", "bcast.menu.include", "bcast.menu.stop", "reco.all", "uic.tab.close_others", "session.tab.close")
+
     /** The entries for [tab] (label key → enabled), in order (pure; tested). */
     fun entries(engine: SessionEngine, tab: Tab): List<Pair<String, Boolean>> = listOfNotNull(
         "uic.tab.rename" to true,
@@ -142,19 +148,25 @@ object TabMenu {
         return KeyStroke.getKeyStroke(Character.valueOf(ch), k.modifiers)
     }
 
-    /** The menu font: Segoe UI 13 (sans-serif where it's missing). */
-    private fun menuFont(): Font = Font("Segoe UI", Font.PLAIN, 13).let { if (it.family == Font.DIALOG) Font(Font.SANS_SERIF, Font.PLAIN, 13) else it }
+    /**
+     * The menu font: Segoe UI 13 (sans-serif where it's missing), or, when that can't draw every label ([text], the
+     * items' labels together), a face that can. 1.23.0: Segoe UI has no Chinese, and a Swing menu doesn't fall back the
+     * way Compose text does, so in 繁中 every label drew as boxes on Windows. [base] replaces Segoe UI in tests.
+     */
+    internal fun menuFont(text: String, base: Font? = null): Font =
+        SwingFonts.pick(base ?: SwingFonts.base(Font.PLAIN, 13), text, SwingFonts.fallbacks(Font.PLAIN, 13))
 
     /**
      * Themes a Swing menu's items in place: app surface / text colours, hover = surface3, muted disabled items and
      * accelerators, roomy padding, theme-coloured separators. Used by the tab menu and the terminal's own right-click
      * menu (JediTerm builds a plain Swing menu that showed light in dark mode).
      */
-    fun style(menu: JPopupMenu, dark: Boolean) {
+    fun style(menu: JPopupMenu, dark: Boolean, base: Font? = null) {
         val tk = if (dark) DarkTokens else LightTokens
         val bg = Color(tk.surface.toArgb(), true); val fg = Color(tk.text.toArgb(), true)
         val line = Color(tk.line.toArgb(), true); val hi = Color(tk.surface3.toArgb(), true); val faint = Color(tk.faint.toArgb(), true)
-        val font = menuFont()
+        // one font for the whole menu, picked so it can draw every label in it
+        val font = menuFont(menu.components.filterIsInstance<JMenuItem>().joinToString("") { it.text.orEmpty() }, base)
         // accelerator text: the menu's muted colour at the item font size (Swing's default is small and blue)
         javax.swing.UIManager.put("MenuItem.acceleratorForeground", faint)
         javax.swing.UIManager.put("MenuItem.acceleratorSelectionForeground", faint)

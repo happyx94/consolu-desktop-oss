@@ -1011,7 +1011,8 @@ class TerminalView(private val openUrlRaw: (String) -> Unit) {
                 g.color = accent; g.stroke = java.awt.BasicStroke(2f, java.awt.BasicStroke.CAP_ROUND, java.awt.BasicStroke.JOIN_ROUND, 1f, floatArrayOf(8f, 6f), 0f)
                 g.drawRoundRect(6, 6, width - 13, height - 13, 14, 14)
                 val text = tr("termx.drop", folder)
-                val f = Font("Segoe UI", Font.BOLD, 15).let { if (it.family == Font.DIALOG) Font(Font.SANS_SERIF, Font.BOLD, 15) else it }
+                // 1.23.0: a face that can draw the folder name and the 繁中 text (Segoe UI has no Chinese)
+                val f = com.lulabs.consolu.desktop.ui.theme.SwingFonts.forText(text, Font.BOLD, 15)
                 g.font = f
                 val fm = g.fontMetrics
                 val shown = if (fm.stringWidth(text) <= width - 60) text else {
@@ -1187,12 +1188,14 @@ class TerminalView(private val openUrlRaw: (String) -> Unit) {
             val line = java.awt.Color(if (c.dark) 0x3A4350 else 0xC9D1DB)
             val fg = java.awt.Color(if (c.dark) 0xE6EAF0 else 0x1F2630)
             val muted = java.awt.Color(if (c.dark) 0x9AA5B4 else 0x5B6676)
-            val ui = Font("Segoe UI", Font.PLAIN, 13).let { if (it.family == Font.DIALOG) Font(Font.SANS_SERIF, Font.PLAIN, 13) else it }
+            val ui = com.lulabs.consolu.desktop.ui.theme.SwingFonts.base(Font.PLAIN, 13)
+            // 1.23.0: the search text and the count can be Chinese: a face that draws it (Segoe UI has none)
+            val text = com.lulabs.consolu.desktop.ui.theme.SwingFonts.forText("搜尋", Font.PLAIN, 13)
             background = bg
             border = javax.swing.BorderFactory.createCompoundBorder(javax.swing.BorderFactory.createLineBorder(line, 1, true), javax.swing.BorderFactory.createEmptyBorder(2, 4, 2, 4))
-            input.background = java.awt.Color(if (c.dark) 0x12161C else 0xF4F6F8); input.foreground = fg; input.caretColor = fg; input.font = ui
+            input.background = java.awt.Color(if (c.dark) 0x12161C else 0xF4F6F8); input.foreground = fg; input.caretColor = fg; input.font = text
             input.border = javax.swing.BorderFactory.createCompoundBorder(javax.swing.BorderFactory.createLineBorder(line, 1, true), javax.swing.BorderFactory.createEmptyBorder(3, 6, 3, 6))
-            count.foreground = muted; count.font = ui
+            count.foreground = muted; count.font = text
             for (b in components.filterIsInstance<javax.swing.JButton>()) {
                 b.background = bg; b.foreground = if (b === caseBtn && !ignoreCase) java.awt.Color(0xF4B544) else fg; b.font = ui
             }

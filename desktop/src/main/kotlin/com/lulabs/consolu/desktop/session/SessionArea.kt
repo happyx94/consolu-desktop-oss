@@ -98,6 +98,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerButton
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lulabs.consolu.desktop.api.TabState
@@ -164,7 +165,9 @@ private fun WatchDialog(engine: SessionEngine, id: String) {
     val fr = remember { androidx.compose.ui.focus.FocusRequester() }
     LaunchedEffect(id) { delay(80); try { fr.requestFocus() } catch (_: Exception) { } }
     fun go() { if (ok && engine.watchFor(id, v)) done() }
-    AppDialog(tr("watch.title"), onDismiss = { done() }, width = 480, height = 270, buttons = {
+    // 1.23.0: 270 squeezed the field on Windows (the two-line note is taller in Segoe UI): the text inside it was cut off
+    // and typing looked like nothing happened. Room for the whole field now; AppDialog scrolls if a font is taller still.
+    AppDialog(tr("watch.title"), onDismiss = { done() }, width = 480, height = 330, buttons = {
         TextButton(onClick = { done() }, modifier = Modifier.probe("watch-cancel")) { Text(tr("common.cancel")) }
         Button(onClick = { go() }, enabled = ok, modifier = Modifier.probe("watch-ok")) { Text(tr("watch.ok")) }
     }) {
@@ -182,7 +185,7 @@ private fun WatchDialog(engine: SessionEngine, id: String) {
  * 1.22.0: the pane is watching its output for [text]: a small chip above the terminal says what, and its × stops it.
  */
 @Composable
-private fun WatchChip(engine: SessionEngine, tab: Tab, text: String, onHint: (String?) -> Unit) {
+private fun WatchChip(engine: SessionEngine, tab: Tab, text: String, textMax: Dp, onHint: (String?) -> Unit) {
     val t = LocalTokens.current
     val hover = remember { MutableInteractionSource() }
     val hovered by hover.collectIsHoveredAsState()
@@ -198,9 +201,9 @@ private fun WatchChip(engine: SessionEngine, tab: Tab, text: String, onHint: (St
     if (UiProbe.enabled) androidx.compose.runtime.SideEffect { UiProbe.texts["watch-chip"] = tr("watch.chip", text) }
     Row(Modifier.padding(horizontal = 4.dp).height(24.dp).clip(RoundedCornerShape(12.dp)).background(t.accentSoft).hoverable(hover)
         .probe("watch-chip").semantics { contentDescription = hint }.padding(start = 10.dp, end = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-        // 1.23.0 (review N5): short enough that the chip, the glance and a hint still leave Disconnect in a 960 px window
+        // 1.23.0 (review N5): at most 160 dp, less when the window is narrow ([ChromeBudget])
         Text(tr("watch.chip", text), color = t.accentText, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.widthIn(max = 160.dp))
+            modifier = Modifier.widthIn(max = textMax))
         Box(Modifier.size(20.dp).clip(CircleShape).clickable { engine.stopWatch(tab.id); onHint(null) }.probe("watch-stop"), contentAlignment = Alignment.Center) {
             Icon(Icons.Outlined.Close, tr("watch.menu.stop"), Modifier.size(12.dp), tint = t.accentText)
         }
@@ -330,7 +333,16 @@ private fun ChromeRow(engine: SessionEngine, active: Tab?) {
     val t = LocalTokens.current
     var hint by remember { mutableStateOf<String?>(null) }
     if (UiProbe.enabled) SideEffect { UiProbe.texts["chrome-hint"] = hint ?: "" }
-    Row(Modifier.fillMaxWidth().height(40.dp).probe("chrome-row").background(t.surface).focusTerminalOnBareClick(engine).padding(start = 4.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+    // 1.23.0: in a narrow window the tab strip keeps room for a tab and +, and the buttons on the right stay whole: the
+    // watch chip, the server glance and the hover hint shrink (ellipsized) into what is left, instead of pushing the
+    // tabs and Files / Forwards / Disconnect out of the window
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    var rowW by remember { mutableStateOf(0) }
+    var actionsW by remember { mutableStateOf(0) }
+    val row = with(density) { rowW.toDp() }
+    val room = ChromeBudget.of(row, active?.watching != null)
+    val hintMax = ChromeBudget.hint(row, with(density) { actionsW.toDp() }, active?.watching != null)
+    Row(Modifier.fillMaxWidth().height(40.dp).probe("chrome-row").onSizeChanged { rowW = it.width }.background(t.surface).focusTerminalOnBareClick(engine).padding(start = 4.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             // one chip per tab; a split tab shows its focused (or last focused) pane
@@ -344,9 +356,9 @@ private fun ChromeRow(engine: SessionEngine, active: Tab?) {
         }
         AnimatedVisibility(hint != null && !engine.shell.snackShowing(), enter = fadeIn(tween(ANIM_MS)), exit = fadeOut(tween(ANIM_MS))) {
             Text(hint ?: "", color = t.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = if (active?.watching != null) 240.dp else 420.dp).padding(horizontal = 8.dp))
+                modifier = Modifier.widthIn(max = hintMax).padding(horizontal = 8.dp))
         }
-        if (active != null) TabActions(engine, active) { hint = it }
+        if (active != null) Box(Modifier.onSizeChanged { actionsW = it.width }) { TabActions(engine, active, room) { hint = it } }
     }
 }
 
@@ -549,15 +561,16 @@ internal fun StatusDot(state: TabState, size: Int = 8) {
 }
 
 @Composable
-private fun TabActions(engine: SessionEngine, tab: Tab, onHint: (String?) -> Unit) {
+private fun TabActions(engine: SessionEngine, tab: Tab, room: ChromeBudget.Room, onHint: (String?) -> Unit) {
     val t = LocalTokens.current
     when (tab.state) {
         TabState.CONNECTED -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             val shown = engine.panelOwner(tab.group)?.takeIf { it === tab || it.state == TabState.CONNECTED }?.panel ?: SidePanel.NONE
-            tab.watching?.let { w -> WatchChip(engine, tab, w, onHint) }
+            tab.watching?.let { w -> WatchChip(engine, tab, w, room.chipText, onHint) }
             // 1.20.0: the server at a glance (load, memory, disk), details in the hint
-            rememberServerGlance(engine, tab)?.let { g -> ServerGlanceText(g, rememberAway(tab), tab.host.displayName, tab.host.hostname, tab.cwdHost, onHint) }
-            ChromeIcon(Icons.Outlined.Folder, tr("session.panel.files"), keyLabel(com.lulabs.consolu.desktop.term.AppShortcut.FILES), shown == SidePanel.FILES, onHint, toggle = true) { engine.activate(tab.id); engine.toggleFiles() }
+            // (still asked while there's no room to show it, so it's current the moment the window is wider again)
+            rememberServerGlance(engine, tab)?.takeIf { room.glance > 0.dp }?.let { g -> ServerGlanceText(g, rememberAway(tab), tab.host.displayName, tab.host.hostname, tab.cwdHost, room.glance, onHint) }
+            ChromeIcon(Icons.Outlined.Folder, tr("session.panel.files"), keyLabel(com.lulabs.consolu.desktop.term.AppShortcut.FILES), shown == SidePanel.FILES, onHint, toggle = true, probeName = "files-button") { engine.activate(tab.id); engine.toggleFiles() }
             // 1.12.0: forwards at a glance: a badge on the button (how many listen, "!" when one failed), the ports in its hint
             val glance = rememberForwardGlance(engine, tab.group)
             ChromeIcon(Icons.Outlined.SettingsEthernet, tr("session.panel.forwards"), keyLabel(com.lulabs.consolu.desktop.term.AppShortcut.FORWARDS), shown == SidePanel.FORWARDS, onHint, toggle = true,
@@ -641,7 +654,7 @@ private fun rememberAway(tab: Tab): String? {
  * An ssh back into the tab's own server ([host] or [address]) isn't "another" one: the figures are that shell's.
  */
 @Composable
-private fun ServerGlanceText(g: ServerGlance.Glance, away0: String?, host: String, address: String, own: String?, onHint: (String?) -> Unit) {
+private fun ServerGlanceText(g: ServerGlance.Glance, away0: String?, host: String, address: String, own: String?, max: Dp, onHint: (String?) -> Unit) {
     // 1.23.0 (review N8): nor is one that reports the same name the tab's own shell reported ([own], e.g. ip-10-0-0-5)
     val away = away0?.takeUnless { ServerGlance.sameHost(it, host) || ServerGlance.sameHost(it, address) || (own != null && ServerGlance.sameHost(it, own)) }
     val t = LocalTokens.current
@@ -662,7 +675,7 @@ private fun ServerGlanceText(g: ServerGlance.Glance, away0: String?, host: Strin
     com.lulabs.consolu.desktop.ui.common.ProbeShown("server-glance")
     if (UiProbe.enabled) androidx.compose.runtime.SideEffect { UiProbe.texts["server-glance"] = text; UiProbe.texts["server-glance-hint"] = hint; UiProbe.texts["server-glance-busy"] = amber.toString() }
     Text(text, color = if (amber) SessionColors.connecting else t.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.widthIn(max = 240.dp).padding(horizontal = 6.dp).probe("server-glance").hoverable(hover)
+        modifier = Modifier.widthIn(max = max).padding(horizontal = 6.dp).probe("server-glance").hoverable(hover)
             .semantics { contentDescription = hint })
 }
 
@@ -1086,4 +1099,44 @@ internal fun rememberTermTheme(): State<String> {
         onDispose { prefs.removeListener(l) }
     }
     return st
+}
+
+/**
+ * 1.23.0: how wide the chrome row's shrinkable parts may be in a row [row] dp wide (pure; unit-tested). The tab strip
+ * keeps [TABS_MIN] (a tab at its narrowest and +), the three buttons on the right [BUTTONS]; the watch chip and the
+ * server glance share what is left (the chip at most [CHIP_TEXT_MAX] of text, the glance at most [GLANCE_MAX]).
+ */
+internal object ChromeBudget {
+    val TABS_MIN = 150.dp
+    /** Files, Forwards, the divider and Disconnect, with their gaps, plus the row's own end padding. */
+    val BUTTONS = 132.dp
+    /** The chip around its text: side paddings and the × button. */
+    val CHIP_FRAME = 44.dp
+    val CHIP_TEXT_MAX = 160.dp
+    val GLANCE_MAX = 240.dp
+    /** Below this a glance shows only "…", so it's given none of the room and the chip gets it. */
+    val GLANCE_MIN = 56.dp
+
+    class Room(val chipText: Dp, val glance: Dp)
+
+    fun of(row: Dp, watching: Boolean): Room {
+        // not laid out yet (first frame): the full sizes, as before
+        if (row <= 0.dp) return Room(CHIP_TEXT_MAX, GLANCE_MAX)
+        val free = (row - TABS_MIN - BUTTONS).coerceAtLeast(0.dp)
+        if (!watching) return Room(CHIP_TEXT_MAX, minOf(GLANCE_MAX, free).let { if (it < GLANCE_MIN) 0.dp else it })
+        val chipFull = CHIP_TEXT_MAX + CHIP_FRAME
+        // half each when both don't fit (the chip never less than a few letters); a glance that would be too short to
+        // read gives its share to the chip
+        var chip = minOf(chipFull, maxOf(free / 2, minOf(free, CHIP_FRAME + 24.dp)))
+        var glance = minOf(GLANCE_MAX, free - chip)
+        if (glance < GLANCE_MIN) { glance = 0.dp; chip = minOf(chipFull, free) }
+        return Room((chip - CHIP_FRAME).coerceAtLeast(0.dp), glance)
+    }
+
+    /** The hover hint: its usual cap, but never into the tab strip's [TABS_MIN] next to [actions] (the right-hand part as laid out). */
+    fun hint(row: Dp, actions: Dp, watching: Boolean): Dp {
+        val cap = if (watching) 240.dp else 420.dp
+        if (row <= 0.dp) return cap
+        return minOf(cap, (row - TABS_MIN - actions - 12.dp).coerceAtLeast(0.dp))
+    }
 }

@@ -13,7 +13,7 @@ Pick your own words to colour in the output, and "Tell me when text shows" now k
 - Starting a new watch right as the old text arrived no longer ends the new one.
 - The text watch reads a long clipboard copy from the server (OSC 52) and GNU screen's window title as the control strings they are, and an escape sequence left open no longer hides the text after it.
 - **Log to file** no longer goes quiet for the rest of the session after a stray character from mis-read text (such as `ž` in a Latin-1 file); a control sequence that never ends is given up on.
-- At the smallest window size, the **Watching: …** chip is shorter and a hint leaves room, so Disconnect stays on screen.
+- In a narrow window, the **Watching: …** chip, the server glance and the hover hint shrink (cut short with …) into the room left, so the tab, **+**, Files, Port forwards and Disconnect stay on screen. When there's too little room to read the glance, it steps aside for the chip until the window is wider.
 - The **Watching: …** chip no longer clears another button's hint when it shows up.
 - An `ssh` into the name the tab's own shell reported (such as `ip-10-0-0-5`) counts as the same server in the glance, like the saved name and address do.
 - A `df` mount point with a space in it (`/srv/my disk`) shows its disk in the glance.
@@ -30,6 +30,14 @@ On top of the 1.22.0 checks, each build now also goes through, in the real windo
 - Settings → Terminal: both word fields show inside the window; typing into them saves the words; a red and a yellow word of yours, a phrase and a Chinese word are coloured; with `oom` in the list, `room` and `/var/log/oom.log` aren't, while `oom` on its own is; a word added later colours a line already on screen; emptied or with colouring off, the colours go
 - the smallest window with the chip, the glance and a hint: Disconnect and the chip's × stay inside the window
 - `ssh` into the name the tab's shell reported: the glance isn't named; into another server: named
+- the smallest window, and a 600-pixel one, with the chip and the glance: the tab whole and left of the chip, + beside it, Files, Port forwards and Disconnect inside the window
+- Tell me when text shows, in the dark theme and the light one: the field keeps its full height and what you type stands out from its background
+- Settings → Terminal: the Server glance switch is scrolled into view again before it's turned back on, in a window as short as the Windows build machine's
+
+## Fixes
+
+- In 繁體中文, the right-click menus of a tab and of the terminal showed boxes instead of Chinese on Windows. They now use a font that has Chinese, and so do the find bar's count and search text and the note shown while dropping files on the terminal.
+- Text typed into **Tell me when text shows** didn't show on Windows (the box was too short for its field, which cut the text off). The box is taller now, and small boxes like it (a new folder's name, a port forward) scroll instead of squeezing a field when their text runs taller.
 
 ## Known issues
 
@@ -62,7 +70,7 @@ On top of the 1.22.0 checks, each build now also goes through, in the real windo
 - 舊的文字剛好出現時開始新的等待，不會再把新的等待結束掉。
 - 文字通知會把伺服器送來的長剪貼簿內容（OSC 52）和 GNU screen 的視窗標題當成控制字串，沒有結束的跳脫序列也不會再讓後面的文字被忽略。
 - **記錄到檔案** 遇到讀錯編碼的文字裡的零星字元（例如 Latin-1 檔案裡的 `ž`）後，不會再整個工作階段都沒有記錄；一直沒有結束的控制序列會被放棄。
-- 視窗縮到最小時，**等待中：…** 標籤變短，提示也會留出空間，「中斷連線」按鈕仍在畫面上。
+- 視窗很窄時，**等待中：…** 標籤、伺服器狀況和滑鼠提示會縮短（以 … 截斷），只用剩下的空間，分頁、**+**、檔案、連接埠轉送和「中斷連線」都留在畫面上。空間小到看不清伺服器狀況時，它會先讓位給標籤，視窗變寬後再出現。
 - **等待中：…** 標籤出現時，不會再清掉其他按鈕的提示。
 - `ssh` 到分頁本身的 shell 回報的名稱（例如 `ip-10-0-0-5`），在伺服器狀況裡算是同一台，和儲存的名稱、位址一樣。
 - 掛載點含有空格的 `df`（`/srv/my disk`），伺服器狀況也看得到磁碟。
@@ -79,6 +87,14 @@ On top of the 1.22.0 checks, each build now also goes through, in the real windo
 - 設定 → 終端機：兩個字詞欄位都在視窗內；在裡面輸入會儲存；你的紅色字、黃色字、片語和中文字都會上色；清單裡有 `oom` 時，`room` 和 `/var/log/oom.log` 不會上色，單獨的 `oom` 會；之後才加入的字詞，會把畫面上已有的行上色；清空或關閉上色時，顏色會消失
 - 最小的視窗加上標籤、伺服器狀況和提示：「中斷連線」和標籤的 × 仍在視窗內
 - `ssh` 到分頁的 shell 回報的名稱：伺服器狀況不標名稱；到另一台：標出名稱
+- 最小的視窗和 600 像素寬的視窗，加上標籤和伺服器狀況：分頁完整地在標籤左邊，旁邊有 +，檔案、連接埠轉送和「中斷連線」都在視窗內
+- 出現指定文字時通知我，深色和淺色主題：輸入框保持完整高度，輸入的文字和背景對比清楚
+- 設定 → 終端機：在和 Windows 建置機一樣矮的視窗裡，重新開啟伺服器狀況前會先把開關捲到看得見的地方
+
+## 修正
+
+- 在繁體中文下，Windows 上分頁和終端機的右鍵選單把中文顯示成方框。現在改用有中文字形的字型；搜尋列的結果數和搜尋文字、把檔案拖到終端機時的提示也一樣。
+- 在 Windows 上，輸入到 **出現指定文字時通知我** 的文字看不到（對話框太矮，把輸入框裡的字切掉了）。現在對話框加高了；類似的小對話框（新資料夾名稱、連接埠轉送）內容變高時會改成捲動，不再把輸入框擠扁。
 
 ## 已知問題
 
